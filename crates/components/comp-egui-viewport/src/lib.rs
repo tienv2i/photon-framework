@@ -8,6 +8,68 @@
 
 use egui::{Color32, ColorImage, Context, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 
+/// Inputs for calculating a DPI-aware initial window size that fits both an image
+/// and the monitor's usable work area without clipping toolbars or overflowing the display.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StartupWindowFitInput {
+    pub image_size_px: [u32; 2],
+    pub monitor_size_pt: [f32; 2],
+    pub pixels_per_point: f32,
+    pub chrome_size_pt: [f32; 2],
+    pub max_screen_fraction: f32,
+    pub min_window_pt: [f32; 2],
+}
+
+/// Result of [`compute_startup_window_fit`] in logical `egui` points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StartupWindowFitResult {
+    pub target_window_pt: [f32; 2],
+    pub fit_canvas_pt: [f32; 2],
+    pub image_fit_scale: f32,
+}
+
+/// Compute a clean startup window size matching an image's aspect ratio at `1:1` physical pixel
+/// clarity when it fits comfortably on screen, or downscaling proportionally inside
+/// `monitor_size_pt * max_screen_fraction` when oversized.
+pub fn compute_startup_window_fit(input: StartupWindowFitInput) -> StartupWindowFitResult {
+    let ppp = input.pixels_per_point.clamp(0.5, 4.0);
+    let img_w_pt = (input.image_size_px[0].max(1) as f32) / ppp;
+    let img_h_pt = (input.image_size_px[1].max(1) as f32) / ppp;
+
+    let min_win_w = input.min_window_pt[0].max(480.0);
+    let min_win_h = input.min_window_pt[1].max(360.0);
+    let chrome_w = input.chrome_size_pt[0].max(0.0);
+    let chrome_h = input.chrome_size_pt[1].max(0.0);
+
+    let frac = input.max_screen_fraction.clamp(0.50, 0.96);
+    let mon_w = input.monitor_size_pt[0].max(min_win_w);
+    let mon_h = input.monitor_size_pt[1].max(min_win_h);
+
+    let max_win_w = (mon_w * frac).max(min_win_w);
+    let max_win_h = (mon_h * frac).max(min_win_h);
+    let max_canvas_w = (max_win_w - chrome_w).max(200.0);
+    let max_canvas_h = (max_win_h - chrome_h).max(160.0);
+
+    let shrink = (max_canvas_w / img_w_pt)
+        .min(max_canvas_h / img_h_pt)
+        .min(1.0);
+    let fit_canvas_w = img_w_pt * shrink;
+    let fit_canvas_h = img_h_pt * shrink;
+
+    let target_w = (fit_canvas_w + chrome_w)
+        .clamp(min_win_w, max_win_w)
+        .round();
+    let target_h = (fit_canvas_h + chrome_h)
+        .clamp(min_win_h, max_win_h)
+        .round();
+
+    StartupWindowFitResult {
+        target_window_pt: [target_w, target_h],
+        fit_canvas_pt: [fit_canvas_w, fit_canvas_h],
+        image_fit_scale: shrink,
+    }
+}
+
 /// Computed placement of an image inside an `egui` canvas rect.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportTransform {
@@ -252,7 +314,7 @@ mod tests {
         let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
             let _ = cache.get_or_upload(ui.ctx(), "viewer-img", 1, [4, 4], &rgba);
             let _ = cache.get_or_upload(ui.ctx(), "viewer-img", 1, [4, 4], &rgba);
-            let btn = ui.button("Next");
+            let btn = ui.allocate_response(Vec2::new(60.0, 24.0), egui::Sense::click());
             collector.record_response("btn-next", "button", "Next", &btn, false, None);
         });
         out1.textures_delta.clear();
@@ -270,5 +332,36 @@ mod tests {
         drop(cache);
         let mut out3 = ctx.run_ui(egui::RawInput::default(), |_| {});
         out3.textures_delta.clear();
+    }
+
+    #[test]
+    fn startup_window_fit_scales_oversized_and_preserves_small_toolbar_floor() {
+        // 1920x1080 display at 1.25x DPI -> 1536x864 logical pt
+        let huge = compute_startup_window_fit(StartupWindowFitInput {
+            image_size_px: [6000, 4000],
+            monitor_size_pt: [1536.0, 864.0],
+            pixels_per_point: 1.25,
+            chrome_size_pt: [0.0, 64.0],
+            max_screen_fraction: 0.85,
+            min_window_pt: [660.0, 440.0],
+        });
+        assert!(huge.target_window_pt[0] <= 1536.0 * 0.85 + 1.0);
+        assert!(huge.target_window_pt[1] <= 864.0 * 0.85 + 1.0);
+        assert!(huge.image_fit_scale < 1.0);
+        // Canvas matches 3:2 photo aspect cleanly
+        let ratio = huge.fit_canvas_pt[0] / huge.fit_canvas_pt[1];
+        assert!((ratio - 1.5).abs() < 1e-3);
+
+        // Tiny icon never crushes toolbar below 660x440
+        let tiny = compute_startup_window_fit(StartupWindowFitInput {
+            image_size_px: [64, 64],
+            monitor_size_pt: [1536.0, 864.0],
+            pixels_per_point: 1.25,
+            chrome_size_pt: [0.0, 64.0],
+            max_screen_fraction: 0.85,
+            min_window_pt: [660.0, 440.0],
+        });
+        assert_eq!(tiny.target_window_pt, [660.0, 440.0]);
+        assert!((tiny.image_fit_scale - 1.0).abs() < 1e-5);
     }
 }

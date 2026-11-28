@@ -95,11 +95,16 @@ impl AppPaths {
         self.state_dir.join("ui_state.json")
     }
 
+    pub fn recent_items_file(&self) -> PathBuf {
+        self.app_state_dir.join("recent.json")
+    }
+
     pub fn journal_file(&self) -> PathBuf {
         self.journal_dir.join("commands.jsonl")
     }
 
     pub fn ensure_runtime_dirs(&self) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.app_state_dir)?;
         std::fs::create_dir_all(&self.log_dir)?;
         std::fs::create_dir_all(&self.journal_dir)?;
         std::fs::create_dir_all(&self.screenshot_dir)?;

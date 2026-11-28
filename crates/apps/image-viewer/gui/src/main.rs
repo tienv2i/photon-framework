@@ -17,16 +17,19 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
 use comp_egui_kit::{
-    ActiveFontInfo, DpiController, FileFilterSpec, FontManager, PendingDialog, ThemeController,
+    ActiveFontInfo, DesignTokens, DpiController, FileFilterSpec, FontManager, PendingDialog,
+    ThemeController, paint_modal_lock_scrim, poll_file_drop,
 };
 use comp_egui_viewport::{
-    GenerationTextureCache, SemanticCollector, ViewportSemanticNode, request_viewport_screenshot,
+    GenerationTextureCache, SemanticCollector, StartupWindowFitInput, ViewportSemanticNode,
+    compute_startup_window_fit, request_viewport_screenshot,
 };
 use comp_image::encode_png_rgba8;
+use comp_open::viewer_dialog_filter_groups;
 use components::{
     ViewerUiIntent,
     appearance_popover::render_appearance_popover,
-    canvas_stage::render_canvas_stage,
+    canvas_stage::{CanvasStageCtx, render_canvas_stage},
     filmstrip::{FilmstripRenderCtx, FilmstripViewState, render_filmstrip_panel},
     inspector_panel::render_inspector_panel,
     status_bar::render_status_bar,
@@ -49,9 +52,13 @@ use tokio::sync::{oneshot, watch};
 use ui_prefs::ViewerUiPrefs;
 use viewer_core::io_admission::VolumeIoGate;
 use viewer_core::{ActiveDecodedFrame, FilmstripDiagnosticsSlot, ViewerCore};
-use viewer_host::{HostLaunchConfig, StartedViewerHost};
+use viewer_host::{
+    GuiLaunchDecision, GuiLaunchPolicyRequest, HostLaunchConfig, StartedViewerHost,
+    resolve_gui_launch_decision,
+};
 use viewer_protocol::{
-    FilmstripDiagnostics, IoModeSetting, LoadStatus, ViewerCommand, ViewerConfig, ViewerState,
+    FilmstripDiagnostics, IoModeSetting, LoadStatus, StartupWindowFitMode, ViewerCommand,
+    ViewerConfig, ViewerState,
 };
 
 const MAX_SCREENSHOT_ARTIFACT_BYTES: usize = 32 * 1024 * 1024;
@@ -89,8 +96,9 @@ struct Cli {
     #[arg(long)]
     sandbox_dir: Option<PathBuf>,
 
-    #[arg(long, default_value = "default")]
-    instance: String,
+    /// Explicit instance identifier (`default`, `demo`, ...); omit to use `config.window.instance_mode`.
+    #[arg(long)]
+    instance: Option<String>,
 
     #[arg(long)]
     config: Option<PathBuf>,
@@ -104,7 +112,15 @@ struct Cli {
     #[arg(long)]
     quiet_stderr: bool,
 
-    /// Optional initial PNG/JPEG files to open.
+    /// Always open a fresh independent window instead of reusing a running window.
+    #[arg(long, conflicts_with = "reuse_window")]
+    new_window: bool,
+
+    /// Reuse an existing `"default"` window via IPC handoff instead of opening a second window.
+    #[arg(long, alias = "single-window")]
+    reuse_window: bool,
+
+    /// Optional initial image files, folders, or `file://` URIs to open.
     files: Vec<String>,
 }
 
@@ -135,6 +151,7 @@ struct ViewerEguiApp {
     active_font: ActiveFontInfo,
     theme_ctl: ThemeController,
     open_dialog: PendingDialog<Vec<PathBuf>>,
+    open_folder_dialog: PendingDialog<Option<PathBuf>>,
     tex_cache: GenerationTextureCache,
     thumb_coord: ThumbnailCoordinator,
     thumb_textures: ThumbnailTextureCache,
@@ -154,6 +171,7 @@ struct ViewerEguiApp {
     rendered_generation: u64,
     last_window_size: [u32; 2],
     last_ppp: f32,
+    startup_fit_applied: bool,
     close_sent: bool,
 }
 
@@ -198,15 +216,25 @@ impl ViewerEguiApp {
                         .as_deref()
                         .and_then(|p| Path::new(p).parent())
                         .map(Path::to_path_buf);
-                    let _ = self.open_dialog.open_files(
-                        ctx,
-                        "Open Images",
-                        start_dir,
-                        vec![FileFilterSpec::new(
-                            "Images (PNG, JPEG)",
-                            &["png", "jpg", "jpeg"],
-                        )],
-                    );
+                    let filters = viewer_dialog_filter_groups()
+                        .into_iter()
+                        .map(|(label, exts)| FileFilterSpec::new(label, &exts))
+                        .collect();
+                    let _ = self
+                        .open_dialog
+                        .open_files(ctx, "Open Images", start_dir, filters);
+                }
+                ViewerUiIntent::OpenFolderDialogRequested => {
+                    let start_dir = self
+                        .state_rx
+                        .borrow()
+                        .current_path
+                        .as_deref()
+                        .and_then(|p| Path::new(p).parent())
+                        .map(Path::to_path_buf);
+                    let _ =
+                        self.open_folder_dialog
+                            .pick_folder(ctx, "Open Image Folder", start_dir);
                 }
                 ViewerUiIntent::Domain(cmd) => self.submit_command(cmd),
                 ViewerUiIntent::ToggleFilmstrip => {
@@ -557,7 +585,7 @@ impl eframe::App for ViewerEguiApp {
             let _ = self.thumb_coord.poll_results();
         }
 
-        // Poll non-blocking native Open Files dialog result
+        // Poll non-blocking native Open Files / Open Folder dialogs + OS Drag-and-Drop
         if let Some(selected_paths) = self.open_dialog.poll()
             && !selected_paths.is_empty()
         {
@@ -575,14 +603,40 @@ impl eframe::App for ViewerEguiApp {
             self.submit_command(cmd);
         }
 
-        // Synchronize Shared GUI Kit: DPI/Anti-Double-Scale -> System/Builtin Fonts -> Studio Theme
+        if let Some(Some(folder_path)) = self.open_folder_dialog.poll() {
+            self.submit_command(ViewerCommand::Open {
+                path: folder_path.to_string_lossy().into_owned(),
+            });
+        }
+
+        let drop_poll = poll_file_drop(&ctx);
+        let ui_locked = self.open_dialog.is_open() || self.open_folder_dialog.is_open();
+
+        if !ui_locked && !drop_poll.dropped_paths.is_empty() {
+            let paths: Vec<String> = drop_poll
+                .dropped_paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            let cmd = if paths.len() == 1 {
+                ViewerCommand::Open {
+                    path: paths[0].clone(),
+                }
+            } else {
+                ViewerCommand::OpenFiles { paths }
+            };
+            self.submit_command(cmd);
+        }
+
+        // Synchronize Shared GUI Kit: DPI/Anti-Double-Scale -> Builtin Noto / Policy Fonts -> Studio Theme
         let scale_state = self
             .dpi_ctl
             .sync(&ctx, self.prefs.ui_scale_pct, self.prefs.font_scale_pct)
             .clone();
+        let font_policy = self.prefs.font_policy();
         self.active_font = self
             .font_mgr
-            .sync(&ctx, scale_state.desktop, self.prefs.font_choice);
+            .sync_policy(&ctx, scale_state.desktop, &font_policy);
         self.theme_ctl.sync(
             &ctx,
             self.prefs.theme_mode,
@@ -592,37 +646,89 @@ impl eframe::App for ViewerEguiApp {
 
         let mut intents = Vec::new();
 
-        // Keyboard shortcuts
-        ctx.input(|input| {
-            if input.key_pressed(Key::ArrowRight) {
-                intents.push(ViewerUiIntent::Domain(ViewerCommand::Next));
-            } else if input.key_pressed(Key::ArrowLeft) {
-                intents.push(ViewerUiIntent::Domain(ViewerCommand::Previous));
-            } else if input.key_pressed(Key::Equals) || input.key_pressed(Key::Plus) {
-                intents.push(ViewerUiIntent::Domain(ViewerCommand::ZoomBy {
-                    factor: 1.25,
-                }));
-            } else if input.key_pressed(Key::Minus) {
-                intents.push(ViewerUiIntent::Domain(ViewerCommand::ZoomBy {
-                    factor: 0.8,
-                }));
-            } else if input.key_pressed(Key::Num0) || input.key_pressed(Key::R) {
-                intents.push(ViewerUiIntent::Domain(ViewerCommand::ResetView));
-            } else if input.key_pressed(Key::F) && !input.modifiers.command {
-                intents.push(ViewerUiIntent::ToggleFilmstrip);
-            } else if input.key_pressed(Key::I) && !input.modifiers.command {
-                intents.push(ViewerUiIntent::ToggleInspector);
-            } else if input.modifiers.command && input.key_pressed(Key::O) {
-                intents.push(ViewerUiIntent::OpenDialogRequested);
-            } else if input.key_pressed(Key::Escape)
-                || (input.modifiers.command && input.key_pressed(Key::Q))
-            {
-                intents.push(ViewerUiIntent::QuitRequested);
-            }
-        });
+        // Keyboard shortcuts (locked while a system modal dialog is active so underlying views stay untouched)
+        if !ui_locked {
+            ctx.input(|input| {
+                if input.key_pressed(Key::ArrowRight) {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::Next));
+                } else if input.key_pressed(Key::ArrowLeft) {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::Previous));
+                } else if input.key_pressed(Key::Equals) || input.key_pressed(Key::Plus) {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::ZoomBy {
+                        factor: 1.25,
+                    }));
+                } else if input.key_pressed(Key::Minus) {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::ZoomBy {
+                        factor: 0.8,
+                    }));
+                } else if input.key_pressed(Key::Num0) || input.key_pressed(Key::R) {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::ResetView));
+                } else if input.key_pressed(Key::F) && !input.modifiers.command {
+                    intents.push(ViewerUiIntent::ToggleFilmstrip);
+                } else if input.key_pressed(Key::I) && !input.modifiers.command {
+                    intents.push(ViewerUiIntent::ToggleInspector);
+                } else if input.modifiers.command
+                    && input.modifiers.shift
+                    && input.key_pressed(Key::O)
+                {
+                    intents.push(ViewerUiIntent::OpenFolderDialogRequested);
+                } else if input.modifiers.command && input.key_pressed(Key::O) {
+                    intents.push(ViewerUiIntent::OpenDialogRequested);
+                } else if input.key_pressed(Key::Escape)
+                    || (input.modifiers.command && input.key_pressed(Key::Q))
+                {
+                    intents.push(ViewerUiIntent::QuitRequested);
+                }
+            });
+        }
 
         let state = self.state_rx.borrow().clone();
         let active_frame = self.frame_rx.borrow().clone();
+
+        // Smart `AutoFit` startup window sizing: size the initial window cleanly to the first
+        // decoded image & monitor resolution (capped at `config.window.max_screen_pct`).
+        if !self.startup_fit_applied
+            && self.config.window.startup_fit == StartupWindowFitMode::AutoFit
+            && state.load_status == LoadStatus::Ready
+            && let Some(info) = &state.image_info
+        {
+            self.startup_fit_applied = true;
+            let mon = ctx
+                .input(|i| i.viewport().monitor_size)
+                .unwrap_or(egui::Vec2::new(1280.0, 820.0));
+            let inspector_w = if self.prefs.show_inspector {
+                270.0
+            } else {
+                0.0
+            };
+            let filmstrip_h = if self.prefs.show_filmstrip {
+                f32::from(self.prefs.tile_height_pt) + 20.0
+            } else {
+                0.0
+            };
+            let fit = compute_startup_window_fit(StartupWindowFitInput {
+                image_size_px: [info.width, info.height],
+                monitor_size_pt: [mon.x, mon.y],
+                pixels_per_point: scale_state.effective_pixels_per_point,
+                chrome_size_pt: [
+                    inspector_w,
+                    DesignTokens::TOOLBAR_HEIGHT
+                        + DesignTokens::STATUSBAR_HEIGHT
+                        + 4.0
+                        + filmstrip_h,
+                ],
+                max_screen_fraction: f32::from(self.config.window.max_screen_pct) / 100.0,
+                min_window_pt: [
+                    self.config.window.min_width_pt as f32,
+                    self.config.window.min_height_pt as f32,
+                ],
+            });
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::Vec2::new(
+                fit.target_window_pt[0],
+                fit.target_window_pt[1],
+            )));
+            ctx.request_repaint();
+        }
 
         self.semantics.clear();
         let screen_rect = ctx.content_rect();
@@ -644,70 +750,103 @@ impl eframe::App for ViewerEguiApp {
             value: state.current_path.clone(),
         });
 
-        // 1. Top outer toolbar panel
-        render_top_bar(
-            ui,
-            &state,
-            &self.prefs,
-            self.open_dialog.is_open(),
-            &mut self.semantics,
-            &mut intents,
-        );
+        let any_dialog_open = ui_locked;
 
-        // 2. Bottommost status strip
-        render_status_bar(ui, &state, &scale_state, &mut self.semantics);
-
-        // 3. Optional bottom Filmstrip panel (when OFF, canvas reclaims 100% of this height!)
-        if self.prefs.show_filmstrip {
-            render_filmstrip_panel(
+        ui.add_enabled_ui(!ui_locked, |ui| {
+            // 1. Top outer toolbar panel
+            render_top_bar(
                 ui,
-                FilmstripRenderCtx {
+                &state,
+                &self.prefs,
+                any_dialog_open,
+                &mut self.semantics,
+                &mut intents,
+            );
+
+            // 2. Bottommost status strip
+            render_status_bar(ui, &state, &scale_state, &mut self.semantics);
+
+            // 3. Optional bottom Filmstrip panel (when OFF, canvas reclaims 100% of this height!)
+            if self.prefs.show_filmstrip {
+                render_filmstrip_panel(
+                    ui,
+                    FilmstripRenderCtx {
+                        state: &state,
+                        scale: &scale_state,
+                        strip_height_pt: self.prefs.tile_height_pt,
+                        coordinator: &mut self.thumb_coord,
+                        tex_cache: &mut self.thumb_textures,
+                        view_state: &mut self.filmstrip_view,
+                    },
+                    &mut self.semantics,
+                    &mut intents,
+                );
+            }
+
+            let strip_diag = self.publish_filmstrip_diagnostics(&state);
+
+            // 4. Optional right outer Inspector panel (before CentralPanel per egui layout order!)
+            if self.prefs.show_inspector {
+                let io_diag = self.io_gate.diagnostics();
+                render_inspector_panel(
+                    ui,
+                    &state,
+                    &scale_state,
+                    &self.active_font,
+                    &io_diag,
+                    &strip_diag,
+                    &mut self.semantics,
+                );
+            }
+
+            // 5. Central image viewport (always last among panels!)
+            let hover_count = if ui_locked {
+                0
+            } else {
+                drop_poll.hovering_count
+            };
+            let painted_generation = render_canvas_stage(
+                ui,
+                CanvasStageCtx {
                     state: &state,
-                    scale: &scale_state,
-                    strip_height_pt: self.prefs.tile_height_pt,
-                    coordinator: &mut self.thumb_coord,
-                    tex_cache: &mut self.thumb_textures,
-                    view_state: &mut self.filmstrip_view,
+                    active_frame: active_frame.as_ref(),
+                    hovering_drop_files: hover_count,
+                    tex_cache: &mut self.tex_cache,
+                    prev_rendered_generation: self.rendered_generation,
                 },
                 &mut self.semantics,
                 &mut intents,
             );
+
+            // 6. Floating Appearance & Scaling popover window (saved to per-app `config.json`)
+            if !ui_locked && render_appearance_popover(&ctx, &mut self.prefs) {
+                self.prefs
+                    .sync_into_config_and_save(&mut self.config, &self.config_file_path);
+            }
+
+            self.rendered_generation = painted_generation;
+        });
+
+        if ui_locked {
+            let msg = if self.open_folder_dialog.is_open() {
+                "Waiting for system folder dialog..."
+            } else {
+                "Waiting for system file dialog..."
+            };
+            paint_modal_lock_scrim(&ctx, msg);
+            self.semantics.push(ViewportSemanticNode {
+                id: "modal-lock-scrim".to_owned(),
+                role: "dialog".to_owned(),
+                label: msg.to_owned(),
+                rect: Some(screen_rect),
+                enabled: true,
+                selected: false,
+                visible: true,
+                value: Some("locked".to_owned()),
+            });
         }
 
-        let strip_diag = self.publish_filmstrip_diagnostics(&state);
-
-        // 4. Optional right outer Inspector panel (before CentralPanel per egui layout order!)
-        if self.prefs.show_inspector {
-            let io_diag = self.io_gate.diagnostics();
-            render_inspector_panel(
-                ui,
-                &state,
-                &scale_state,
-                &self.active_font,
-                &io_diag,
-                &strip_diag,
-                &mut self.semantics,
-            );
-        }
-
-        // 5. Central image viewport (always last among panels!)
-        let painted_generation = render_canvas_stage(
-            ui,
-            &state,
-            active_frame.as_ref(),
-            &mut self.tex_cache,
-            &mut self.semantics,
-            &mut intents,
-            self.rendered_generation,
-        );
-
-        // 6. Floating Appearance & Scaling popover window (saved to per-app `config.json`)
-        if render_appearance_popover(&ctx, &mut self.prefs) {
-            self.prefs
-                .sync_into_config_and_save(&mut self.config, &self.config_file_path);
-        }
-
-        if !intents.is_empty() {
+        if !intents.is_empty() && !ui_locked {
             self.apply_intents(&ctx, intents);
         }
 
@@ -715,7 +854,6 @@ impl eframe::App for ViewerEguiApp {
         if state.load_status != LoadStatus::Loading {
             self.rendered_revision = state.revision;
         }
-        self.rendered_generation = painted_generation;
         self.last_nodes = self.semantics.nodes().to_vec();
 
         if self.frame_id == 1 {
@@ -776,6 +914,32 @@ fn main() -> ExitCode {
         }
     };
 
+    let resolved_instance = match resolve_gui_launch_decision(
+        rt.handle(),
+        GuiLaunchPolicyRequest {
+            profile: cli.profile.as_deref(),
+            sandbox_dir: cli.sandbox_dir.clone(),
+            explicit_instance: cli.instance.as_deref(),
+            explicit_config: cli.config.as_deref(),
+            force_new_window: cli.new_window,
+            force_reuse_window: cli.reuse_window,
+            initial_files: &cli.files,
+        },
+    ) {
+        Ok(GuiLaunchDecision::StartNewWindow(inst)) => inst,
+        Ok(
+            GuiLaunchDecision::ForwardedToRunningInstance
+            | GuiLaunchDecision::AlreadyRunningSingleWindow,
+        ) => return ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({ "code": "invalid_identity", "message": err })
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
     let egui_ctx_slot: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
     let wake_slot = egui_ctx_slot.clone();
     let wake_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -795,7 +959,7 @@ fn main() -> ExitCode {
         HostLaunchConfig {
             profile: cli.profile,
             sandbox_dir: cli.sandbox_dir,
-            instance: cli.instance.clone(),
+            instance: resolved_instance.clone(),
             mode: "gui".to_owned(),
             config_path: cli.config,
             max_dimension_override: cli.max_dimension,
@@ -871,11 +1035,51 @@ fn main() -> ExitCode {
     let dpi_ctl = DpiController::detect_host();
     let rt_handle = rt.handle().clone();
 
-    let init_w = initial_prefs.window_width as f32;
-    let init_h = initial_prefs.window_height as f32;
+    let (init_w, init_h) = match app_config.window.startup_fit {
+        StartupWindowFitMode::AutoFit => {
+            if let Some(frame0) = app_frame_rx.borrow().as_ref() {
+                let est_ppp = dpi_ctl
+                    .probe()
+                    .xft_dpi
+                    .map(|d| (d / 96.0).clamp(1.0, 3.0))
+                    .unwrap_or(1.0);
+                let fit = compute_startup_window_fit(StartupWindowFitInput {
+                    image_size_px: [frame0.image.width, frame0.image.height],
+                    monitor_size_pt: [1280.0, 820.0],
+                    pixels_per_point: est_ppp,
+                    chrome_size_pt: [
+                        0.0,
+                        DesignTokens::TOOLBAR_HEIGHT + DesignTokens::STATUSBAR_HEIGHT + 4.0,
+                    ],
+                    max_screen_fraction: f32::from(app_config.window.max_screen_pct) / 100.0,
+                    min_window_pt: [
+                        app_config.window.min_width_pt as f32,
+                        app_config.window.min_height_pt as f32,
+                    ],
+                });
+                (fit.target_window_pt[0], fit.target_window_pt[1])
+            } else {
+                (
+                    app_config.window.fixed_width_pt as f32,
+                    app_config.window.fixed_height_pt as f32,
+                )
+            }
+        }
+        StartupWindowFitMode::RememberLastSize => (
+            initial_prefs.window_width as f32,
+            initial_prefs.window_height as f32,
+        ),
+        StartupWindowFitMode::FixedSize => (
+            app_config.window.fixed_width_pt as f32,
+            app_config.window.fixed_height_pt as f32,
+        ),
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("{} [{}]", host.identity.display_name, cli.instance))
+            .with_title(format!(
+                "{} [{}]",
+                host.identity.display_name, resolved_instance
+            ))
             .with_app_id(host.identity.app_id.clone())
             .with_inner_size([init_w, init_h]),
         renderer: eframe::Renderer::Glow,
@@ -889,11 +1093,11 @@ fn main() -> ExitCode {
             if let Ok(mut g) = egui_ctx_slot.lock() {
                 *g = Some(cc.egui_ctx.clone());
             }
-            let mut font_mgr = FontManager::new(true);
-            let active_font = font_mgr.sync(
+            let mut font_mgr = FontManager::new(false);
+            let active_font = font_mgr.sync_policy(
                 &cc.egui_ctx,
                 dpi_ctl.probe().desktop,
-                initial_prefs.font_choice,
+                &initial_prefs.font_policy(),
             );
             let mut theme_ctl = ThemeController::new();
             theme_ctl.sync(
@@ -923,6 +1127,7 @@ fn main() -> ExitCode {
                 active_font,
                 theme_ctl,
                 open_dialog: PendingDialog::new(),
+                open_folder_dialog: PendingDialog::new(),
                 tex_cache: GenerationTextureCache::new(),
                 thumb_coord,
                 thumb_textures: ThumbnailTextureCache::new(gpu_budget_bytes),
@@ -939,6 +1144,7 @@ fn main() -> ExitCode {
                 rendered_generation: 0,
                 last_window_size: [init_w as u32, init_h as u32],
                 last_ppp: 1.0,
+                startup_fit_applied: false,
                 close_sent: false,
             }))
         }),

@@ -1,21 +1,34 @@
-# AI Agent Instructions — Photon Framework Workspace (`0.1-dev`)
+# AI Agent Instructions — Photon Framework Workspace (`0.x-<dev|alpha|beta>`)
 
-> **Lưu ý giai đoạn**: Dự án đang ở **giai đoạn phát triển hạ tầng Framework, Shared Components & Kiểm chứng trên Image Viewer (`0.1-dev`)**. Hai ứng dụng **`image-browser`** và **`image-editor`** thuộc lộ trình tiếp theo (chưa tạo crate rỗng, nhưng hệ thống `justfile` + `scripts/app.py` và cơ chế `config.json` độc lập từng app đã sẵn sàng mở rộng).
+> **Lưu ý giai đoạn**: Dự án đang ở **giai đoạn phát triển hạ tầng Framework, Shared Components & Kiểm chứng trên Image Viewer (`0.x-dev`)**. Hai ứng dụng **`image-browser`** và **`image-editor`** thuộc lộ trình tiếp theo (chưa tạo crate rỗng, nhưng hệ thống `justfile` + `scripts/app.py`, thư viện `comp-open` và cơ chế `config.json` độc lập từng app đã sẵn sàng mở rộng).
 
 Đọc kỹ `docs/ARCHITECTURE.md`, `docs/CLI.md`, `docs/STATE.md`, `docs/WALKTHROUGH.md` và `docs/TEST-REPORT.md` trước khi chỉnh sửa mã nguồn.
+
+## 0. Phân cấp Agent Chuyên trách theo Tầng & Ứng dụng
+
+Khi làm việc trong từng phạm vi (hoặc điều phối nhiều subagent/team), áp dụng thêm quy tắc & KPI chuyên biệt tương ứng (đọc `SKILL.md` / `AGENTS.md` con trước khi sửa code trong phân hệ đó):
+
+| Phân hệ / Ứng dụng | Quy tắc Thư mục (`AGENTS.md`) | Skill Chuyên trách (`.agents/skills/`) | KPI & Trọng tâm Bắt buộc |
+|---|---|---|---|
+| **L1 Deep Framework** (`crates/framework/fw-*`) | [`crates/framework/AGENTS.md`](crates/framework/AGENTS.md) | `l1-framework-engineer` | Bền vững API, tính tất định replay, `0%` GUI / decoder / L2 / L3 |
+| **L2 Shared Components** (`crates/components/comp-*`) | [`crates/components/AGENTS.md`](crates/components/AGENTS.md) | `l2-components-engineer` | UI Kit trực tiếp `egui`, an toàn decoder/lazy `dlopen`, `0` eager `stat` |
+| **Image Viewer** (`crates/apps/image-viewer/*`) | [`crates/apps/image-viewer/AGENTS.md`](crates/apps/image-viewer/AGENTS.md) | `image-viewer-engineer` | **Tốc độ khởi động, Peak RSS thấp, mở file zero-wait & xử lý/hiển thị ảnh mượt** |
+| **Image Browser** *(Roadmap)* | — *(tạo khi scaffold app)* | `image-browser-engineer` | Quét thư viện lớn `O(visible)`, disk cache thumbnail, handoff Viewer/Editor |
+| **Image Editor** *(Roadmap)* | — *(tạo khi scaffold app)* | `image-editor-engineer` | Non-destructive edit stack, tile GPU/RAM cap, quản lý màu & export an toàn |
 
 ## 1. Ranh giới Kiến trúc Ba Tầng & Tổ chức Component (Non-negotiable)
 
 1. **L1 — Deep Framework (`crates/framework/fw-*`)**:
-   - Tuyệt đối KHÔNG phụ thuộc `crates/components/*`, `crates/apps/*`, bất kỳ toolkit GUI/windowing/renderer/dialog/font nào (`egui`, `eframe`, `winit`, `glow`, `wgpu`, `iced`, `rfd`, `fontique`) hay image decoder (`image`), kể cả trong `dev-dependencies` và `build-dependencies`.
+   - Tuyệt đối KHÔNG phụ thuộc `crates/components/*`, `crates/apps/*`, bất kỳ toolkit GUI/windowing/renderer/dialog/font nào (`egui`, `eframe`, `winit`, `glow`, `wgpu`, `iced`, `rfd`, `fontique`) hay image decoder (`image`, `jxl-oxide`, `resvg`, `usvg`, `psd`), kể cả trong `dev-dependencies` và `build-dependencies`.
    - Không hardcode danh tính ứng dụng; mọi định danh đi qua `AppBranding` và bộ ba `(app_id, profile, instance_id)`.
    - Không thay đổi sâu tầng L1 nếu không có nhu cầu thực tế đã kiểm chứng.
 2. **L2 — Shared Components (`crates/components/comp-*`)**:
    - Không xây dựng GUI framework mới bao bọc hoặc thay thế `egui`; các component GUI làm việc trực tiếp trên `&egui::Context` / `&mut egui::Ui` và trả về `egui::Response` gốc.
-   - `comp-image`: thuần Rust (không GUI, không L1/L3) — decode PNG/JPEG có trần kích thước, xử lý xoay EXIF (`1..=8`) và tạo thumbnail theo bậc DPI (`128 / 192 / 256 / 384 px`).
+   - `comp-image`: thuần Rust + lazy `dlopen` theo nhu cầu (không GUI, không L1/L3) — decode đa định dạng (`PNG/APNG`, `JPEG`, `WebP`, `GIF`, `BMP`, `AVIF`, `TIFF`, `QOI`, `TGA`, `ICO/CUR/ICNS`, `PNM`, `HDR`, `EXR`, `Farbfeld`, `DDS`, `JXL`, `SVG/SVGZ`, `PSD`, Camera `RAW`, cùng `HEIC/HEIF/HIF` qua lazy `dlopen("libheif.so.1")` với `0.00 ms` chi phí lúc khởi động), xử lý xoay EXIF (`1..=8`) và tạo thumbnail theo bậc DPI (`128 / 192 / 256 / 384 px`).
    - `comp-dir-scan`: thuần Rust (không GUI, không image decoder, không L1/L3) — quét thư mục `name-first` theo lô có huỷ hợp tác (`0` eager `stat()` trên tệp ứng viên), bảo toàn `PathBuf` không mất mát và phân loại ổ đĩa vật lý (`tmpfs`, `SSD`, `HDD ROTA=1`, `FUSE/NTFS`, `Network`).
+   - `comp-open`: thuần Rust (không GUI, không image decoder, không L1/L3) — bảng định dạng & XDG MIME dùng chung cho Viewer/Browser/Editor, magic-byte sniffer (kể cả ISO-BMFF `ftyp` `heic`/`heif`/`avif`), giải mã `file://` URI, mở rộng thư mục và preset bộ lọc hộp thoại.
    - `comp-egui-viewport`: phép tính viewport ảnh, `GenerationTextureCache`, `ViewportCommand::Screenshot`, `SemanticCollector`.
-   - `comp-egui-kit`: chuẩn hóa đa nền tảng cho **GNOME (Wayland/X11), KDE Plasma và Windows** gồm `dpi` (chống double scaling), `fonts`, `theme` (Studio Dark/Light/System + Design Tokens), `icons` (vector painter), `dialogs` (`rfd` bất đồng bộ), và `widgets` dùng chung.
+   - `comp-egui-kit`: chuẩn hóa đa nền tảng cho **GNOME (Wayland/X11), KDE Plasma và Windows** gồm `dpi` (chống double scaling), `fonts` (mặc định nhúng 1 font duy nhất `NotoSans-Regular.ttf` `0` quét font cache hệ thống + chừa `FontSourcePolicy` cho custom/OS fonts sau này), `theme` (Studio Dark/Light/System + Design Tokens), `icons` (vector painter), `dialogs` (`rfd` bất đồng bộ), `drop_target` (kéo-thả tệp/thư mục) và `widgets` dùng chung.
    - **Quy tắc chống Double Scaling bắt buộc**: `egui-winit` đã tính `pixels_per_point = ctx.zoom_factor() * window.scale_factor()`. Tuyệt đối KHÔNG nhân `native_pixels_per_point`, `GDK_SCALE` hay `Xft.dpi / 96` vào `zoom_factor`. Trên X11 và Windows, `os_text_scale` luôn cố định `= 1.0`; chỉ đọc `text-scaling-factor` trên GNOME Wayland khi chưa được gộp vào `native_pixels_per_point`. Không nhân tích lũy `Style.text_styles` qua từng frame.
 3. **L3 — Applications, Per-App Config & App-Local Components (`crates/apps/*`)**:
    - **Độc lập từng ứng dụng**: Mỗi ứng dụng biên dịch riêng qua `justfile` / `scripts/app.py` (`build`, `install`, `install-dev`), sở hữu schema cấu hình bền vững `config.json` riêng (`~/.config/<app-slug>[-dev]/config.json`) tách biệt với trạng thái phiên cửa sổ `ui_state.json`.
@@ -34,10 +47,20 @@ Luôn chạy đủ và kiểm tra kết quả thực tế (`just check`):
 4. `cargo test --workspace && cargo test -p fw-ipc --features server`
 5. Khi thay đổi GUI / runtime / pipeline: build `--release`, chạy `python3 scripts/verify_e2e_and_bench.py` (và `python3 scripts/bench_phase3_storage.py` khi chạm tới scanner/I/O/filmstrip), kiểm tra trực quan tệp screenshot thật và đối chiếu hiệu năng Trước/Sau.
 
-## 3. Quy tắc Tài liệu, Lưu trữ Walkthrough & Git sau mỗi Phase (Bắt buộc)
+## 3. Quy tắc Tăng Phiên bản, Tài liệu, Lưu trữ Walkthrough & Git sau mỗi Phase (Bắt buộc)
 
-1. **Cập nhật đầy đủ vào thư mục dự án**: Sau mỗi phase hoặc thay đổi kiến trúc, bắt buộc cập nhật trực tiếp `README.md` và bộ tài liệu trong `docs/` (`ARCHITECTURE.md`, `STATE.md`, `TEST-REPORT.md`, `WALKTHROUGH.md`, `CLI.md` nếu đổi CLI/MCP) ngay trong workspace dự án.
-2. **Cơ chế Archive khi `docs/WALKTHROUGH.md` quá dài**:
+1. **Tự động tăng phiên bản sau mỗi Phase (`just bump-phase` / `python3 scripts/bump_version.py`)**:
+   - Mỗi lần hoàn tất 1 phase, bắt buộc chạy `python3 scripts/bump_version.py` để tăng `[workspace.package].version` trong `Cargo.toml` thêm 1 bậc theo quy tắc cố định:
+     - Định dạng `0.<minor>.<patch>-<stage>` với `<stage>` đi theo thứ tự `dev` -> `alpha` -> `beta`, `<minor>` thuộc `1..=9`, `<patch>` thuộc `0..=9`.
+     - Tăng tuần tự phần cuối: `0.1.0-dev` -> `0.1.1-dev` -> `0.1.2-dev` ... -> `0.1.9-dev`.
+     - Khi chạm `.9` thì cuốn lên số giữa: `0.1.9-dev` -> `0.2.0-dev` ... -> `0.9.9-dev`.
+     - **Tuyệt đối KHÔNG tự động tăng major lên `1.0`**: khi vượt quá `0.9.9-dev` thì chuyển sang giai đoạn kế tiếp từ `0.1.0`:
+       - `0.9.9-dev` -> `0.1.0-alpha`
+       - `0.9.9-alpha` -> `0.1.0-beta`
+       - Chạm `0.9.9-beta` phải dừng lại và xin quyết định phát hành chính thức của người dùng, không tự nhảy lên `1.0.0`.
+   - Sau khi bump `Cargo.toml`, cập nhật đồng bộ `Cargo.lock` và số phiên bản trong `docs/STATE.md` / `docs/WALKTHROUGH.md`.
+2. **Cập nhật đầy đủ vào thư mục dự án**: Sau mỗi phase hoặc thay đổi kiến trúc, bắt buộc cập nhật trực tiếp `README.md` và bộ tài liệu trong `docs/` (`ARCHITECTURE.md`, `STATE.md`, `TEST-REPORT.md`, `WALKTHROUGH.md`, `CLI.md` nếu đổi CLI/MCP) ngay trong workspace dự án.
+3. **Cơ chế Archive khi `docs/WALKTHROUGH.md` quá dài**:
    - Mọi tiến độ hoàn thành từng phase được ghi vào `docs/WALKTHROUGH.md` theo tiêu đề `## Phase <N> — ...`.
    - Luôn chạy `python3 scripts/archive_walkthrough.py` sau khi cập nhật `docs/WALKTHROUGH.md`. Khi tệp vượt ngưỡng (`220` dòng và có trên `2` mục `## Phase`), script tự động chuyển các phase cũ sang `docs/archive/walkthrough-archive.md`.
-3. **Commit & Push sau mỗi Phase**: Sau khi toàn bộ bài kiểm thử và tài liệu của một phase hoàn tất, thực hiện `git commit` với thông điệp rõ ràng và `git push origin main` (khi môi trường có quyền truy cập remote).
+4. **Commit & Push sau mỗi Phase**: Sau khi toàn bộ bài kiểm thử, bump version và tài liệu của một phase hoàn tất, thực hiện `git commit` với thông điệp rõ ràng (ghi kèm số phiên bản mới) và `git push origin main` (khi môi trường có quyền truy cập remote).

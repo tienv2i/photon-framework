@@ -1,18 +1,25 @@
 # Đặc tả CLI, Per-App Config & MCP Contract (`CLI.md`)
 
-> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho bộ thực thi của Image Viewer (`0.1-dev`): `photon-image-viewer` (GUI), `photon-image-viewer-headless` (Headless service) và `photon-image-viewerctl` (CLI, Offline Config Manager & MCP bridge). Khi cài kênh Dev qua `just install-dev viewer`, các lệnh tương ứng có hậu tố `-dev` (`photon-image-viewer-dev`, `photon-image-viewerctl-dev`) và mặc định dùng `profile = dev`.
+> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho bộ thực thi của Image Viewer (`0.1.1-dev`): `photon-image-viewer` (GUI), `photon-image-viewer-headless` (Headless service) và `photon-image-viewerctl` (CLI, Offline Config Manager & MCP bridge). Khi cài kênh Dev qua `just install-dev viewer`, các lệnh tương ứng có hậu tố `-dev` (`photon-image-viewer-dev`, `photon-image-viewerctl-dev`) và mặc định dùng `profile = dev`.
 
 ## 1. Khởi chạy Instance (`GUI` & `Headless`)
 
 ```bash
-# Mở 1 ảnh đơn (tự động hiển thị zero-wait + quét nền các ảnh anh em trong cùng thư mục)
-photon-image-viewer /path/to/photo.jpg
+# Mở 1 ảnh đơn (mặc định AutoFit cửa sổ theo màn hình + quét nền các ảnh anh em; hỗ trợ HEIC/WebP/AVIF/JXL/SVG/RAW & file:// URI)
+photon-image-viewer /path/to/photo.heic
 
-# Mở danh sách nhiều tệp tường minh (giữ đúng danh sách truyền vào, không tự quét thư mục cha)
+# Mở nhiều ảnh trong nhiều cửa sổ song song (chế độ MultiWindow mặc định, tự cấp slot default / win-2 / win-3...)
+photon-image-viewer /path/to/a.png &
+photon-image-viewer /path/to/b.webp &
+
+# Hoặc dùng chế độ tái sử dụng 1 cửa sổ qua IPC (< 4 ms) bằng cờ hoặc config.window.instance_mode = "single_window_reuse"
+photon-image-viewer --reuse-window /path/to/c.avif
+
+# Mở cả một thư mục ảnh trực tiếp (chấp nhận cả URI file://%20... hoặc đường dẫn thường)
+photon-image-viewer /path/to/photos_folder
+
+# Mở danh sách nhiều tệp tường minh với instance chỉ định riêng
 photon-image-viewer --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo fixtures/a.png fixtures/b.jpg
-
-# Tuỳ chọn cấu hình riêng và chế độ điều tiết I/O ngay từ dòng lệnh
-photon-image-viewer --config /path/to/custom_config.json --io-mode conservative /mnt/hdd-data/photo.jpg
 
 # Chạy bản Headless thuần (0% dependency GUI, chạy sạch khi gỡ DISPLAY / WAYLAND_DISPLAY)
 photon-image-viewer-headless --profile sandbox --sandbox-dir /tmp/photon-sb --instance headless fixtures/a.png
@@ -21,7 +28,8 @@ photon-image-viewer-headless --profile sandbox --sandbox-dir /tmp/photon-sb --in
 Tham số dùng chung:
 - `--profile <dev|prod|sandbox>` (hoặc `PHOTON_VIEWER_PROFILE` / `PHOTON_VIEWER_SANDBOX_DIR`)
 - `--sandbox-dir <PATH>`
-- `--instance <ID>` (mặc định: `default`)
+- `--instance <ID>` (nếu truyền tường minh sẽ gắn chặt slot; nếu bỏ trống trên GUI sẽ áp dụng `config.window.instance_mode`: `MultiWindow` / `SingleWindowReuse`)
+- `--new-window` / `--reuse-window` (ghi đè nhanh `config.window.instance_mode`)
 - `--config <PATH>` (hoặc `PHOTON_VIEWER_CONFIG`; mặc định nạp `~/.config/photon-image-viewer[-dev]/config.json`)
 - `--io-mode <auto|fast|conservative|manual>`
 
@@ -30,11 +38,13 @@ Tham số dùng chung:
 Mọi lệnh đều xuất JSON chuẩn ra `stdout`, trả mã thoát `0` khi thành công và `!= 0` khi có lỗi. Thêm `--pretty` để in đẹp JSON nhiều dòng.
 
 ```bash
-# 1. Quản lý cấu hình độc lập của Viewer (chạy offline tức thì, không cần mở instance)
+# 1. Quản lý cấu hình độc lập, định dạng hỗ trợ & lịch sử mở (chạy offline tức thì)
 photon-image-viewerctl --pretty config path
 photon-image-viewerctl --pretty config show
 photon-image-viewerctl --pretty config init
 photon-image-viewerctl --pretty config validate
+photon-image-viewerctl --pretty formats
+photon-image-viewerctl --pretty recent [--clear]
 
 # 2. Trạng thái, khả năng hỗ trợ & truy vấn chẩn đoán
 photon-image-viewerctl status
@@ -44,6 +54,7 @@ photon-image-viewerctl query normalized-state
 photon-image-viewerctl query io-diagnostics
 photon-image-viewerctl query filmstrip-status
 photon-image-viewerctl query config
+photon-image-viewerctl query supported-formats
 
 # 3. Điều hướng ảnh, chế độ I/O & điều khiển Filmstrip (idempotent)
 photon-image-viewerctl open /path/to/photo.jpg

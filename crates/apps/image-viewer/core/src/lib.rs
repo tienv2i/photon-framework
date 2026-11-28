@@ -12,9 +12,13 @@ use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use comp_dir_scan::{
-    ScanError, ScanOptions, ScannedFile, compare_natural_paths, scan_default_images,
+    ScanError, ScanOptions, ScannedFile, compare_natural_paths, scan_image_files_batched,
 };
 use comp_image::{DecodeLimits, DecodedImage, ImageCodecError, decode_rgba8_with_options};
+use comp_open::{
+    ResolvedOpenPlan, SUPPORTED_IMAGE_SPECS, decode_uri_or_path, is_supported_image_filename,
+    resolve_open_paths, viewer_desktop_mime_string,
+};
 use fw_protocol::{CommandResponse, ERR_INVALID_REQUEST, ERR_UNSUPPORTED, Envelope, ProtocolError};
 use fw_runtime::{AppCore, RuntimeContext};
 use io_admission::{BackgroundWorkKind, VolumeIoGate};
@@ -42,7 +46,13 @@ impl DirectoryScanner for RealDirectoryScanner {
         dir: &Path,
         cancel: &AtomicBool,
     ) -> Result<Vec<ScannedFile>, ScanError> {
-        scan_default_images(dir, ScanOptions::default(), cancel)
+        scan_image_files_batched(
+            dir,
+            ScanOptions::default(),
+            cancel,
+            is_supported_image_filename,
+            |_| {},
+        )
     }
 }
 
@@ -537,17 +547,56 @@ impl AppCore for ViewerCore {
     fn dispatch(&mut self, envelope: Envelope<Self::Command>) -> CommandResponse {
         match envelope.command {
             ViewerCommand::OpenFiles { paths } => {
-                let cleaned: Vec<String> = paths
+                let decoded_inputs: Vec<PathBuf> = paths
                     .into_iter()
-                    .map(|p| p.trim().to_owned())
-                    .filter(|p| !p.is_empty())
+                    .filter_map(|p| decode_uri_or_path(&p))
                     .collect();
-                if cleaned.is_empty() {
+                if decoded_inputs.is_empty() {
                     return CommandResponse::failed(
                         envelope.id,
                         self.state.revision,
                         ProtocolError::new(ERR_INVALID_REQUEST, "paths list cannot be empty"),
                     );
+                }
+
+                // Expand any directories included in `OpenFiles` via `comp-open` while keeping
+                // explicit file entries untouched (0 eager `stat` on sibling files).
+                let no_cancel = AtomicBool::new(false);
+                let mut resolved_files: Vec<PathBuf> = Vec::with_capacity(decoded_inputs.len());
+                for p in &decoded_inputs {
+                    if p.is_dir() {
+                        if let ResolvedOpenPlan::ExplicitFiles(folder_imgs) =
+                            resolve_open_paths(std::slice::from_ref(p), &no_cancel)
+                        {
+                            resolved_files.extend(folder_imgs);
+                        }
+                    } else {
+                        resolved_files.push(p.clone());
+                    }
+                }
+
+                if resolved_files.is_empty() {
+                    let err = ProtocolError::new(
+                        "empty_folder",
+                        format!(
+                            "no supported images found in {}",
+                            decoded_inputs[0].display()
+                        ),
+                    );
+                    self.cancel_background_work();
+                    self.prefetch_slot = None;
+                    self.state.collection_epoch += 1;
+                    self.entries.clear();
+                    self.sync_playlist_projection();
+                    self.state.current_index = None;
+                    self.state.active_item_id = None;
+                    self.state.current_path = None;
+                    self.state.load_status = LoadStatus::Error;
+                    self.state.image_info = None;
+                    self.state.last_error = Some(err.clone());
+                    self.frames.publish(None);
+                    self.state.revision += 1;
+                    return CommandResponse::failed(envelope.id, self.state.revision, err);
                 }
 
                 // Explicit multi-file list: cancel any folder scan and do NOT enumerate parents.
@@ -556,14 +605,15 @@ impl AppCore for ViewerCore {
                 self.state.collection_epoch += 1;
                 self.nav_step_dir = 1;
 
-                self.entries = cleaned
+                self.entries = resolved_files
                     .into_iter()
-                    .map(|s| {
+                    .map(|pb| {
                         let id = self.alloc_item_id();
+                        let display_path = pb.to_string_lossy().into_owned();
                         PlaylistEntry {
                             id,
-                            path: PathBuf::from(&s),
-                            display_path: s,
+                            path: pb,
+                            display_path,
                         }
                     })
                     .collect();
@@ -583,13 +633,71 @@ impl AppCore for ViewerCore {
                 )
             }
             ViewerCommand::Open { path } => {
-                let trimmed = path.trim().to_owned();
-                if trimmed.is_empty() {
+                let Some(pb) = decode_uri_or_path(&path) else {
                     return CommandResponse::failed(
                         envelope.id,
                         self.state.revision,
                         ProtocolError::new(ERR_INVALID_REQUEST, "path cannot be empty"),
                     );
+                };
+
+                // Directory open support (`Open Folder` / drag-drop folder / CLI directory):
+                if pb.is_dir() {
+                    let no_cancel = AtomicBool::new(false);
+                    return match resolve_open_paths(std::slice::from_ref(&pb), &no_cancel) {
+                        ResolvedOpenPlan::ExplicitFiles(folder_files) => {
+                            self.cancel_background_work();
+                            self.prefetch_slot = None;
+                            self.state.collection_epoch += 1;
+                            self.nav_step_dir = 1;
+                            self.entries = folder_files
+                                .into_iter()
+                                .map(|fp| {
+                                    let id = self.alloc_item_id();
+                                    let display_path = fp.to_string_lossy().into_owned();
+                                    PlaylistEntry {
+                                        id,
+                                        path: fp,
+                                        display_path,
+                                    }
+                                })
+                                .collect();
+                            self.sync_playlist_projection();
+                            self.state.current_index = Some(0);
+                            self.state.fit_to_window = true;
+                            self.state.zoom = 1.0;
+                            self.state.pan_x = 0.0;
+                            self.state.pan_y = 0.0;
+                            self.state.revision += 1;
+                            let first = self.entries[0].clone();
+                            let job_id = self.schedule_decode(&first);
+                            CommandResponse::accepted(
+                                envelope.id,
+                                self.state.revision,
+                                format!("decode-{job_id}"),
+                            )
+                        }
+                        _ => {
+                            let err = ProtocolError::new(
+                                "empty_folder",
+                                format!("no supported images found in folder: {}", pb.display()),
+                            );
+                            self.cancel_background_work();
+                            self.prefetch_slot = None;
+                            self.state.collection_epoch += 1;
+                            self.entries.clear();
+                            self.sync_playlist_projection();
+                            self.state.current_index = None;
+                            self.state.active_item_id = None;
+                            self.state.current_path = None;
+                            self.state.load_status = LoadStatus::Error;
+                            self.state.image_info = None;
+                            self.state.last_error = Some(err.clone());
+                            self.frames.publish(None);
+                            self.state.revision += 1;
+                            CommandResponse::failed(envelope.id, self.state.revision, err)
+                        }
+                    };
                 }
 
                 // Zero-wait single-file critical path:
@@ -601,12 +709,12 @@ impl AppCore for ViewerCore {
                 let epoch = self.state.collection_epoch;
                 self.nav_step_dir = 1;
 
+                let normalized_display = pb.to_string_lossy().into_owned();
                 let anchor_id = self.alloc_item_id();
-                let pb = PathBuf::from(&trimmed);
                 let anchor_entry = PlaylistEntry {
                     id: anchor_id,
                     path: pb.clone(),
-                    display_path: trimmed.clone(),
+                    display_path: normalized_display.clone(),
                 };
                 self.entries = vec![anchor_entry.clone()];
                 self.sync_playlist_projection();
@@ -630,7 +738,7 @@ impl AppCore for ViewerCore {
                             collection_epoch: epoch,
                             anchor_item_id: anchor_id,
                             anchor_path: pb,
-                            anchor_display: trimmed,
+                            anchor_display: normalized_display,
                             parent_dir,
                             cancel,
                         });
@@ -797,6 +905,24 @@ impl AppCore for ViewerCore {
                 Ok(serde_json::to_value(self.io_gate.diagnostics()).unwrap_or_default())
             }
             ViewerQuery::Config => Ok(serde_json::to_value(&self.config).unwrap_or_default()),
+            ViewerQuery::SupportedFormats => {
+                let specs: Vec<serde_json::Value> = SUPPORTED_IMAGE_SPECS
+                    .iter()
+                    .map(|s| {
+                        serde_json::json!({
+                            "id": s.id,
+                            "label": s.label,
+                            "family": s.family,
+                            "extensions": s.extensions,
+                            "mime_types": s.mime_types,
+                        })
+                    })
+                    .collect();
+                Ok(serde_json::json!({
+                    "formats": specs,
+                    "desktop_mime_types": viewer_desktop_mime_string(),
+                }))
+            }
             ViewerQuery::FilmstripStatus => {
                 let Some(slot) = &self.filmstrip_diag else {
                     return Err(ProtocolError::new(
@@ -1084,7 +1210,7 @@ mod tests {
             cancel: &AtomicBool,
         ) -> Result<Vec<ScannedFile>, ScanError> {
             self.release.wait();
-            scan_default_images(dir, ScanOptions::default(), cancel)
+            RealDirectoryScanner.scan_siblings(dir, cancel)
         }
     }
 

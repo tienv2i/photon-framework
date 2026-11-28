@@ -6,7 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["system-fonts", "native-dialogs"]
+# Default uses the single embedded NotoSans-Regular.ttf (`0` OS font cache scan, `0` background threads).
+# Enable `system-fonts` in future builds when OS font catalog / CJK fallback is desired.
+default = ["native-dialogs"]
 system-fonts = ["dep:egui_system_font_provider", "dep:fontique"]
 native-dialogs = ["dep:rfd"]
 

@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use comp_open::{SUPPORTED_IMAGE_SPECS, all_supported_extensions, viewer_desktop_mime_string};
 use fw_automation::{parse_scenario, run_scenario_over_ipc};
 use fw_cli::{
     McpServerConfig, McpToolDef, mcp_ipc_result, mcp_text_result, next_req_id, print_ipc_response,
@@ -20,8 +21,8 @@ use fw_ipc::{IpcRequest, IpcResponse, send_once_timeout};
 use fw_observe::{DebugRequest, DebugResponse, GuiActionRequest, ScreenshotRequest};
 use fw_protocol::{ClientKind, Envelope, PROTOCOL_VERSION, ProtocolError};
 use fw_storage::{
-    AppBranding, AppIdentity, AppPaths, Profile, load_json_or_recover, write_bytes_atomically,
-    write_json_atomically,
+    AppBranding, AppIdentity, AppPaths, Profile, RecentItemsFile, load_json_or_recover,
+    write_bytes_atomically, write_json_atomically,
 };
 use serde_json::{Value, json};
 use viewer_protocol::{
@@ -72,6 +73,7 @@ enum QueryTarget {
     IoDiagnostics,
     FilmstripStatus,
     Config,
+    SupportedFormats,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -104,10 +106,17 @@ enum SubCmd {
         #[arg(default_value = "state")]
         target: QueryTarget,
     },
-    /// Open one or more image files
+    /// Open one or more image files, folders, or `file://` URIs
     Open {
         #[arg(required = true)]
         paths: Vec<String>,
+    },
+    /// Print supported image formats, extensions, and XDG MIME types (offline)
+    Formats,
+    /// Inspect or clear recently opened files/folders (`recent.json`)
+    Recent {
+        #[arg(long)]
+        clear: bool,
     },
     /// Select a specific playlist index (`0..len`)
     Select { index: usize },
@@ -376,11 +385,66 @@ async fn run(
                 QueryTarget::IoDiagnostics => ViewerQuery::IoDiagnostics,
                 QueryTarget::FilmstripStatus => ViewerQuery::FilmstripStatus,
                 QueryTarget::Config => ViewerQuery::Config,
+                QueryTarget::SupportedFormats => ViewerQuery::SupportedFormats,
             };
             let resp = send_req(socket, &Req::Query { query }, cli.timeout_ms)
                 .await
                 .map_err(|e| emit_client_err("ipc_error", e, compact))?;
             print_ipc_response(&resp, compact)
+        }
+        SubCmd::Formats => {
+            let specs: Vec<Value> = SUPPORTED_IMAGE_SPECS
+                .iter()
+                .map(|s| {
+                    json!({
+                        "id": s.id,
+                        "label": s.label,
+                        "family": s.family,
+                        "extensions": s.extensions,
+                        "mime_types": s.mime_types,
+                    })
+                })
+                .collect();
+            print_json(
+                &json!({
+                    "format_count": specs.len(),
+                    "extension_count": all_supported_extensions().len(),
+                    "formats": specs,
+                    "desktop_mime_types": viewer_desktop_mime_string(),
+                }),
+                compact,
+            );
+            Ok(())
+        }
+        SubCmd::Recent { clear } => {
+            let recent_path = paths.recent_items_file();
+            if *clear {
+                let empty = RecentItemsFile::default();
+                if recent_path.exists() {
+                    empty.save(&recent_path).map_err(|e| {
+                        emit_client_err("recent_write_error", e.to_string(), compact)
+                    })?;
+                }
+                print_json(
+                    &json!({
+                        "ok": true,
+                        "cleared": true,
+                        "recent_file": recent_path.to_string_lossy(),
+                    }),
+                    compact,
+                );
+                return Ok(());
+            }
+            let recent = RecentItemsFile::load(&recent_path);
+            print_json(
+                &json!({
+                    "recent_file": recent_path.to_string_lossy(),
+                    "count": recent.items.len(),
+                    "items": recent.items,
+                }),
+                compact,
+            );
+            Ok(())
         }
         SubCmd::Open { paths: files } => {
             let cmd = if files.len() == 1 {
@@ -903,7 +967,7 @@ async fn run_mcp_bridge(socket: PathBuf, timeout_ms: u64) -> Result<(), String> 
                 "properties": {
                     "target": {
                         "type": "string",
-                        "enum": ["state", "normalized_state", "io_diagnostics", "filmstrip_status", "config", "schema"]
+                        "enum": ["state", "normalized_state", "io_diagnostics", "filmstrip_status", "config", "supported_formats", "schema"]
                     }
                 }
             }),
@@ -982,6 +1046,7 @@ async fn run_mcp_bridge(socket: PathBuf, timeout_ms: u64) -> Result<(), String> 
                         "io_diagnostics" => ViewerQuery::IoDiagnostics,
                         "filmstrip_status" => ViewerQuery::FilmstripStatus,
                         "config" => ViewerQuery::Config,
+                        "supported_formats" => ViewerQuery::SupportedFormats,
                         "schema" => ViewerQuery::Schema,
                         _ => ViewerQuery::State,
                     };

@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 comp-image = { workspace = true }
+comp-open = { workspace = true }
 fw-automation = { workspace = true }
 fw-ipc = { workspace = true, features = ["client", "server"] }
 fw-observe = { workspace = true, features = ["subscriber"] }

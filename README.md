@@ -1,34 +1,35 @@
-# Photon Framework Workspace (`0.1-dev`)
+# Photon Framework Workspace (`0.1.1-dev`)
 
-> **Trạng thái hiện tại (Phase 3 Completed — Fast Image Loading, Adaptive I/O, Virtualized Filmstrip & Per-App Build/Install/Config)**: Dự án đang xây dựng nền tảng đa ứng dụng Photon theo kiến trúc 3 tầng. Toàn bộ hạ tầng sâu **L1 (`photon-framework`)**, thành phần dùng chung **L2 (`comp-image`, `comp-dir-scan`, `comp-egui-viewport`, `comp-egui-kit`)**, hệ thống **build / install / install-dev / config riêng từng ứng dụng** và ứng dụng **`photon-image-viewer`** (mở ảnh zero-wait, quét thư mục không `stat()`, điều tiết I/O thích ứng SSD/HDD/NTFS và Filmstrip ảo hóa `O(1)`) đã được triển khai và kiểm chứng thực tế. Hai ứng dụng **`photon-image-browser`** và **`photon-image-editor`** nằm trong lộ trình tiếp theo.
+> **Trạng thái hiện tại (Phase 4 Completed — Built-in `Noto Sans`, Shared `comp-open`, `HEIC/AVIF/WebP/JXL/RAW`, Full MIME `install-dev`, `AutoFit` & `MultiWindow`)**: Nền tảng đa ứng dụng Photon gồm **L1 (`fw-*`)**, **L2 (`comp-image`, `comp-dir-scan`, `comp-open`, `comp-egui-viewport`, `comp-egui-kit`)** và ứng dụng **`photon-image-viewer`** đã hỗ trợ 21 nhóm định dạng (`61` phần mở rộng, gồm `HEIC/HEIF` qua lazy `dlopen("libheif.so.1")` với `0` tải sẵn lúc khởi động), 1 font `NotoSans-Regular.ttf` nhúng tĩnh (`0` quét font hệ thống), mở đa cửa sổ (`MultiWindow`), `AutoFit` cửa sổ theo ảnh & màn hình, khóa UI khi mở modal hệ thống và cài `install-dev` tức thì. **Phase 5 tiếp theo**: động cơ `Glow` Tiled + Multi-Resolution LOD cho ảnh khổng lồ.
 
 ## Kiến trúc 3 tầng
 
 Một Git repository và một Cargo workspace duy nhất với ranh giới phụ thuộc được kiểm tra tự động bằng `scripts/check_deps.py`:
 
 ```text
-Photon Workspace (0.1.0-dev)
+Photon Workspace (0.1.1-dev)
 ├── L3 Applications (crates/apps/*) — Độc lập từng app (build, install, install-dev & config.json riêng)
 │   ├── image-viewer/
-│   │   ├── protocol          [Commands, Queries, Events, ViewerConfig (config.json), ViewerUiState, Diagnostics]
-│   │   ├── core              [Zero-wait single-file open, VolumeIoGate, background scan, directional prefetch — 0% GUI]
-│   │   ├── host / headless   [IPC server, config/state loader, pure headless service & journal replay — 0% GUI]
-│   │   ├── cli               [bin: photon-image-viewerctl — CLI, offline config manager & MCP 2024-11-05 stdio]
-│   │   └── gui               [bin: photon-image-viewer — egui/eframe glow + App-local Filmstrip & Thumbnail pipeline]
+│   │   ├── protocol          [Commands, Queries, ViewerConfig (WindowConfig + AppearanceConfig), ViewerUiState, Diagnostics]
+│   │   ├── core              [Zero-wait single-file open, folder open, URI normalize, VolumeIoGate, background scan — 0% GUI]
+│   │   ├── host / headless   [IPC server, MultiWindow pooled slots / IPC handoff, recent.json, replay — 0% GUI]
+│   │   ├── cli               [bin: photon-image-viewerctl — CLI, formats/recent, offline config & MCP 2024-11-05]
+│   │   └── gui               [bin: photon-image-viewer — egui/eframe glow + AutoFit, Modal UI Lock & App-local Filmstrip]
 │   │       ├── src/components/*             [top_bar, canvas_stage, filmstrip, inspector_panel, appearance_popover, status_bar]
 │   │       └── src/thumbnail_{coordinator,textures}.rs
 │   ├── image-browser/        [Roadmap — chưa tạo crate]
 │   └── image-editor/         [Roadmap — chưa tạo crate]
 │
 ├── L2 Shared Components (crates/components/*) — Thư viện chức năng tùy chọn, KHÔNG bọc lại egui, 0% L1/L3
-│   ├── comp-image            [Non-GUI: PNG/JPEG decode/encode, EXIF orientation 1..8, thumbnail buckets 128..384px]
+│   ├── comp-image            [Non-GUI: 24+ codec (PNG/JPEG/WebP/AVIF/JXL/SVG/PSD/RAW + lazy dlopen libheif), EXIF 1..=8, thumbnails]
 │   ├── comp-dir-scan         [Non-GUI: Name-first batched read_dir (0 eager stat), natural sort, SSD/HDD/NTFS/FUSE probe]
-│   ├── comp-egui-viewport    [egui helper: fit/zoom/pan math, GenerationTextureCache, screenshot callback, SemanticCollector]
-│   └── comp-egui-kit         [egui kit GNOME/KDE/Windows: anti-double-scale DPI, fonts, Studio Dark/Light/System theme, vector icons, rfd dialogs, widgets]
+│   ├── comp-open             [Non-GUI: Format registry (44 MIME), magic-byte sniffer (ftyp heic/heif/avif), file:// URI & folder resolver]
+│   ├── comp-egui-viewport    [egui helper: fit/zoom/pan math, StartupWindowFit (AutoFit), GenerationTextureCache, screenshot, SemanticCollector]
+│   └── comp-egui-kit         [egui UI Kit: anti-double-scale DPI, Noto Sans built-in, Studio Dark/Light/System, vector icons, system/custom dialogs, modal scrim lock, drop_target]
 │
 └── L1 Deep Framework (crates/framework/*) — Hạ tầng sâu, hoàn toàn không GUI / không nghiệp vụ ảnh
     ├── fw-protocol           [Envelope, ClientKind, ProtocolCommand, CommandResponse, ProtocolError, UiText]
-    ├── fw-storage            [AppBranding, AppIdentity, (app_id, profile, instance_id) AppPaths, atomic JSON, Journal]
+    ├── fw-storage            [AppBranding, AppIdentity, AppPaths, atomic JSON, RecentItemsFile (recent.json), Journal]
     ├── fw-runtime            [Generic AppCore actor, CoreRuntime, CoreHandle, revision check, idempotency cache]
     ├── fw-observe            [Debug contract/router, CapabilitySet, Readiness milestones, JSONL tracing subscriber]
     ├── fw-ipc                [Bounded NDJSON Unix socket client/server, socket ownership/permissions, control+domain mux]
@@ -60,14 +61,16 @@ just build-release viewer --with-headless
 just build-headless viewer
 just build-cli viewer
 
-# 3. Cài đặt bản Prod hoặc bản Dev chạy song song vào ~/.local (không cần sudo)
+# 3. Cài đặt bản Prod hoặc bản Dev chạy song song vào ~/.local (không cần sudo, đủ 44 MIME ảnh)
 just install-user viewer
-just install-dev viewer        # tạo photon-image-viewer-dev, photon-image-viewerctl-dev & .Dev.desktop
+just install-dev viewer        # ~2s incremental (tạo photon-image-viewer-dev + .Dev.desktop)
+just relink-dev viewer         # ~94 ms cập nhật wrapper/.desktop không build lại
 just uninstall-dev viewer
 
-# 4. Chạy trọn bộ kiểm tra kiến trúc, clippy, unit/integration tests, E2E & Storage Matrix
+# 4. Chạy trọn bộ kiểm tra kiến trúc, clippy, unit/integration tests, E2E & Multi-format
 just check
 python3 scripts/verify_e2e_and_bench.py
+python3 scripts/verify_phase4_open_and_formats.py
 python3 scripts/bench_phase3_storage.py
 python3 scripts/archive_walkthrough.py
 ```

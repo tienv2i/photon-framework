@@ -16,6 +16,7 @@ use viewer_protocol::ViewerCommand;
 #[derive(Debug, Clone)]
 pub enum ViewerUiIntent {
     OpenDialogRequested,
+    OpenFolderDialogRequested,
     Domain(ViewerCommand),
     ToggleFilmstrip,
     ToggleAppearance,

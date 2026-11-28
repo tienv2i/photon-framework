@@ -9,20 +9,25 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use comp_image::DecodeLimits;
+use comp_open::decode_uri_or_path;
 use fw_ipc::server::{
     DiagnosticsBuilder, DispatchHook, IpcServerControl, JournalExporter, StatusBuilder,
     bind_socket, serve_with_control,
 };
+use fw_ipc::{IpcRequest, IpcResponse, send_once_timeout};
 use fw_observe::{
     DebugRouter, DiagnosticsReport, InstanceStatusReport, LoggingGuard, MilestoneTracker,
     init_jsonl_logging,
 };
 use fw_protocol::{ClientKind, Envelope, PROTOCOL_VERSION};
 use fw_runtime::{CoreHandle, CoreRuntime, RuntimeOptions};
-use fw_shell::{InstanceRecord, InstanceRegistrationGuard, acquire_launch_lock, register_instance};
+use fw_shell::{
+    InstanceRecord, InstanceRegistrationGuard, acquire_launch_lock, is_socket_alive,
+    register_instance,
+};
 use fw_storage::{
-    AppBranding, AppIdentity, AppPaths, Journal, Profile, load_json_or_recover,
-    write_json_atomically,
+    AppBranding, AppIdentity, AppPaths, DEFAULT_MAX_RECENT_ITEMS, Journal, Profile,
+    RecentItemsFile, load_json_or_recover, now_ms, write_json_atomically,
 };
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -32,7 +37,7 @@ use viewer_core::{
 };
 use viewer_protocol::{
     IoModeSetting, VIEWER_APP_ID_BASE, VIEWER_APP_SLUG, VIEWER_DISPLAY_NAME, VIEWER_ENV_PREFIX,
-    ViewerCommand, ViewerConfig, ViewerUiState,
+    ViewerCommand, ViewerConfig, ViewerEvent, ViewerQuery, ViewerUiState, WindowInstanceMode,
 };
 
 pub const VIEWER_LOG_PREFIX: &str = "viewer.jsonl";
@@ -118,6 +123,161 @@ pub fn load_viewer_ui_state(path: &Path, cfg: &ViewerConfig) -> ViewerUiState {
 
 pub fn save_viewer_ui_state(state: &ViewerUiState, path: &Path) {
     let _ = write_json_atomically(&state.clone().sanitized(), path);
+}
+
+fn record_recent_for_command(recent_path: &Path, cmd: &ViewerCommand) {
+    let raw_targets: Vec<&str> = match cmd {
+        ViewerCommand::Open { path } => vec![path.as_str()],
+        ViewerCommand::OpenFiles { paths } => paths.iter().map(String::as_str).collect(),
+        _ => return,
+    };
+    let mut recent = RecentItemsFile::load(recent_path);
+    for raw in raw_targets.into_iter().rev() {
+        if let Some(decoded) = decode_uri_or_path(raw) {
+            recent.record_opened(&decoded.to_string_lossy(), DEFAULT_MAX_RECENT_ITEMS);
+        }
+    }
+    let _ = recent.save(recent_path);
+}
+
+/// Outcome when resolving how a new GUI process should claim or reuse an instance slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuiLaunchDecision {
+    /// Start a live GUI window claiming this `instance_id` (`"default"`, `"win-2"`, ...).
+    StartNewWindow(String),
+    /// Initial files were forwarded to an already-running GUI instance (`exit 0`).
+    ForwardedToRunningInstance,
+    /// Single-window mode without initial files detected an already-running instance (`exit 0`).
+    AlreadyRunningSingleWindow,
+}
+
+/// Request parameters for resolving how a GUI process claims or reuses an instance slot.
+pub struct GuiLaunchPolicyRequest<'a> {
+    pub profile: Option<&'a str>,
+    pub sandbox_dir: Option<PathBuf>,
+    pub explicit_instance: Option<&'a str>,
+    pub explicit_config: Option<&'a Path>,
+    pub force_new_window: bool,
+    pub force_reuse_window: bool,
+    pub initial_files: &'a [String],
+}
+
+/// Resolve Viewer GUI multi-instance vs single-window policy before creating a window.
+///
+/// Precedence:
+/// 1. Explicit `--instance <name>` always binds strictly to `<name>` (never auto-reroutes).
+/// 2. CLI `--new-window` / `--reuse-window` override `ViewerConfig.window.instance_mode`.
+/// 3. In `MultiWindow` mode, scans pooled slots (`"default"`, `"win-2"`, `"win-3"`, ...) so
+///    simultaneous windows stay isolated cleanly without leaking `win-<pid>` directories.
+pub fn resolve_gui_launch_decision(
+    rt_handle: &tokio::runtime::Handle,
+    req: GuiLaunchPolicyRequest<'_>,
+) -> Result<GuiLaunchDecision, String> {
+    if let Some(inst) = req.explicit_instance {
+        return Ok(GuiLaunchDecision::StartNewWindow(inst.to_owned()));
+    }
+
+    let (_, default_paths) =
+        resolve_viewer_identity(req.profile, req.sandbox_dir.clone(), Some("default"))?;
+    let cfg_path = resolve_viewer_config_path(&default_paths, req.explicit_config);
+    let viewer_cfg = load_viewer_config(&cfg_path);
+
+    let mode = if req.force_new_window {
+        WindowInstanceMode::MultiWindow
+    } else if req.force_reuse_window {
+        WindowInstanceMode::SingleWindowReuse
+    } else {
+        viewer_cfg.window.instance_mode
+    };
+
+    match mode {
+        WindowInstanceMode::SingleWindowReuse => {
+            if !req.initial_files.is_empty() {
+                if try_forward_open_to_running_instance(
+                    rt_handle,
+                    req.profile,
+                    req.sandbox_dir,
+                    "default",
+                    req.initial_files,
+                )?
+                .is_some()
+                {
+                    return Ok(GuiLaunchDecision::ForwardedToRunningInstance);
+                }
+            } else if default_paths.socket_path.exists()
+                && is_socket_alive(&default_paths.socket_path)
+            {
+                return Ok(GuiLaunchDecision::AlreadyRunningSingleWindow);
+            }
+            Ok(GuiLaunchDecision::StartNewWindow("default".to_owned()))
+        }
+        WindowInstanceMode::MultiWindow => {
+            if !default_paths.socket_path.exists() || !is_socket_alive(&default_paths.socket_path) {
+                return Ok(GuiLaunchDecision::StartNewWindow("default".to_owned()));
+            }
+            for slot in 2..=64u32 {
+                let candidate = format!("win-{slot}");
+                let (_, cand_paths) = resolve_viewer_identity(
+                    req.profile,
+                    req.sandbox_dir.clone(),
+                    Some(&candidate),
+                )?;
+                if !cand_paths.socket_path.exists() || !is_socket_alive(&cand_paths.socket_path) {
+                    return Ok(GuiLaunchDecision::StartNewWindow(candidate));
+                }
+            }
+            Ok(GuiLaunchDecision::StartNewWindow(format!(
+                "win-{}",
+                std::process::id()
+            )))
+        }
+    }
+}
+
+/// Fast single-instance IPC file handoff (`open-or-forward`):
+/// When a live instance already owns `paths.socket_path` and the user launches the GUI
+/// with one or more files/folders/URIs (e.g. double-clicking a `.heic` or `.webp` in the OS
+/// File Manager), forward the `Open` / `OpenFiles` command to the running window in `< 2 ms`
+/// instead of failing on instance collision or booting a duplicate OpenGL process.
+pub fn try_forward_open_to_running_instance(
+    rt_handle: &tokio::runtime::Handle,
+    profile: Option<&str>,
+    sandbox_dir: Option<PathBuf>,
+    instance: &str,
+    files: &[String],
+) -> Result<Option<PathBuf>, String> {
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let (_identity, paths) = resolve_viewer_identity(profile, sandbox_dir, Some(instance))?;
+    if !paths.socket_path.exists() {
+        return Ok(None);
+    }
+
+    let cmd = if files.len() == 1 {
+        ViewerCommand::Open {
+            path: files[0].clone(),
+        }
+    } else {
+        ViewerCommand::OpenFiles {
+            paths: files.to_vec(),
+        }
+    };
+    let env = Envelope::new(format!("handoff-{}", now_ms()), ClientKind::Cli, cmd);
+    let req: IpcRequest<ViewerCommand, ViewerQuery> = IpcRequest::Dispatch { envelope: env };
+    let sock = paths.socket_path.clone();
+
+    let res: Result<IpcResponse<ViewerEvent>, String> = rt_handle.block_on(send_once_timeout(
+        &sock,
+        &req,
+        Duration::from_millis(250),
+        Duration::from_millis(800),
+    ));
+
+    match res {
+        Ok(IpcResponse::Command { .. }) => Ok(Some(paths.socket_path)),
+        _ => Ok(None),
+    }
 }
 
 pub struct HostLaunchConfig {
@@ -279,9 +439,13 @@ impl StartedViewerHost {
             let env = Envelope::new("boot-open-files", ClientKind::Cli, boot_cmd);
             let core_boot = core.clone();
             let journal_boot = journal.clone();
+            let recent_boot = paths.recent_items_file();
             rt_handle.block_on(async move {
                 if let Ok(resp) = core_boot.dispatch(env.clone()).await {
                     let _ = journal_boot.record_dispatch(&env, &resp);
+                    if resp.ok {
+                        record_recent_for_command(&recent_boot, &env.command);
+                    }
                 }
             });
         } else {
@@ -331,8 +495,12 @@ impl StartedViewerHost {
 
         let journal_hook = journal.clone();
         let ms_err_hook = milestones.clone();
+        let recent_hook_path = paths.recent_items_file();
         let on_dispatch_done: DispatchHook<ViewerCommand> = Arc::new(move |env, resp| {
             let _ = journal_hook.record_dispatch(env, resp);
+            if resp.ok {
+                record_recent_for_command(&recent_hook_path, &env.command);
+            }
             if let Some(err) = &resp.error {
                 ms_err_hook.record_error(format!("{}: {}", err.code, err.message));
             }

@@ -1,11 +1,11 @@
 # Báo cáo Kiểm thử, Đồ thị Phụ thuộc & Đối chiếu Benchmark (`TEST-REPORT.md`)
 
-> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy và đối chiếu hiệu năng qua **Phase 1 → Phase 2 → Phase 3** (bao gồm ma trận 4 môi trường lưu trữ vật lý thật: `tmpfs`, **SSD `ext4`**, **HDD `ext4`**, **HDD `ntfs`**) trên cùng máy kiểm chứng.
+> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy và đối chiếu hiệu năng qua **Phase 1 → Phase 4 (`0.1.1-dev`)** trên cùng máy kiểm chứng KDE Plasma Wayland (`Native PPP = 1.25`).
 
 ## 1. Môi trường Máy & Phần cứng Lưu trữ Kiểm chứng
 - **Kho nguồn tham chiếu (`/home/huynhat/Projects/photon`)**: commit `8422969dab4ec73d9a2a9b1e618b84dafb8b1d31` *(giữ nguyên vẹn 100%)*.
 - **Hệ điều hành & Hiển thị**: Arch Linux `x86_64` (`Linux 7.3.6-arch1-1`), KDE Plasma Wayland (`Native PPP = 1.25`).
-- **Toolchain & Stack**: `rustc 1.100.0` (`edition = "2024"`), `egui 0.37.0` + `eframe 0.37.0` (`Glow`), `strace 7.3`, `just 1.59.0`.
+- **Toolchain & Stack**: `rustc 1.100.0` (`edition = "2024"`), `egui 0.37.0` + `eframe 0.37.0` (`Glow`), `strace 7.3`, `just 1.59.0`, `libheif.so.1` (`1.23.7`).
 - **Ma trận ổ đĩa vật lý thật trên máy**:
   1. `/tmp` — `tmpfs` (RAM)
   2. `/mnt/sdd-data` (`/dev/sdb3`, `ROTA=0`) — **SSD vật lý (`ext4`)**
@@ -14,53 +14,48 @@
 
 ---
 
-## 2. Kết quả Toàn Bộ Cổng Kiểm Tra Hồi Quy Phase 3 (`18` Crates)
+## 2. Kết quả Toàn Bộ Cổng Kiểm Tra Hồi Quy Phase 4 (`19` Crates)
 
 | Lệnh kiểm tra | Exit Code | Kết quả |
 |---|---|---|
-| `python3 scripts/check_deps.py` | `0` | **PASS** — 8 crate L1 (0 GUI/decoder/app); 4 crate L2 (`comp-image`, `comp-dir-scan`, `comp-egui-viewport`, `comp-egui-kit` — 0 L1/L3, `comp-dir-scan` 0 GUI/decoder); `viewer-headless` 0 GUI; `viewer-cli` 0 GUI/decoder/`fw-runtime` |
+| `python3 scripts/check_deps.py` | `0` | **PASS** — 8 crate L1 (0 GUI/decoder/app); 5 crate L2 (`comp-image`, `comp-dir-scan`, `comp-open`, `comp-egui-viewport`, `comp-egui-kit` — 0 L1/L3, `comp-dir-scan` & `comp-open` 0 GUI/decoder); `viewer-headless` 0 GUI; `viewer-cli` 0 GUI/decoder/`fw-runtime` |
 | `cargo fmt --all -- --check` | `0` | **PASS** |
-| `cargo clippy --workspace --all-targets -- -D warnings` | `0` | **PASS** (0 cảnh báo trên toàn bộ 18 crate) |
-| `cargo test --workspace && cargo test -p fw-ipc --features server` | `0` | **PASS** (**35/35** unit & integration tests pass, gồm `BarrierDelayedScanner`, `VolumeIoGate` HDD reservation & hysteresis, EXIF orientation `1..=8`, thumbnail buckets, RAM/GPU LRU & negative cache) |
-| `just build-headless viewer && just build-cli viewer && just build-release viewer --with-headless` | `0` | **PASS** (biên dịch độc lập từng role/app không kéo GUI vào headless/CLI) |
-| `python3 scripts/verify_e2e_and_bench.py` | `0` | **PASS** (Scenarios A, B, C, D + 8 MCP tools + 10-run release benchmarks) |
-| `python3 scripts/bench_phase3_storage.py` | `0` | **PASS** (`config` CLI, `install-dev`/`uninstall-dev`, `strace` 0 eager stat, 4 screenshots Filmstrip OpenGL, ma trận `1..10.000` tệp trên 4 ổ đĩa thật, dọn sạch 100% thư mục tạm) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | `0` | **PASS** (0 cảnh báo trên toàn bộ 19 crate) |
+| `cargo test --workspace && cargo test -p fw-ipc --features server` | `0` | **PASS** (đã bổ sung test `NotoSans` Unicode/VN, `paint_modal_lock_scrim`, `compute_startup_window_fit`, `comp-open` URI/magic `ftyp`, `comp-image` multi-format & `dimensions_exceeded`) |
+| `python3 scripts/bump_version.py --self-test` | `0` | **PASS** (`13/13` kịch bản chuyển bậc `0.1.0-dev -> 0.9.9-dev -> 0.1.0-alpha -> 0.1.0-beta`, chặn nhảy `1.0.0`) |
+| `python3 scripts/verify_e2e_and_bench.py` | `0` | **PASS** (Scenarios A, B, C, D + 9 fault checks + 8 MCP tools + 10-run release benchmarks) |
+| `python3 scripts/verify_phase4_open_and_formats.py` | `0` | **PASS** (`21` nhóm định dạng/`61` đuôi/`44` MIME, `strace` 0 OS font opens & `libheif_loaded_during_png_open=false`, giải mã & Filmstrip `AVIF/HEIC/PNG/SVG/TIFF/WebP`, `MultiWindow` `win-2`, `--reuse-window` IPC `3.41 ms`, `AutoFit` ảnh `4800×3200` -> `1258×918 px`, `relink-dev 94.29 ms`) |
 
 ---
 
-## 3. Bằng chứng Kỹ thuật Trọng tâm của Phase 3
+## 3. Bằng chứng Kỹ thuật Trọng tâm của Phase 4
 
-1. **Bằng chứng `strace` (0 Eager Metadata Syscalls)**:
-   - Khi mở 1 ảnh trong thư mục trộn `1.000` tệp (`800` ảnh `.png` + `200` tệp `.txt`), `strace -f -e trace=statx,newfstatat,stat,lstat` ghi nhận đúng **`0` lời gọi `stat`** lên 999 tệp anh em chưa mở (`sibling_stat_syscalls = 0`), trong khi vẫn liệt kê đủ `800` ảnh vào playlist!
-2. **Bằng chứng Trực quan Screenshots OpenGL Thật (`artifacts/`)**:
-   - `verified_phase3_filmstrip_off.png`: Filmstrip mặc định OFF (`0` RAM/GPU thumbnail entries), vùng ảnh chính chiếm trọn chiều cao cửa sổ.
-   - `verified_phase3_filmstrip_on_settled.png`: Bật Filmstrip hiển thị chuẩn tỷ lệ khung hình cho ảnh ngang (`360×140`), ảnh dọc (`140×340`), ảnh vuông (`260×260`), ảnh xoay **EXIF Orientation 6** (`300×150 -> 150×300`) và ô báo lỗi `!` riêng cho tệp hỏng (`05_corrupt.png`, lưu trong negative cache không retry lặp).
-   - `verified_phase3_filmstrip_selected_click.png`: Bấm chuột thật vào `filmstrip-tile-2` đổi ảnh chính sang `03_blue_square.png` và cập nhật viền chọn.
-   - `verified_phase3_light_hidpi.png`: Giao diện Studio Light + cấu hình riêng `ui_scale_pct = 115%`, `font_scale_pct = 110%` mở đồng thời cả Filmstrip và Inspector (đã khắc phục luôn lỗi tương phản màu chữ nút trên nền sáng).
-3. **Ảo hóa `O(visible)` & Thoát Tức Thì Giữa Tải Lớn**:
-   - Với thư mục **`10.000` ảnh** khi bật Filmstrip, `debug ui-tree` chỉ tạo đúng **`26` semantic nodes** (`11` ô thumbnail đang nhìn thấy = `540 KiB` GPU VRAM, `14` ô trong RAM = `688 KiB`).
-   - Gửi lệnh `quit` ngay khi đang quét và nạp thumbnail cho thư mục `10.000` ảnh thoát sạch (`exit_code = 0`) trong **`67.5 ms` (tmpfs) – `83.9 ms` (HDD)** mà không chờ cạn hàng đợi.
+1. **Bằng chứng `strace` (0 Font Cache OS & 0 Eager `libheif`)**:
+   - Khi mở ảnh PNG với cửa sổ GUI thật, `os_font_cache_opens = 0` và `libheif_loaded_during_png_open = false` (chỉ `dlopen("libheif.so.1")` khi thực sự mở `.heic`).
+2. **Đa định dạng, URI Tiếng Việt, Đa Cửa sổ & `AutoFit`**:
+   - Screenshot [`artifacts/verified_phase4_noto_multiformat.png`](../artifacts/verified_phase4_noto_multiformat.png): `02_Ảnh_HEIC.heic` (`420×280`) hiển thị qua lazy `libheif.so.1`, thanh Filmstrip dưới hiển thị sắc nét `WebP`, `HEIC`, `SVG`, `AVIF`, `TIFF`, `PNG` cùng chữ `Noto Sans` tiếng Việt đầy đủ dấu.
+   - Mở ảnh `4800×3200` (`3:2`) tự co cửa sổ startup về **`1258 × 918 px`** (`1006 × 734 pt` trên màn `1920×1080` `1.25×` DPI — vừa vặn không tràn mép).
+   - Mở đồng thời cửa sổ thứ 2 tự cấp slot **`win-2`** (`MultiWindow` mặc định); thử nghiệm `--reuse-window` chuyển tiếp tệp vào cửa sổ đang mở trong **`3.41 ms`**.
 
 ---
 
-## 4. Đối chiếu Hiệu năng 10 Vòng Chạy Release: Phase 1 vs Phase 2 vs Phase 3 (Filmstrip OFF Default)
+## 4. Đối chiếu Hiệu năng 10 Vòng Chạy Release: Phase 3 vs Phase 4 (`0.1.1-dev`)
 
 ### 4.1 Kích thước Binary (`target/release`, `strip = "symbols"`, `lto = "thin"`)
-| Binary | Phase 1 | Phase 2 | Phase 3 | Chênh lệch P2 → P3 |
-|---|---:|---:|---:|---|
-| `photon-image-viewerctl` (`viewer-cli`) | `2.15 MiB` | `2.15 MiB` | **`2.30 MiB`** (`2,413,072 B`) | `+0.15 MiB` (thêm `config`, `filmstrip`, `io-mode`, `select` & MCP tool thứ 8; vẫn nhẹ hơn **12.3×** so với `photonctl` cũ `29.6 MiB`) |
-| `photon-image-viewer-headless` | `3.84 MiB` | `3.84 MiB` | **`4.18 MiB`** (`4,385,352 B`) | `+0.34 MiB` (thêm `comp-dir-scan`, `VolumeIoGate`, EXIF & `ViewerConfig`; **0% GUI**) |
-| `photon-image-viewer` (`viewer-gui`) | `11.58 MiB` | `13.04 MiB` | **`13.58 MiB`** (`14,239,648 B`) | `+0.54 MiB` (thêm Virtualized Filmstrip, Thumbnail Coordinator & GPU Texture LRU) |
+| Binary | Phase 3 (`0.1.0-dev`) | Phase 4 (`0.1.1-dev`) | Ghi chú |
+|---|---:|---:|---|
+| `photon-image-viewerctl` (`viewer-cli`) | `2.30 MiB` (`2,413,072 B`) | **`2.41 MiB`** (`2,529,408 B`) | Bổ sung `comp-open`, `formats`, `recent`, vẫn nhẹ **11.7×** so với `photonctl` cũ (`29.6 MiB`) |
+| `photon-image-viewer-headless` | `4.18 MiB` (`4,385,352 B`) | **`12.87 MiB`** (`13,496,960 B`) | Gộp bộ codec thuần Rust mở rộng (`jxl-oxide`, `resvg/usvg`, `avif-native`/`dav1d`, `exr`, `psd`, `tiff`), **0% GUI** |
+| `photon-image-viewer` (`viewer-gui`) | `13.58 MiB` (`14,239,648 B`) | **`22.36 MiB`** (`23,448,464 B`) | Gỡ `fontique`/`egui_system_font_provider` + `default_fonts` (`-1.5 MiB`), gộp bộ codec đa định dạng |
 
-### 4.2 Độ trễ Khởi động & Vòng đời (Median qua 10 lần chạy Warm)
-| Chỉ số | Headless P2 | Headless P3 | GUI (`glow`) P2 | GUI (`glow`) P3 | Đánh giá |
+### 4.2 Độ trễ Khởi động & Peak RSS (Median qua 10 lần chạy Warm)
+| Chỉ số | Headless P3 | Headless P4 | GUI (`glow`) P3 | GUI (`glow`) P4 | Đánh giá |
 |---|---:|---:|---:|---:|---|
-| `core_ready_ms` | 2.07 ms | **1.98 ms** | 2.94 ms | **2.32 ms** | Nhanh hơn / giữ nguyên |
-| `control_ready_ms` | 2.28 ms | **2.16 ms** | 3.17 ms | **2.48 ms** | Nhanh hơn / giữ nguyên |
-| `content_ready_ms` | 3.15 ms | **3.04 ms** | 4.24 ms | **3.76 ms** | Không có bất kỳ suy giảm nào từ scanner/filmstrip |
-| `gui_frame_ready_ms` | — | — | 68.34 ms | **60.77 ms** | **Nhanh hơn ~7.5 ms** nhờ Filmstrip mặc định OFF lười hoàn toàn |
-| `quit_to_exit_ms` | 11.76 ms | **11.66 ms** | 53.24 ms | **52.86 ms** | Thoát sạch sẽ, xóa hết socket/instance |
-| **Peak RSS (`ru_maxrss`)** | 23.71 MiB | **24.13 MiB** | 80.11 MiB | **80.59 MiB** | Không đổi (`+0.48 MiB`) |
+| `core_ready_ms` | 1.98 ms | 2.22 ms | 2.32 ms | **2.34 ms** | Giữ nguyên tốc độ khởi động siêu nhanh |
+| `control_ready_ms` | 2.16 ms | 2.46 ms | 2.48 ms | **2.62 ms** | Sẵn sàng IPC `< 3 ms` |
+| `content_ready_ms` | 3.04 ms | 3.30 ms | 3.76 ms | **3.67 ms** | Nhanh hơn/tương đương |
+| `gui_frame_ready_ms` | — | — | 60.77 ms | **61.47 ms** | Vẽ frame đầu tiên ~61 ms dù thêm codec, URI & AutoFit |
+| **Peak RSS (`ru_maxrss`)** | 24.13 MiB | 25.36 MiB | 80.59 MiB | **`76.71 MiB`** | **Giảm `-3.88 MiB` RSS trên GUI** nhờ bỏ OS font cache (`fontique`) |
 
 ---
 

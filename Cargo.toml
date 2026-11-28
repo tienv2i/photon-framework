@@ -13,6 +13,7 @@ members = [
     # L2: optional shared components (non-GUI & direct toolkit helpers)
     "crates/components/comp-image",
     "crates/components/comp-dir-scan",
+    "crates/components/comp-open",
     "crates/components/comp-egui-viewport",
     "crates/components/comp-egui-kit",
     # L3: verification & product applications (Phase 1: lightweight Image Viewer)
@@ -29,7 +30,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.0-dev"
+version = "0.1.1-dev"
 edition = "2024"
 license = "MIT"
 rust-version = "1.95"
@@ -48,6 +49,7 @@ fw-automation = { path = "crates/framework/fw-automation" }
 # L2: shared components
 comp-image = { path = "crates/components/comp-image" }
 comp-dir-scan = { path = "crates/components/comp-dir-scan" }
+comp-open = { path = "crates/components/comp-open" }
 comp-egui-viewport = { path = "crates/components/comp-egui-viewport" }
 comp-egui-kit = { path = "crates/components/comp-egui-kit" }
 
@@ -58,12 +60,16 @@ viewer-host = { path = "crates/apps/image-viewer/host" }
 
 # Third-party dependencies (opt-in per crate)
 clap = { version = "4", features = ["derive", "env"] }
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
-egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "wayland", "x11"] }
+egui = { version = "0.37.0", default-features = false }
 egui_system_font_provider = "0.37.0"
+flate2 = "1"
 fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "ico", "tga", "pnm", "qoi", "hdr", "exr", "ff", "dds", "avif-native"] }
+jxl-oxide = "0.12"
 libc = "0.2"
+psd = "0.3"
+resvg = "0.45"
 rfd = "0.18"
 schemars = "0.9"
 serde = { version = "1", features = ["derive"] }
@@ -73,6 +79,7 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+usvg = "0.45"
 
 [profile.dev]
 debug = "line-tables-only"

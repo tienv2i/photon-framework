@@ -30,7 +30,14 @@ FORBIDDEN_GUI_CRATES = {
     "x11-dl",
 }
 
-FORBIDDEN_IMAGE_CRATES = {"image", "comp-image"}
+FORBIDDEN_IMAGE_CRATES = {
+    "image",
+    "comp-image",
+    "jxl-oxide",
+    "resvg",
+    "usvg",
+    "psd",
+}
 
 
 def cargo_metadata_for(pkg: str | None = None, all_targets: bool = False) -> dict:
@@ -122,11 +129,11 @@ def main() -> int:
             errors.append(f"[L2] {pkg} depends on L3 app crates: {sorted(bad_l3)}")
         if bad_l1:
             errors.append(f"[L2] {pkg} unexpectedly depends on L1 crates: {sorted(bad_l1)}")
-        if pkg in ("comp-image", "comp-dir-scan"):
+        if pkg in ("comp-image", "comp-dir-scan", "comp-open"):
             bad_gui = closure & FORBIDDEN_GUI_CRATES
             if bad_gui:
                 errors.append(f"[L2 pure] {pkg} depends on GUI crates: {sorted(bad_gui)}")
-        if pkg == "comp-dir-scan":
+        if pkg in ("comp-dir-scan", "comp-open"):
             bad_img = closure & FORBIDDEN_IMAGE_CRATES
             if bad_img:
                 errors.append(f"[L2 pure] {pkg} depends on image crates: {sorted(bad_img)}")

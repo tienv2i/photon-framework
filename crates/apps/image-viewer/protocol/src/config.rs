@@ -41,6 +41,15 @@ fn default_window_w() -> u32 {
 fn default_window_h() -> u32 {
     640
 }
+fn default_min_window_w() -> u32 {
+    660
+}
+fn default_min_window_h() -> u32 {
+    440
+}
+fn default_max_screen_pct() -> u8 {
+    85
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +85,7 @@ pub enum ConfigThemeMode {
 #[serde(rename_all = "snake_case")]
 pub enum ConfigFontChoice {
     #[default]
+    BuiltinNoto,
     SystemUi,
     BuiltinSans,
     Cantarell,
@@ -83,6 +93,62 @@ pub enum ConfigFontChoice {
     SegoeUi,
     DejaVuSans,
     Monospace,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowInstanceMode {
+    /// Open each invocation in its own independent window (`default`, `win-2`, `win-3`, ...)
+    /// so multiple images can be opened and compared simultaneously.
+    #[default]
+    MultiWindow,
+    /// Forward file opens into an already-running `"default"` window over IPC (< 5 ms).
+    SingleWindowReuse,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupWindowFitMode {
+    /// Automatically size the initial window to fit the first opened image and screen resolution
+    /// (preserving image aspect ratio and capping within `max_screen_pct` of monitor work area).
+    #[default]
+    AutoFit,
+    /// Restore the last saved window dimensions from `ui_state.json`.
+    RememberLastSize,
+    /// Open with fixed dimensions (`fixed_width_pt` x `fixed_height_pt`).
+    FixedSize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WindowConfig {
+    #[serde(default)]
+    pub instance_mode: WindowInstanceMode,
+    #[serde(default)]
+    pub startup_fit: StartupWindowFitMode,
+    #[serde(default = "default_max_screen_pct")]
+    pub max_screen_pct: u8,
+    #[serde(default = "default_min_window_w")]
+    pub min_width_pt: u32,
+    #[serde(default = "default_min_window_h")]
+    pub min_height_pt: u32,
+    #[serde(default = "default_window_w")]
+    pub fixed_width_pt: u32,
+    #[serde(default = "default_window_h")]
+    pub fixed_height_pt: u32,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            instance_mode: WindowInstanceMode::MultiWindow,
+            startup_fit: StartupWindowFitMode::AutoFit,
+            max_screen_pct: default_max_screen_pct(),
+            min_width_pt: default_min_window_w(),
+            min_height_pt: default_min_window_h(),
+            fixed_width_pt: default_window_w(),
+            fixed_height_pt: default_window_h(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -173,6 +239,10 @@ pub struct AppearanceConfig {
     pub font_scale_pct: u16,
     #[serde(default)]
     pub font_choice: ConfigFontChoice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_font_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_mono_font_path: Option<String>,
 }
 
 impl Default for AppearanceConfig {
@@ -181,7 +251,9 @@ impl Default for AppearanceConfig {
             theme_mode: ConfigThemeMode::Dark,
             ui_scale_pct: 100,
             font_scale_pct: 100,
-            font_choice: ConfigFontChoice::SystemUi,
+            font_choice: ConfigFontChoice::BuiltinNoto,
+            custom_font_path: None,
+            custom_mono_font_path: None,
         }
     }
 }
@@ -201,6 +273,8 @@ pub struct ViewerConfig {
     pub filmstrip: FilmstripConfig,
     #[serde(default)]
     pub appearance: AppearanceConfig,
+    #[serde(default)]
+    pub window: WindowConfig,
 }
 
 impl Default for ViewerConfig {
@@ -212,6 +286,7 @@ impl Default for ViewerConfig {
             cache: CacheConfig::default(),
             filmstrip: FilmstripConfig::default(),
             appearance: AppearanceConfig::default(),
+            window: WindowConfig::default(),
         }
     }
 }
@@ -231,6 +306,17 @@ impl ViewerConfig {
         self.filmstrip.tile_height_pt = self.filmstrip.tile_height_pt.clamp(64, 180);
         self.appearance.ui_scale_pct = self.appearance.ui_scale_pct.clamp(75, 200);
         self.appearance.font_scale_pct = self.appearance.font_scale_pct.clamp(75, 200);
+        self.window.max_screen_pct = self.window.max_screen_pct.clamp(50, 96);
+        self.window.min_width_pt = self.window.min_width_pt.clamp(480, 1920);
+        self.window.min_height_pt = self.window.min_height_pt.clamp(360, 1440);
+        self.window.fixed_width_pt = self
+            .window
+            .fixed_width_pt
+            .clamp(self.window.min_width_pt, 7680);
+        self.window.fixed_height_pt = self
+            .window
+            .fixed_height_pt
+            .clamp(self.window.min_height_pt, 4320);
         self
     }
 }

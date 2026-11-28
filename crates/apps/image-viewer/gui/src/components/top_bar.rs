@@ -48,6 +48,25 @@ pub fn render_top_bar(
                     intents.push(ViewerUiIntent::OpenDialogRequested);
                 }
 
+                let folder_btn = button(
+                    ui,
+                    "Folder",
+                    Some(Icon::FolderOpen),
+                    ButtonVariant::Secondary,
+                    !dialog_open,
+                );
+                semantics.record_response(
+                    "btn-open-folder",
+                    "button",
+                    "Open Folder",
+                    &folder_btn,
+                    dialog_open,
+                    None,
+                );
+                if folder_btn.clicked() {
+                    intents.push(ViewerUiIntent::OpenFolderDialogRequested);
+                }
+
                 toolbar_separator(ui);
 
                 let has_playlist = !state.playlist.is_empty();

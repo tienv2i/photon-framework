@@ -31,9 +31,13 @@ install app="viewer" *args:
 install-user app="viewer" *args:
     python3 scripts/app.py install {{app}} --user {{args}}
 
-# Install side-by-side isolated Dev channel (-dev) for <app> into ~/.local (no sudo, preserves Prod)
+# Fast incremental side-by-side Dev install (-dev) for <app> into ~/.local (no sudo, preserves Prod)
 install-dev app="viewer" *args:
     python3 scripts/app.py install-dev {{app}} {{args}}
+
+# Instant re-stage of -dev wrapper & .Dev.desktop without running cargo build (~25 ms)
+relink-dev app="viewer" *args:
+    python3 scripts/app.py install-dev {{app}} --skip-build {{args}}
 
 # Uninstall Prod channel for <app> from PREFIX (default: /usr/local)
 uninstall app="viewer" *args:
@@ -50,6 +54,10 @@ uninstall-dev app="viewer" *args:
 # Show resolved per-app config.json and ui_state.json paths for Viewer
 config-path profile="prod":
     cargo run -q -p viewer-cli -- --profile {{profile}} --pretty config path
+
+# Increment workspace phase version by +1 step (0.1.x-dev -> 0.2.0-dev -> ... -> 0.9.9-dev -> 0.1.0-alpha -> 0.1.0-beta; never 1.0)
+bump-phase *args:
+    python3 scripts/bump_version.py {{args}}
 
 # Run all architectural dependency gates, formatting, clippy, and unit/integration tests
 check:

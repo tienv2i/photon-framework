@@ -1,6 +1,6 @@
 //! App-local central image canvas stage integrating `comp-egui-viewport` and `comp-egui-kit`.
 
-use comp_egui_kit::{BannerKind, active_palette, status_banner};
+use comp_egui_kit::{BannerKind, active_palette, paint_drop_overlay, status_banner};
 use comp_egui_viewport::{
     GenerationTextureCache, SemanticCollector, ViewportSemanticNode, paint_image_in_canvas_with_bg,
 };
@@ -10,15 +10,27 @@ use viewer_protocol::{LoadStatus, ViewerCommand, ViewerState};
 
 use super::ViewerUiIntent;
 
+pub struct CanvasStageCtx<'a> {
+    pub state: &'a ViewerState,
+    pub active_frame: Option<&'a ActiveDecodedFrame>,
+    pub hovering_drop_files: usize,
+    pub tex_cache: &'a mut GenerationTextureCache,
+    pub prev_rendered_generation: u64,
+}
+
 pub fn render_canvas_stage(
     ui: &mut Ui,
-    state: &ViewerState,
-    active_frame: Option<&ActiveDecodedFrame>,
-    tex_cache: &mut GenerationTextureCache,
+    stage: CanvasStageCtx<'_>,
     semantics: &mut SemanticCollector,
     intents: &mut Vec<ViewerUiIntent>,
-    prev_rendered_generation: u64,
 ) -> u64 {
+    let CanvasStageCtx {
+        state,
+        active_frame,
+        hovering_drop_files,
+        tex_cache,
+        prev_rendered_generation,
+    } = stage;
     let ctx = ui.ctx().clone();
     let pal = active_palette(&ctx);
     let mut painted_generation = prev_rendered_generation;
@@ -90,7 +102,7 @@ pub fn render_canvas_stage(
                         ui,
                         canvas_rect,
                         "Photon Image Viewer — 0.1-dev (Framework Stage)",
-                        Some("Click Open or pass PNG/JPEG files via CLI"),
+                        Some("Open file/folder (Ctrl+O), drag & drop, or pass HEIC / WebP / PNG / JPEG / RAW via CLI"),
                         BannerKind::Idle,
                     );
                 }
@@ -103,6 +115,10 @@ pub fn render_canvas_stage(
                         BannerKind::Loading,
                     );
                 }
+            }
+
+            if hovering_drop_files > 0 {
+                paint_drop_overlay(ui, canvas_rect, "Drop image or folder to open");
             }
 
             semantics.push(ViewportSemanticNode {

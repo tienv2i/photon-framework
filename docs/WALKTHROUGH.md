@@ -38,3 +38,18 @@ Tài liệu tóm tắt các kết quả kiến trúc và kiểm chứng qua từ
   - **Per-App Build / Install / `install-dev` & Independent Config (`justfile`, `scripts/app.py`, `ViewerConfig`)**:
     - Tách bạch `config.json` bền vững của từng app (`~/.config/photon-image-viewer[-dev]/config.json`, quản lý offline qua `photon-image-viewerctl config {path,show,init,validate}`) khỏi `ui_state.json` của từng cửa sổ.
     - Hỗ trợ `just build viewer`, `just build-headless viewer`, `just install-user viewer` và `just install-dev viewer` (tạo bộ `-dev` + `.Dev.desktop` chạy song song cô lập 100% với bản Prod và không đụng tới bộ `photon` cũ trên máy).
+
+## Phase 4 — Single Built-in `Noto Sans`, Shared `comp-open`, Multi-Format Codecs, Full MIME, `AutoFit`, `MultiWindow` & Modal Lock (`0.1.1-dev`)
+
+- **Mục tiêu**: Tối ưu khởi động bằng 1 font `Noto Sans` nhúng duy nhất (`0` đọc OS font cache), tạo component dùng chung `comp-open`, mở rộng định dạng ảnh hiện đại (gồm lazy `dlopen` `libheif.so.1` cho `HEIC/HEIF`), đăng ký đầy đủ `44` MIME ảnh khi cài đặt + tối ưu `install-dev` siêu nhanh, đồng thời tinh chỉnh `AutoFit` kích thước cửa sổ lúc mở, đa cửa sổ `MultiWindow`, khóa UI khi mở modal hệ thống và thiết lập hệ thống Agent phân cấp.
+- **Kết quả chính**:
+  - **L2 `comp-egui-kit` (Font `0`-Cache, Drag-Drop & Modal UI Lock)**:
+    - Tắt `default_fonts` của `egui`/`eframe` và chuyển `system-fonts` thành feature tùy chọn; nhúng duy nhất `NotoSans-Regular.ttf` (`607.9 KiB` `SIL OFL-1.1`), giữ `FontSourcePolicy` (`BuiltinNotoOnly`, `CustomFontFiles`, `SystemCatalog`) sẵn sàng. Chứng minh bằng `strace`: **`0` lời gọi đọc font hệ thống**, giảm Peak RSS xuống **`76.71 MiB`**.
+    - Bổ sung `drop_target` (`poll_file_drop`, `paint_drop_overlay`) và `paint_modal_lock_scrim` phủ `Order::Foreground` nuốt toàn bộ thao tác chuột/cuộn khi modal hệ thống (`Open File` / `Open Folder`) đang mở.
+  - **L2 `comp-open` & `comp-image` + L1 `fw-storage` `recent.json`**:
+    - Tạo crate L2 `comp-open` (`0%` GUI/decoder): đăng ký `21` nhóm định dạng (`61` đuôi, `44` MIME XDG — tạm hoãn `cbz/zip/pdf`), magic-byte sniffer (gồm `ftyp` `heic`/`heif`/`avif`), giải mã `file://` URI, mở rộng thư mục và bộ lọc hộp thoại.
+    - Mở rộng `comp-image` hỗ trợ `PNG/APNG`, `JPEG`, `WebP`, `GIF`, `BMP`, `TIFF`, `QOI`, `TGA`, `ICO/CUR/ICNS`, `PNM`, `HDR`, `EXR`, `Farbfeld`, `DDS`, `AVIF`, `JXL`, `SVG/SVGZ`, `PSD`, Camera `RAW` và lazy `dlopen("libheif.so.1")` cho `HEIC/HEIF/HIF` (`libheif_loaded_during_png_open = false`).
+  - **L3 `AutoFit`, `MultiWindow`, Full MIME `install-dev` & Hierarchical Agents**:
+    - Bổ sung `WindowConfig` (`WindowInstanceMode::{MultiWindow, SingleWindowReuse}` + pooled slots `default` / `win-2`... + `--reuse-window`, `StartupWindowFitMode::{AutoFit, RememberLastSize, FixedSize}`) trong `ViewerConfig`; `compute_startup_window_fit` tự thu cửa sổ ảnh `4800×3200` về `1258×918 px`.
+    - Đưa `44` MIME ảnh vào `.desktop.in` + `scripts/app.py`, tối ưu `install-dev` (`~2.0s` incremental, `relink-dev 94.29 ms`).
+    - Thiết lập quy tắc Agent phân cấp (`AGENTS.md` tầng L1/L2/`image-viewer`, `.agents/skills/*`) và script `scripts/bump_version.py` (`0.1.0-dev -> 0.1.1-dev`).

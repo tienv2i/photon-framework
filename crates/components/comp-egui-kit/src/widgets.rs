@@ -212,6 +212,50 @@ pub fn status_banner(ui: &mut Ui, rect: Rect, title: &str, detail: Option<&str>,
     });
 }
 
+/// Lock the entire `egui` window behind a translucent scrim while an OS modal dialog or blocking
+/// modal overlay is active, swallowing pointer clicks/drags/scroll deltas.
+pub fn paint_modal_lock_scrim(ctx: &egui::Context, message: &str) {
+    let rect = ctx.content_rect();
+    let pal = active_palette(ctx);
+    egui::Area::new(egui::Id::unique("photon_modal_lock_scrim"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .interactable(true)
+        .show(ctx, |ui| {
+            ui.set_min_size(rect.size());
+            let (bg_rect, resp) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
+            let _ = resp.on_hover_cursor(egui::CursorIcon::NotAllowed);
+            if ui.rect_contains_pointer(bg_rect) {
+                ui.ctx().input_mut(|i| {
+                    i.smooth_scroll_delta = Vec2::ZERO;
+                });
+            }
+            let painter = ui.painter();
+            painter.rect_filled(bg_rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 128));
+
+            let font_id = FontId::proportional(DesignTokens::TEXT_BODY);
+            let galley = painter.layout_no_wrap(message.to_owned(), font_id, Color32::PLACEHOLDER);
+            let pill_size = galley.size() + Vec2::new(32.0, 18.0);
+            let pill_rect = Rect::from_center_size(bg_rect.center(), pill_size);
+            painter.rect_filled(
+                pill_rect,
+                CornerRadius::same(DesignTokens::RADIUS_MD),
+                pal.bg_surface,
+            );
+            painter.rect_stroke(
+                pill_rect,
+                CornerRadius::same(DesignTokens::RADIUS_MD),
+                Stroke::new(1.0, pal.border_strong),
+                StrokeKind::Inside,
+            );
+            let text_pos = Pos2::new(
+                pill_rect.center().x - galley.size().x * 0.5,
+                pill_rect.center().y - galley.size().y * 0.5,
+            );
+            painter.galley(text_pos, galley, pal.text_primary);
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +264,7 @@ mod tests {
     #[test]
     fn shared_widgets_render_and_report_bounds_without_window() {
         let ctx = Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let r1 = button(
                 ui,
@@ -234,6 +279,7 @@ mod tests {
             key_value_row(ui, "Size", "320x240");
             assert!(r1.rect.width() > 30.0);
             assert!(r2.rect.height() >= DesignTokens::CONTROL_HEIGHT);
+            paint_modal_lock_scrim(ui.ctx(), "Waiting for dialog...");
         });
         out.textures_delta.clear();
     }

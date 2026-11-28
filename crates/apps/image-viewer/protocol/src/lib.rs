@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 pub use config::{
     AppearanceConfig, CacheConfig, ConfigFontChoice, ConfigThemeMode, DecodeConfig,
     FilmstripConfig, FilmstripDiagnostics, IoDiagnostics, IoModeSetting, IoPolicyConfig,
-    VIEWER_CONFIG_VERSION, ViewerConfig, ViewerUiState,
+    StartupWindowFitMode, VIEWER_CONFIG_VERSION, ViewerConfig, ViewerUiState, WindowConfig,
+    WindowInstanceMode,
 };
 
 pub const VIEWER_APP_SLUG: &str = "photon-image-viewer";
@@ -184,6 +185,7 @@ pub enum ViewerQuery {
     IoDiagnostics,
     FilmstripStatus,
     Config,
+    SupportedFormats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -53,8 +53,59 @@ class AppSpec:
         return (self.crate_dir / "gui" / "Cargo.toml").is_file()
 
 
-VIEWER_MIMES = "image/png;image/jpeg;"
-EDITOR_MIMES = "image/png;image/jpeg;"
+VIEWER_MIME_LIST: tuple[str, ...] = (
+    # Standard & Web/Mobile Raster
+    "image/png",
+    "image/apng",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "image/bmp",
+    # Modern High-Efficiency Containers (HEIC / HEIF / AVIF / JPEG XL / JPEG 2000)
+    "image/heic",
+    "image/heif",
+    "image/heic-sequence",
+    "image/heif-sequence",
+    "image/avif",
+    "image/jxl",
+    "image/jp2",
+    "image/x-jp2",
+    "image/jpx",
+    "image/jpm",
+    # Vector & Layered Formats (note: archive/doc containers cbz/zip/pdf intentionally excluded)
+    "image/svg+xml",
+    "image/svg+xml-compressed",
+    "image/vnd.adobe.photoshop",
+    # HDR, Icons & Technical Raster
+    "image/tiff",
+    "image/qoi",
+    "image/x-tga",
+    "image/vnd.microsoft.icon",
+    "image/x-win-bitmap",
+    "image/x-icns",
+    "image/x-portable-anymap",
+    "image/x-portable-bitmap",
+    "image/x-portable-graymap",
+    "image/x-portable-pixmap",
+    "image/x-exr",
+    "image/vnd.radiance",
+    "image/x-hdr",
+    "image/x-farbfeld",
+    "image/vnd.ms-dds",
+    # Camera RAW
+    "image/x-adobe-dng",
+    "image/x-canon-cr2",
+    "image/x-canon-cr3",
+    "image/x-nikon-nef",
+    "image/x-sony-arw",
+    "image/x-fuji-raf",
+    "image/x-olympus-orf",
+    "image/x-panasonic-rw2",
+    "image/x-pentax-pef",
+    "image/x-dcraw",
+)
+VIEWER_MIMES = ";".join(VIEWER_MIME_LIST) + ";"
+EDITOR_MIMES = "image/png;image/jpeg;image/webp;image/tiff;image/avif;image/heic;image/heif;"
 
 APP_SPECS: dict[str, AppSpec] = {
     "viewer": AppSpec(
@@ -219,10 +270,29 @@ def rasterise_svg(svg_path: pathlib.Path, size: int, dest: pathlib.Path) -> bool
     return res.returncode == 0 and dest.is_file()
 
 
-def refresh_desktop_caches(prefix: pathlib.Path, needs_root: bool) -> None:
+def install_file(src: pathlib.Path, dst: pathlib.Path, mode: str, needs_root: bool) -> int:
+    if not needs_root:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.parent / f".{dst.name}.tmp-{os.getpid()}"
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, int(mode, 8))
+        os.replace(tmp, dst)
+        return 0
+    return run(maybe_privileged(["install", "-D", f"-m{mode}", str(src), str(dst)], needs_root)).returncode
+
+
+def refresh_desktop_caches(
+    prefix: pathlib.Path,
+    needs_root: bool,
+    *,
+    refresh_icon_cache: bool = True,
+) -> None:
     apps_dir = prefix / "share" / "applications"
     if shutil.which("update-desktop-database") and apps_dir.is_dir():
         run(maybe_privileged(["update-desktop-database", str(apps_dir)], needs_root))
+
+    if not refresh_icon_cache:
+        return
 
     theme_dir = prefix / "share" / "icons" / "hicolor"
     if theme_dir.is_dir():
@@ -232,12 +302,7 @@ def refresh_desktop_caches(prefix: pathlib.Path, needs_root: bool) -> None:
             stage_idx = ROOT / "target" / "install-stage" / "index.theme"
             stage_idx.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(sys_index, stage_idx)
-            run(
-                maybe_privileged(
-                    ["install", "-D", "-m644", str(stage_idx), str(local_index)],
-                    needs_root,
-                )
-            )
+            install_file(stage_idx, local_index, "644", needs_root)
         if shutil.which("gtk-update-icon-cache") and local_index.is_file():
             run(
                 maybe_privileged(
@@ -372,9 +437,9 @@ def cmd_install_prod(
 
         for key, (src, mode) in sources.items():
             dst = targets[key]
-            res = run(maybe_privileged(["install", "-D", f"-m{mode}", str(src), str(dst)], needs_root))
-            if res.returncode != 0:
-                return res.returncode
+            rc = install_file(src, dst, mode, needs_root)
+            if rc != 0:
+                return rc
 
         warn_if_user_shadows(prefix, spec.app_id)
         if set_default and spec.alias == "viewer":
@@ -396,6 +461,7 @@ def cmd_install_dev(
     copy_bins: bool,
     with_headless: bool,
     skip_build: bool,
+    full_icons: bool = False,
 ) -> int:
     if not skip_build:
         rc = build_apps(specs, release=release, role="gui", with_headless=with_headless)
@@ -453,23 +519,24 @@ def cmd_install_dev(
         svg_src = PACKAGING_LINUX / f"{dev_id}.svg"
         if svg_src.is_file():
             sources["icon_svg"] = (svg_src, "644")
-            for edge in ICON_SIZES:
-                png_stage = stage / "icons" / spec.alias / f"{edge}x{edge}" / f"{dev_id}.png"
-                if rasterise_svg(svg_src, edge, png_stage):
-                    sources[f"icon_{edge}"] = (png_stage, "644")
+            if full_icons:
+                for edge in ICON_SIZES:
+                    png_stage = stage / "icons" / spec.alias / f"{edge}x{edge}" / f"{dev_id}.png"
+                    if rasterise_svg(svg_src, edge, png_stage):
+                        sources[f"icon_{edge}"] = (png_stage, "644")
 
         for key, (src, mode) in sources.items():
             dst = targets[key]
-            res = run(maybe_privileged(["install", "-D", f"-m{mode}", str(src), str(dst)], needs_root))
-            if res.returncode != 0:
-                return res.returncode
+            rc = install_file(src, dst, mode, needs_root)
+            if rc != 0:
+                return rc
 
         mode_desc = "copied to libexec" if copy_bins else f"linked to {build_dir}"
         print(f"Installed [{spec.alias}] (Dev side-by-side: {dev_id}, {mode_desc}) -> {prefix}:")
         for key in sources:
             print(f"  {key:32} -> {targets[key]}")
 
-    refresh_desktop_caches(prefix, needs_root)
+    refresh_desktop_caches(prefix, needs_root, refresh_icon_cache=full_icons)
     return 0
 
 
@@ -531,6 +598,7 @@ def cmd_list() -> int:
                         f"{spec.bin_headless}-dev",
                     ],
                 },
+                "mime_type_count": len([m for m in spec.mime_types.split(";") if m]),
                 "config_files": {
                     "prod": str(cfg_home / spec.slug / "config.json"),
                     "dev": str(cfg_home / f"{spec.slug}-dev" / "config.json"),
@@ -604,6 +672,11 @@ def main() -> int:
     )
     p_dev.add_argument("--with-headless", action="store_true")
     p_dev.add_argument("--skip-build", action="store_true")
+    p_dev.add_argument(
+        "--full-icons",
+        action="store_true",
+        help="Also rasterize 7 PNG icon sizes + rebuild gtk-update-icon-cache (skipped by default for speed)",
+    )
 
     for uname in ("uninstall", "uninstall-dev"):
         pu = sub.add_parser(uname, help=f"Remove {uname} artifacts for <app> (preserves config)")
@@ -641,6 +714,7 @@ def main() -> int:
             copy_bins=args.copy,
             with_headless=args.with_headless,
             skip_build=args.skip_build,
+            full_icons=args.full_icons,
         )
     if args.action == "uninstall":
         prefix = resolve_prefix(args.prefix, args.user, default_user=False)
