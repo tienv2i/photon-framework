@@ -191,10 +191,13 @@ impl VolumeIoGate {
     }
 
     pub fn resolve_volume(&self, path: &Path) -> VolumeProfile {
-        let cache_dir_key = path
+        let container_backing =
+            comp_open::VirtualEntryRef::parse(path).map(|v| v.container_path().to_path_buf());
+        let backing = container_backing.as_deref().unwrap_or(path);
+        let cache_dir_key = backing
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(path)
+            .unwrap_or(backing)
             .to_path_buf();
         if let Ok(mut g) = self.inner.lock()
             && let Some(&cached) = g.dir_volume_cache.get(&cache_dir_key)

@@ -296,6 +296,266 @@ mod unix_heif {
     }
 }
 
+pub fn probe_heif_bytes(
+    bytes: &[u8],
+    limits: &DecodeLimits,
+) -> Option<Result<(u32, u32), ImageCodecError>> {
+    #[cfg(unix)]
+    {
+        unix_heif::probe_heif(bytes, limits)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (bytes, limits);
+        None
+    }
+}
+
+pub fn decode_heif_bytes(
+    bytes: &[u8],
+    limits: &DecodeLimits,
+) -> Option<Result<RgbaImage, ImageCodecError>> {
+    #[cfg(unix)]
+    {
+        unix_heif::decode_heif(bytes, limits)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (bytes, limits);
+        None
+    }
+}
+
+#[cfg(unix)]
+mod unix_turbojpeg {
+    use std::ffi::{CString, c_int, c_uchar, c_ulong, c_void};
+    use std::ptr;
+    use std::sync::OnceLock;
+
+    use image::RgbaImage;
+
+    use crate::{DecodeLimits, ImageCodecError, check_dimensions};
+
+    const TJPF_RGBA: c_int = 7;
+    const TJFLAG_FASTDCT: c_int = 2048;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct TjScalingFactor {
+        num: c_int,
+        denom: c_int,
+    }
+
+    struct TurboJpegVtable {
+        init_decompress: unsafe extern "C" fn() -> *mut c_void,
+        destroy: unsafe extern "C" fn(*mut c_void) -> c_int,
+        decompress_header3: unsafe extern "C" fn(
+            *mut c_void,
+            *const c_uchar,
+            c_ulong,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+            *mut c_int,
+        ) -> c_int,
+        get_scaling_factors: unsafe extern "C" fn(*mut c_int) -> *const TjScalingFactor,
+        decompress2: unsafe extern "C" fn(
+            *mut c_void,
+            *const c_uchar,
+            c_ulong,
+            *mut c_uchar,
+            c_int,
+            c_int,
+            c_int,
+            c_int,
+            c_int,
+        ) -> c_int,
+    }
+
+    unsafe impl Send for TurboJpegVtable {}
+    unsafe impl Sync for TurboJpegVtable {}
+
+    static LIBTURBOJPEG: OnceLock<Option<TurboJpegVtable>> = OnceLock::new();
+
+    unsafe fn load_sym<T>(handle: *mut c_void, name: &str) -> Option<T> {
+        let c_name = CString::new(name).ok()?;
+        let raw = unsafe { libc::dlsym(handle, c_name.as_ptr()) };
+        if raw.is_null() {
+            return None;
+        }
+        Some(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&raw) })
+    }
+
+    fn vtable() -> Option<&'static TurboJpegVtable> {
+        LIBTURBOJPEG
+            .get_or_init(|| unsafe {
+                let candidates = [
+                    "libturbojpeg.so.0",
+                    "libturbojpeg.so",
+                    "libturbojpeg.0.dylib",
+                ];
+                let mut handle = ptr::null_mut();
+                for cand in candidates {
+                    if let Ok(c_str) = CString::new(cand) {
+                        handle = libc::dlopen(c_str.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+                        if !handle.is_null() {
+                            break;
+                        }
+                    }
+                }
+                if handle.is_null() {
+                    return None;
+                }
+                Some(TurboJpegVtable {
+                    init_decompress: load_sym(handle, "tjInitDecompress")?,
+                    destroy: load_sym(handle, "tjDestroy")?,
+                    decompress_header3: load_sym(handle, "tjDecompressHeader3")?,
+                    get_scaling_factors: load_sym(handle, "tjGetScalingFactors")?,
+                    decompress2: load_sym(handle, "tjDecompress2")?,
+                })
+            })
+            .as_ref()
+    }
+
+    struct TjGuard<'a>(&'a TurboJpegVtable, *mut c_void);
+    impl Drop for TjGuard<'_> {
+        fn drop(&mut self) {
+            if !self.1.is_null() {
+                unsafe { (self.0.destroy)(self.1) };
+            }
+        }
+    }
+
+    pub fn decode_jpeg_scaled(
+        bytes: &[u8],
+        limits: &DecodeLimits,
+        target_max_edge: u32,
+        max_decode_bytes: u64,
+    ) -> Option<Result<(u32, u32, RgbaImage), ImageCodecError>> {
+        let api = vtable()?;
+        let res = (|| -> Result<(u32, u32, RgbaImage), ImageCodecError> {
+            let h = TjGuard(api, unsafe { (api.init_decompress)() });
+            if h.1.is_null() {
+                return Err(ImageCodecError::CorruptImage(
+                    "tjInitDecompress failed".to_owned(),
+                ));
+            }
+            let mut width: c_int = 0;
+            let mut height: c_int = 0;
+            let mut subsamp: c_int = 0;
+            let mut colorspace: c_int = 0;
+            let rc = unsafe {
+                (api.decompress_header3)(
+                    h.1,
+                    bytes.as_ptr(),
+                    bytes.len() as c_ulong,
+                    &mut width,
+                    &mut height,
+                    &mut subsamp,
+                    &mut colorspace,
+                )
+            };
+            if rc != 0 || width <= 0 || height <= 0 {
+                return Err(ImageCodecError::CorruptImage(
+                    "invalid JPEG header".to_owned(),
+                ));
+            }
+            let (orig_w, orig_h) = (width as u32, height as u32);
+            check_dimensions(orig_w, orig_h, limits)?;
+
+            let mut num_factors: c_int = 0;
+            let factors_ptr = unsafe { (api.get_scaling_factors)(&mut num_factors) };
+            let factors = if !factors_ptr.is_null() && num_factors > 0 {
+                unsafe { std::slice::from_raw_parts(factors_ptr, num_factors as usize) }
+            } else {
+                &[]
+            };
+
+            let tj_scaled = |dim: u32, sf: TjScalingFactor| -> u32 {
+                let n = sf.num.max(1) as u64;
+                let d = sf.denom.max(1) as u64;
+                (u64::from(dim) * n).div_ceil(d).max(1) as u32
+            };
+
+            let cap = target_max_edge.clamp(64, 4096);
+            let mut chosen: Option<(u32, u32)> = None;
+            let mut smallest_allowed: Option<(u32, u32)> = None;
+            for &sf in factors {
+                if sf.num <= 0 || sf.denom <= 0 || sf.num > sf.denom {
+                    continue;
+                }
+                let sw = tj_scaled(orig_w, sf);
+                let sh = tj_scaled(orig_h, sf);
+                let bytes_needed = u64::from(sw)
+                    .saturating_mul(u64::from(sh))
+                    .saturating_mul(4);
+                if bytes_needed > max_decode_bytes {
+                    continue;
+                }
+                let max_side = sw.max(sh);
+                if smallest_allowed.is_none_or(|(bw, bh)| max_side < bw.max(bh)) {
+                    smallest_allowed = Some((sw, sh));
+                }
+                if max_side >= cap && chosen.is_none_or(|(cw, ch)| max_side < cw.max(ch)) {
+                    chosen = Some((sw, sh));
+                }
+            }
+            let (dec_w, dec_h) =
+                chosen
+                    .or(smallest_allowed)
+                    .ok_or_else(|| ImageCodecError::RamBudgetExceeded {
+                        width: orig_w,
+                        height: orig_h,
+                        required_mib: (u64::from(orig_w) * u64::from(orig_h) * 4)
+                            .div_ceil(1024 * 1024),
+                        budget_mib: max_decode_bytes.div_ceil(1024 * 1024),
+                    })?;
+
+            let mut rgba = vec![0u8; (dec_w as usize) * (dec_h as usize) * 4];
+            let rc2 = unsafe {
+                (api.decompress2)(
+                    h.1,
+                    bytes.as_ptr(),
+                    bytes.len() as c_ulong,
+                    rgba.as_mut_ptr(),
+                    dec_w as c_int,
+                    (dec_w * 4) as c_int,
+                    dec_h as c_int,
+                    TJPF_RGBA,
+                    TJFLAG_FASTDCT,
+                )
+            };
+            if rc2 != 0 {
+                return Err(ImageCodecError::CorruptImage(
+                    "tjDecompress2 failed".to_owned(),
+                ));
+            }
+            let img = RgbaImage::from_raw(dec_w, dec_h, rgba).ok_or_else(|| {
+                ImageCodecError::CorruptImage("libturbojpeg RGBA buffer mismatch".to_owned())
+            })?;
+            Ok((orig_w, orig_h, img))
+        })();
+        Some(res)
+    }
+}
+
+pub fn decode_jpeg_scaled_libturbojpeg(
+    bytes: &[u8],
+    limits: &DecodeLimits,
+    target_max_edge: u32,
+    max_decode_bytes: u64,
+) -> Option<Result<(u32, u32, RgbaImage), ImageCodecError>> {
+    #[cfg(unix)]
+    {
+        unix_turbojpeg::decode_jpeg_scaled(bytes, limits, target_max_edge, max_decode_bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (bytes, limits, target_max_edge, max_decode_bytes);
+        None
+    }
+}
+
 struct TempPngGuard(PathBuf);
 impl Drop for TempPngGuard {
     fn drop(&mut self) {

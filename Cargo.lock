@@ -131,6 +131,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
+]
+
+[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -272,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "browser-cli"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "browser-protocol",
  "clap",
@@ -290,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "browser-core"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "browser-protocol",
  "comp-dir-scan",
@@ -305,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "browser-gui"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "browser-core",
  "browser-host",
@@ -333,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "browser-headless"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "browser-core",
  "browser-host",
@@ -349,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "browser-host"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "browser-core",
  "browser-protocol",
@@ -369,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "browser-protocol"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "fw-protocol",
  "schemars",
@@ -587,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "comp-dir-scan"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "libc",
  "regex-automata",
@@ -595,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "comp-egui-kit"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "arboard",
  "comp-dir-scan",
@@ -611,15 +620,16 @@ dependencies = [
 
 [[package]]
 name = "comp-egui-viewport"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "comp-image"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
+ "comp-open",
  "flate2",
  "image",
  "jxl-oxide",
@@ -628,12 +638,14 @@ dependencies = [
  "psd",
  "resvg",
  "thiserror 2.0.21",
+ "tiff",
  "usvg",
+ "zip",
 ]
 
 [[package]]
 name = "comp-open"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "comp-dir-scan",
  "serde",
@@ -785,6 +797,17 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+
+[[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "dispatch"
@@ -1240,7 +1263,7 @@ dependencies = [
 
 [[package]]
 name = "fw-automation"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "fw-ipc",
  "fw-observe",
@@ -1253,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "fw-cli"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "fw-ipc",
  "fw-observe",
@@ -1265,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "fw-ipc"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "fw-observe",
  "fw-protocol",
@@ -1281,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "fw-observe"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "fw-protocol",
  "fw-storage",
@@ -1296,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "fw-protocol"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "schemars",
  "serde",
@@ -1305,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "fw-runtime"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "fw-protocol",
  "serde",
@@ -1315,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "fw-shell"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "fw-storage",
  "libc",
@@ -1325,7 +1348,7 @@ dependencies = [
 
 [[package]]
 name = "fw-storage"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "fw-protocol",
  "serde",
@@ -3941,7 +3964,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "viewer-cli"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "clap",
  "comp-open",
@@ -3959,7 +3982,7 @@ dependencies = [
 
 [[package]]
 name = "viewer-core"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "comp-dir-scan",
  "comp-image",
@@ -3974,7 +3997,7 @@ dependencies = [
 
 [[package]]
 name = "viewer-gui"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "clap",
  "comp-egui-kit",
@@ -4001,7 +4024,7 @@ dependencies = [
 
 [[package]]
 name = "viewer-headless"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "clap",
  "comp-image",
@@ -4018,7 +4041,7 @@ dependencies = [
 
 [[package]]
 name = "viewer-host"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "comp-image",
  "comp-open",
@@ -4039,7 +4062,7 @@ dependencies = [
 
 [[package]]
 name = "viewer-protocol"
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 dependencies = [
  "fw-protocol",
  "schemars",
@@ -4758,6 +4781,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "zip"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "crossbeam-utils",
+ "flate2",
+ "indexmap",
+ "memchr",
 ]
 
 [[package]]

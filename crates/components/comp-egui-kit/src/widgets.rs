@@ -1112,6 +1112,32 @@ pub fn dual_list_organizer(
     active_indices: &mut Vec<usize>,
     height_pt: f32,
 ) -> bool {
+    dual_list_organizer_with_priority(
+        ui,
+        id_salt,
+        available_title,
+        active_title,
+        all_items,
+        active_indices,
+        None,
+        height_pt,
+    )
+}
+
+/// Variant of [`dual_list_organizer`] with an optional keep-visible priority pin toggle (`Icon::Pin`)
+/// beside each enabled non-repeatable item on the right-hand list.
+/// Returns `true` whenever `active_indices` or `pinned_indices` is modified.
+#[allow(clippy::too_many_arguments)]
+pub fn dual_list_organizer_with_priority(
+    ui: &mut Ui,
+    id_salt: &str,
+    available_title: &str,
+    active_title: &str,
+    all_items: &[OrganizerItem<'_>],
+    active_indices: &mut Vec<usize>,
+    mut pinned_indices: Option<&mut Vec<usize>>,
+    height_pt: f32,
+) -> bool {
     let pal = active_palette(ui.ctx());
     let st_id = ui.make_persistent_id(("photon_dual_list", id_salt));
     let mut sel = ui
@@ -1315,7 +1341,7 @@ pub fn dual_list_organizer(
                 },
             );
 
-            // 3. Right: Active Ordered Quick Actions
+            // 3. Right: Active Ordered Quick Actions (with optional priority pin toggle)
             render_box(ui, active_title, list_w, &mut |ui| {
                 let mut shown = 0usize;
                 for (pos, &item_idx) in active_indices.iter().enumerate() {
@@ -1327,17 +1353,73 @@ pub fn dual_list_organizer(
                     }
                     shown += 1;
                     let is_sel = sel.right_pos == Some(pos);
-                    let r = list_row(
-                        ui,
-                        ListRowSpec {
-                            icon: item.icon.unwrap_or(Icon::Settings),
-                            label: item.label,
-                            trailing: None,
-                            active: is_sel,
-                            accent_icon: is_sel,
-                            height: 24.0,
-                        },
-                    );
+                    let has_pin_col = pinned_indices.is_some() && !item.repeatable;
+                    let r = if has_pin_col {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), 24.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let row_w = (ui.available_width() - 24.0).max(40.0);
+                                let row_resp = ui
+                                    .allocate_ui(Vec2::new(row_w, 24.0), |ui| {
+                                        ui.set_min_width(row_w);
+                                        ui.set_max_width(row_w);
+                                        list_row(
+                                            ui,
+                                            ListRowSpec {
+                                                icon: item.icon.unwrap_or(Icon::Settings),
+                                                label: item.label,
+                                                trailing: None,
+                                                active: is_sel,
+                                                accent_icon: is_sel,
+                                                height: 24.0,
+                                            },
+                                        )
+                                    })
+                                    .inner;
+                                let is_pinned = pinned_indices
+                                    .as_deref()
+                                    .is_some_and(|p| p.contains(&item_idx));
+                                let pin_resp = toolbar_icon_button(
+                                    ui,
+                                    if is_pinned { Icon::Pin } else { Icon::PinOff },
+                                    is_pinned,
+                                    true,
+                                    if is_pinned {
+                                        "Priority: keep visible on top toolbar (click to allow auto-hide)"
+                                    } else {
+                                        "Normal priority: auto-hides into overflow first (click to prioritize)"
+                                    },
+                                    22.0,
+                                );
+                                if pin_resp.clicked()
+                                    && let Some(pinned) = pinned_indices.as_deref_mut()
+                                {
+                                    if let Some(at) = pinned.iter().position(|&v| v == item_idx) {
+                                        pinned.remove(at);
+                                    } else {
+                                        pinned.push(item_idx);
+                                    }
+                                    changed = true;
+                                }
+                                row_resp
+                            },
+                        )
+                        .inner
+                    } else {
+                        list_row(
+                            ui,
+                            ListRowSpec {
+                                icon: item.icon.unwrap_or(Icon::Settings),
+                                label: item.label,
+                                trailing: None,
+                                active: is_sel,
+                                accent_icon: is_sel,
+                                height: 24.0,
+                            },
+                        )
+                    };
                     if r.clicked() {
                         sel.right_pos = Some(pos);
                     }
@@ -2528,17 +2610,27 @@ mod tests {
             },
         ];
         let mut active = vec![3, 0, 1];
+        let mut pinned = vec![3];
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 260.0))),
             ..Default::default()
         };
         let mut out = ctx.run_ui(raw, |ui| {
             ui.set_width(480.0);
-            let changed =
-                dual_list_organizer(ui, "test_dual", "All", "Active", &items, &mut active, 160.0);
+            let changed = dual_list_organizer_with_priority(
+                ui,
+                "test_dual",
+                "All",
+                "Active",
+                &items,
+                &mut active,
+                Some(&mut pinned),
+                160.0,
+            );
             assert!(!changed);
         });
         out.textures_delta.clear();
         assert_eq!(active, vec![3, 0, 1]);
+        assert_eq!(pinned, vec![3]);
     }
 }

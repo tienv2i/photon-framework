@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 use comp_dir_scan::{ScanOptions, scan_image_files_batched};
 
 use crate::formats::is_supported_image_filename;
+use crate::virtual_path::VirtualEntryRef;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedOpenPlan {
@@ -31,6 +32,10 @@ pub fn decode_uri_or_path(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim().trim_matches(|c| c == '\r' || c == '\n');
     if trimmed.is_empty() {
         return None;
+    }
+
+    if let Some(vref) = VirtualEntryRef::parse_str(trimmed) {
+        return Some(vref.to_virtual_path());
     }
 
     if let Some(rest) = trimmed.strip_prefix("file://") {
@@ -72,7 +77,7 @@ pub fn decode_uri_or_path(raw: &str) -> Option<PathBuf> {
     Some(PathBuf::from(trimmed))
 }
 
-fn percent_decode_bytes(input: &[u8]) -> Vec<u8> {
+pub(crate) fn percent_decode_bytes(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0usize;
     while i < input.len() {
@@ -194,8 +199,9 @@ mod tests {
         assert!(mimes.contains("image/heic;"));
         assert!(mimes.contains("image/heif;"));
         assert!(mimes.contains("image/webp;"));
-        assert!(!mimes.contains("application/pdf"));
-        assert!(!mimes.contains("application/zip"));
+        assert!(mimes.contains("application/pdf;"));
+        assert!(mimes.contains("application/zip;"));
+        assert!(mimes.contains("application/vnd.comicbook+zip;"));
     }
 
     #[test]

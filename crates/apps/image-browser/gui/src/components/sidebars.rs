@@ -141,6 +141,7 @@ pub fn render_left_sidebar(
                             allow_floating: BROWSER_ALLOW_FLOATING_PANELS,
                             floating: false,
                             max_height_pt: split_h,
+                            ..Default::default()
                         },
                     };
 

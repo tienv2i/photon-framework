@@ -5,9 +5,14 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use comp_open::VirtualEntryRef;
 use image::DynamicImage;
 
-use crate::{DecodeLimits, ImageCodecError, ImageFormatKind, decode_to_rgba_image};
+use crate::{
+    DecodeLimits, ImageCodecError, ImageFormatKind, container, decode_bytes_to_rgba_image,
+    decode_to_rgba_image, oriented_dimensions, parse_exif_orientation_bytes, probe_bytes_metadata,
+    probe_file_orientation, probe_image, stream_bytes_overview, stream_file_overview,
+};
 
 /// Discrete physical-pixel thumbnail size buckets preventing cache thrash on minor window resizes.
 pub const THUMBNAIL_BUCKETS_PX: [u32; 4] = [128, 192, 256, 384];
@@ -44,7 +49,9 @@ impl DecodedThumbnail {
     }
 }
 
-/// Decode and downsample any supported image file into a compact RGBA8 thumbnail bounded by `bucket_px`.
+/// Decode and downsample any supported image file (or `.cbz`/`.zip`/`.pdf` virtual entry)
+/// into a compact RGBA8 thumbnail bounded by `bucket_px`. Uses low-RAM streaming directly when
+/// oversized (`> 64 MiB` raw RGBA8) so Filmstrip never stalls or OOMs on mega-resolution files.
 pub fn decode_thumbnail(
     path: &Path,
     requested_px: u32,
@@ -52,6 +59,151 @@ pub fn decode_thumbnail(
     auto_orient: bool,
 ) -> Result<DecodedThumbnail, ImageCodecError> {
     let bucket_px = quantize_thumbnail_bucket(requested_px);
+    const THUMB_STREAM_THRESHOLD_BYTES: u64 = 64 * 1024 * 1024;
+
+    if let Some(vref) = VirtualEntryRef::parse(path) {
+        return match vref {
+            VirtualEntryRef::PdfPage {
+                pdf_path,
+                page_1based,
+                ..
+            } => {
+                let [orig_width, orig_height] =
+                    container::probe_pdf_page_dimensions(&pdf_path, page_1based, limits)
+                        .unwrap_or([bucket_px, bucket_px]);
+                let (file_bytes, thumb_rgba) = container::render_pdf_page_rgba8(
+                    &pdf_path,
+                    page_1based,
+                    Some(bucket_px),
+                    limits,
+                )?;
+                let (width, height) = thumb_rgba.dimensions();
+                Ok(DecodedThumbnail {
+                    width,
+                    height,
+                    orig_width,
+                    orig_height,
+                    bucket_px,
+                    orientation: 1,
+                    format: ImageFormatKind::Pdf,
+                    file_bytes,
+                    rgba8: Arc::new(thumb_rgba.into_raw()),
+                })
+            }
+            VirtualEntryRef::ZipEntry {
+                archive_path,
+                entry_index,
+                entry_name,
+            } => {
+                let (file_bytes, bytes) = container::read_zip_entry_bytes(
+                    &archive_path,
+                    entry_index,
+                    &entry_name,
+                    limits,
+                )?;
+                let name_hint = Path::new(&entry_name);
+                if let Ok(meta) = probe_bytes_metadata(&bytes, name_hint, file_bytes, limits) {
+                    let raw_bytes = u64::from(meta.width)
+                        .saturating_mul(u64::from(meta.height))
+                        .saturating_mul(4);
+                    let is_svgz = entry_name.to_ascii_lowercase().ends_with(".svgz");
+                    if raw_bytes > THUMB_STREAM_THRESHOLD_BYTES
+                        && let Ok(Some((sw, sh, ov))) = stream_bytes_overview(
+                            &bytes,
+                            meta.format,
+                            is_svgz,
+                            limits,
+                            bucket_px,
+                            THUMB_STREAM_THRESHOLD_BYTES,
+                        )
+                    {
+                        let orient = if auto_orient {
+                            parse_exif_orientation_bytes(&bytes[..bytes.len().min(64 * 1024)])
+                        } else {
+                            1
+                        };
+                        let (ow, oh) = oriented_dimensions(sw, sh, orient);
+                        let thumb_rgba = crate::apply_exif_orientation_rgba(ov, orient);
+                        let (width, height) = thumb_rgba.dimensions();
+                        return Ok(DecodedThumbnail {
+                            width,
+                            height,
+                            orig_width: ow,
+                            orig_height: oh,
+                            bucket_px,
+                            orientation: orient,
+                            format: meta.format,
+                            file_bytes,
+                            rgba8: Arc::new(thumb_rgba.into_raw()),
+                        });
+                    }
+                }
+                let (format, orientation, full_rgba) = decode_bytes_to_rgba_image(
+                    &bytes,
+                    name_hint,
+                    limits,
+                    auto_orient,
+                    Some(bucket_px),
+                )?;
+                let (orig_width, orig_height) = full_rgba.dimensions();
+                let thumb_rgba = if orig_width > bucket_px || orig_height > bucket_px {
+                    DynamicImage::ImageRgba8(full_rgba)
+                        .thumbnail(bucket_px, bucket_px)
+                        .into_rgba8()
+                } else {
+                    full_rgba
+                };
+                let (width, height) = thumb_rgba.dimensions();
+                Ok(DecodedThumbnail {
+                    width,
+                    height,
+                    orig_width,
+                    orig_height,
+                    bucket_px,
+                    orientation,
+                    format,
+                    file_bytes,
+                    rgba8: Arc::new(thumb_rgba.into_raw()),
+                })
+            }
+        };
+    }
+
+    if let Ok(meta) = probe_image(path, limits) {
+        let raw_bytes = u64::from(meta.width)
+            .saturating_mul(u64::from(meta.height))
+            .saturating_mul(4);
+        if raw_bytes > THUMB_STREAM_THRESHOLD_BYTES
+            && let Ok(Some((sw, sh, ov))) = stream_file_overview(
+                path,
+                meta.format,
+                limits,
+                bucket_px,
+                THUMB_STREAM_THRESHOLD_BYTES,
+            )
+        {
+            let orient = if auto_orient {
+                probe_file_orientation(path)
+            } else {
+                1
+            };
+            let (ow, oh) = oriented_dimensions(sw, sh, orient);
+            let thumb_rgba = crate::apply_exif_orientation_rgba(ov, orient);
+            let (width, height) = thumb_rgba.dimensions();
+            return Ok(DecodedThumbnail {
+                width,
+                height,
+                orig_width: ow,
+                orig_height: oh,
+                bucket_px,
+                orientation: orient,
+                format: meta.format,
+                file_bytes: meta.file_bytes,
+                rgba8: Arc::new(thumb_rgba.into_raw()),
+            });
+        }
+    }
+
     let (file_bytes, format, orientation, full_rgba) =
         decode_to_rgba_image(path, limits, auto_orient, Some(bucket_px))?;
     let (orig_width, orig_height) = full_rgba.dimensions();

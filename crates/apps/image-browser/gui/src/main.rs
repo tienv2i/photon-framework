@@ -173,7 +173,7 @@ struct BrowserEguiApp {
     selection_anchor: Option<String>,
     toolbar_overflow_open: bool,
     active_menu: Option<BrowserMenuKind>,
-    last_sort_anchor: Option<Pos2>,
+    last_sort_anchor: Option<(Pos2, egui::Rect)>,
     entry_context_menu: Option<(String, Pos2)>,
     quick_context_menu: Option<(String, Pos2)>,
     rename_modal_open: bool,

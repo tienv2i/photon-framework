@@ -1,20 +1,20 @@
-# Photon Framework Workspace (`0.1.4-dev`)
+# Photon Framework Workspace (`0.1.5-dev`)
 
-> **Trạng thái hiện tại (Phase 7 Completed — `photon-image-browser`, L2 Shared Components Expansion & Viewer/Browser Polish)**: Nền tảng đa ứng dụng Photon gồm **L1 (`fw-*`, `8` crates)**, **L2 (`comp-image`, `comp-dir-scan`, `comp-open`, `comp-egui-viewport`, `comp-egui-kit`, `5` crates)** và hai ứng dụng độc lập **`photon-image-viewer`** (`0.1.4-dev`, bổ sung Viewport Background gồm **Checkerboard** ca-rô xám tối + **HSV Color Picker** modal kèm **Pick** màu màn hình & nút chọn `Custom #RRGGBB`, **Floating Panel** dùng chung cho mọi panel với tuỳ chọn `allow_floating` trong code & mặc định floating cho **Image Inspector** + **Color & Light**, tuỳ chọn canh lề Quick Actions **`Float Left | Center | Right`** + bật/tắt **Open File** riêng bên trái + tuỳ chọn thêm **Open File / Open Folder** trong Quick Actions với icon tách biệt, tuỳ chọn **Overlay Filmstrip Preview** trong Settings, SVG Lucide icons / Anti-Aliasing / Hardware Acceleration / `remember_ui_state`, menu **`Appearance & Settings`**, nút quay lại Browser ở cuối cụm giữa) cùng **`photon-image-browser`** (`Grid | List | Details` ảo hóa `O(visible)` với disk cache QOI `.phth`, Menu bar `File/Edit/View/Window/Help` + Quick Actions tuỳ chỉnh hai cột kiểu Office + menu **`Appearance & Settings`** bên phải, vùng Address Bar co gọn 1 dòng + Filter `Ctrl+F` + File Browser trong khung panel `bg_surface` nổi thống nhất, Dock trái/phải hỗ trợ floating/dock, Quick Access lưu bền vững qua `config.json` / Explorer có nút `/` trên titlebar & Preview / Info, `StartupFolderMode` + `ui_state.json`, OS Trash & Viewer handoff; phần Batch & Plugin thuộc lộ trình sau).
+> **Trạng thái hiện tại (Phase 8 Completed — `.cbz`/`.zip`/`.pdf` Containers, Non-PNG Large-Image Streaming, Popover/Floating Panel Mechanics & Ungrouped Priority Quick Actions)**: Nền tảng đa ứng dụng Photon gồm **L1 (`fw-*`, `8` crates)**, **L2 (`comp-image`, `comp-dir-scan`, `comp-open`, `comp-egui-viewport`, `comp-egui-kit`, `5` crates)** và hai ứng dụng độc lập **`photon-image-viewer`** (`0.1.5-dev`: mở trực tiếp **`.cbz`/`.zip`/`.pdf`** bằng `VirtualEntryRef` chuẩn Filmstrip/Dual/Manhwa/Color & Light, **streaming `O(width)` / scale-on-decode cho ảnh lớn ngoài PNG** (`TIFF`, `JPEG` via lazy `libturbojpeg.so.0`, `QOI`, `BMP`, `TGA` RLE/raw, `PNM`, `Farbfeld`, `SVG/SVGZ`, `PNG` 8/16-bit), **Floating Panel** kéo mọi cạnh/góc vượt >50% khung, popover **`Appearance & Settings`** mở/đóng 2 nhịp + stay-open toggle + trailing checkmark, cùng **Quick Actions tách lẻ từng nút** bỏ khóa cứng + nút **`Pin` ưu tiên giữ hiển thị** trước khi tự ẩn vào `...`) cùng **`photon-image-browser`** (`Grid | List | Details` ảo hóa `O(visible)` với disk cache QOI `.phth`, Quick Access / Explorer `/`, Review/Info, Viewer handoff; phần Batch & Plugin thuộc lộ trình sau).
 
 ## Kiến trúc 3 tầng
 
 Một Git repository và một Cargo workspace duy nhất với ranh giới phụ thuộc được kiểm tra tự động bằng `scripts/check_deps.py`:
 
 ```text
-Photon Workspace (0.1.4-dev — 25 crates)
+Photon Workspace (0.1.5-dev — 25 crates)
 ├── L3 Applications (crates/apps/*) — Độc lập từng app (build, install, install-dev & config.json riêng)
 │   ├── image-viewer/
-│   │   ├── protocol          [Commands, Queries (gồm ViewportDiagnostics), ViewerConfig (ViewportBackground, DecodeBudget/GPU Tile/WindowConfig)]
-│   │   ├── core              [Zero-wait single-file open, DecodeBudget 3-tier, VolumeIoGate, background scan — 0% GUI]
+│   │   ├── protocol          [Commands, Queries, ViewerConfig (Ungrouped Quick Actions + pinned priority, ViewportBackground, DecodeBudget/GPU Tile/WindowConfig)]
+│   │   ├── core              [Zero-wait single-file open, Container (.cbz/.zip/.pdf) playlist, DecodeBudget 3-tier, VolumeIoGate, background scan — 0% GUI]
 │   │   ├── host / headless   [IPC server, MultiWindow pooled slots / IPC handoff, recent.json, replay — 0% GUI]
 │   │   ├── cli               [bin: photon-image-viewerctl — CLI, formats/recent, offline config, viewport-diagnostics & MCP]
-│   │   └── gui               [bin: photon-image-viewer — egui/eframe glow + TiledViewportPool, AutoFit, Reader Modes, Custom Viewport Bg]
+│   │   └── gui               [bin: photon-image-viewer — egui/eframe glow + TiledViewportPool, Dual/Manhwa + Color & Light, Virtual Filmstrip, Floating Panels]
 │   ├── image-browser/
 │   │   ├── protocol          [BrowserCommands/Queries/State/BrowserConfig (~/.config/photon-image-browser[-dev]/config.json)]
 │   │   ├── core              [Tách biệt headless/GUI: scan/sort/selection, file ops (Copy/Move/Rename/Trash/Duplicate), Open -> Viewer]
@@ -24,11 +24,11 @@ Photon Workspace (0.1.4-dev — 25 crates)
 │   └── image-editor/         [Roadmap — chưa tạo crate]
 │
 ├── L2 Shared Components (crates/components/*) — Thư viện chức năng tùy chọn, KHÔNG bọc lại egui, 0% L1/L3
-│   ├── comp-image            [Non-GUI: 24+ codec (+ lazy libheif), EXIF 1..=8, thumbnails, LOD MipPyramid, padded 512px tiles & O(width) PNG streaming]
+│   ├── comp-image            [Non-GUI: 24+ codec + CBZ/ZIP/PDF (`pdfinfo`/`pdftoppm`), lazy `libheif.so.1` + `libturbojpeg.so.0`, EXIF 1..=8, thumbnails, LOD MipPyramid, streaming overview]
 │   ├── comp-dir-scan         [Non-GUI: Name-first batched read_dir (0 eager stat), natural sort, SSD/HDD/NTFS/FUSE probe]
-│   ├── comp-open             [Non-GUI: Format registry (44 MIME), magic-byte sniffer (ftyp heic/heif/avif), file:// URI & folder resolver]
+│   ├── comp-open             [Non-GUI: Format + container registry (`cbz/zip/pdf`, `48` MIME), `VirtualEntryRef`, magic-byte sniffer, `file://` URI & folder resolver]
 │   ├── comp-egui-viewport    [egui helper: fit/zoom/pan, StartupWindowFit (AutoFit), GenerationTextureCache (mipmaps), TiledViewportPool (glTexSubImage2D)]
-│   └── comp-egui-kit         [egui UI Kit: anti-double-scale DPI, Noto Sans built-in, Studio Dark/Light/System, icons, dialogs::{system, custom}, drop_target]
+│   └── comp-egui-kit         [egui UI Kit: anti-double-scale DPI, Noto Sans built-in, Theme, icons, dialogs::{system, custom}, floating multi-edge sidebar, dual_list_organizer_with_priority]
 │
 └── L1 Deep Framework (crates/framework/*) — Hạ tầng sâu, hoàn toàn không GUI / không nghiệp vụ ảnh
     ├── fw-protocol           [Envelope, ClientKind, ProtocolCommand, CommandResponse, ProtocolError, UiText]
@@ -71,6 +71,7 @@ just relink-dev viewer         # ~110 ms cập nhật wrapper/.desktop không bu
 
 # 4. Chạy trọn bộ kiểm tra kiến trúc, clippy, unit/integration tests, E2E Viewer & Browser trên bản dev
 just check
+python3 scripts/verify_phase8_containers_and_streaming.py
 python3 scripts/verify_phase7_browser.py
 python3 scripts/verify_phase6_ux_reader_modes.py
 python3 scripts/verify_e2e_and_bench.py

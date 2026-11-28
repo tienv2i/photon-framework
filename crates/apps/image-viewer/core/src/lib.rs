@@ -17,11 +17,12 @@ use comp_dir_scan::{
 };
 use comp_image::{
     DecodeBudget, DecodeLimits, DecodedImage, ImageCodecError, decode_image_with_budget,
-    probe_oriented_dimensions,
+    enumerate_container_entries, probe_oriented_dimensions,
 };
 use comp_open::{
-    ResolvedOpenPlan, SUPPORTED_IMAGE_SPECS, decode_uri_or_path, is_supported_image_filename,
-    resolve_open_paths, viewer_desktop_mime_string,
+    ResolvedOpenPlan, SUPPORTED_IMAGE_SPECS, VirtualEntryRef, decode_uri_or_path,
+    is_supported_container_path, is_supported_image_filename, resolve_open_paths,
+    viewer_desktop_mime_string,
 };
 use fw_protocol::{CommandResponse, ERR_INVALID_REQUEST, ERR_UNSUPPORTED, Envelope, ProtocolError};
 use fw_runtime::{AppCore, RuntimeContext};
@@ -854,8 +855,8 @@ impl AppCore for ViewerCore {
                     );
                 }
 
-                // Expand any directories included in `OpenFiles` via `comp-open` while keeping
-                // explicit file entries untouched (0 eager `stat` on sibling files).
+                // Expand any directories or container archives (`.cbz`, `.zip`, `.pdf`) included
+                // in `OpenFiles` while keeping explicit image file entries untouched (`0` eager `stat`).
                 let no_cancel = AtomicBool::new(false);
                 let mut resolved_files: Vec<PathBuf> = Vec::with_capacity(decoded_inputs.len());
                 for p in &decoded_inputs {
@@ -864,6 +865,11 @@ impl AppCore for ViewerCore {
                             resolve_open_paths(std::slice::from_ref(p), &no_cancel)
                         {
                             resolved_files.extend(folder_imgs);
+                        }
+                    } else if is_supported_container_path(p).is_some() {
+                        if let Ok(entries) = enumerate_container_entries(p) {
+                            resolved_files
+                                .extend(entries.into_iter().map(|vr| vr.to_virtual_path()));
                         }
                     } else {
                         resolved_files.push(p.clone());
@@ -991,6 +997,95 @@ impl AppCore for ViewerCore {
                             self.state.current_index = None;
                             self.state.active_item_id = None;
                             self.state.current_path = None;
+                            self.state.load_status = LoadStatus::Error;
+                            self.state.image_info = None;
+                            self.state.last_error = Some(err.clone());
+                            self.frames.publish(None);
+                            self.state.revision += 1;
+                            CommandResponse::failed(envelope.id, self.state.revision, err)
+                        }
+                    };
+                }
+
+                // Container archive / multi-page document support (`.cbz`, `.zip`, `.pdf`),
+                // including direct re-open/refresh of a `photon-zip://` or `photon-pdf://` locator.
+                let virtual_target = VirtualEntryRef::parse(&pb);
+                let container_target = virtual_target
+                    .as_ref()
+                    .map(|vr| vr.container_path().to_path_buf())
+                    .or_else(|| is_supported_container_path(&pb).map(|_| pb.clone()));
+                if let Some(container_path) = container_target {
+                    self.cancel_background_work();
+                    self.prefetch_slot = None;
+                    self.state.collection_epoch += 1;
+                    self.reset_reader_tracking();
+                    self.nav_step_dir = 1;
+                    return match enumerate_container_entries(&container_path) {
+                        Ok(entries) if !entries.is_empty() => {
+                            self.entries = entries
+                                .into_iter()
+                                .map(|vr| {
+                                    let id = self.alloc_item_id();
+                                    let display_path = vr.to_virtual_string();
+                                    let path = PathBuf::from(&display_path);
+                                    PlaylistEntry {
+                                        id,
+                                        path,
+                                        display_path,
+                                    }
+                                })
+                                .collect();
+                            self.sync_playlist_projection();
+                            let start_idx = virtual_target
+                                .as_ref()
+                                .and_then(|_| self.entries.iter().position(|e| e.path == pb))
+                                .unwrap_or(0);
+                            self.state.current_index = Some(start_idx);
+                            self.state.fit_to_window = true;
+                            self.state.zoom = 1.0;
+                            self.state.pan_x = 0.0;
+                            self.state.pan_y = 0.0;
+                            self.state.rotation_deg = 0;
+                            self.state.flip_h = false;
+                            self.state.flip_v = false;
+                            self.state.revision += 1;
+                            let entry = self.entries[start_idx].clone();
+                            let job_id = self.schedule_decode(&entry);
+                            CommandResponse::accepted(
+                                envelope.id,
+                                self.state.revision,
+                                format!("decode-{job_id}"),
+                            )
+                        }
+                        Ok(_) => {
+                            let err = ProtocolError::new(
+                                ERR_UNSUPPORTED,
+                                format!(
+                                    "no readable pages or images inside {}",
+                                    container_path.display()
+                                ),
+                            );
+                            self.entries.clear();
+                            self.sync_playlist_projection();
+                            self.state.current_index = None;
+                            self.state.active_item_id = None;
+                            self.state.current_path =
+                                Some(container_path.to_string_lossy().into_owned());
+                            self.state.load_status = LoadStatus::Error;
+                            self.state.image_info = None;
+                            self.state.last_error = Some(err.clone());
+                            self.frames.publish(None);
+                            self.state.revision += 1;
+                            CommandResponse::failed(envelope.id, self.state.revision, err)
+                        }
+                        Err(e) => {
+                            let err = ProtocolError::new(ERR_UNSUPPORTED, e.to_string());
+                            self.entries.clear();
+                            self.sync_playlist_projection();
+                            self.state.current_index = None;
+                            self.state.active_item_id = None;
+                            self.state.current_path =
+                                Some(container_path.to_string_lossy().into_owned());
                             self.state.load_status = LoadStatus::Error;
                             self.state.image_info = None;
                             self.state.last_error = Some(err.clone());
@@ -2196,6 +2291,141 @@ mod tests {
         }
         assert_eq!(handle.latest_snapshot().load_status, LoadStatus::Error);
         assert!(frames.latest().is_none());
+
+        handle.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn build_minimal_pdf_two_pages() -> Vec<u8> {
+        let content1 = b"q 0 0 120 80 re f Q\n";
+        let content2 = b"q 0.2 0.6 0.9 rg 0 0 80 120 re f Q\n";
+        let objs = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n".to_string(),
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 80] /Contents 5 0 R >>\nendobj\n"
+                .to_string(),
+            "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 120] /Contents 6 0 R >>\nendobj\n"
+                .to_string(),
+            format!(
+                "5 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
+                content1.len(),
+                std::str::from_utf8(content1).unwrap()
+            ),
+            format!(
+                "6 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
+                content2.len(),
+                std::str::from_utf8(content2).unwrap()
+            ),
+        ];
+        let mut out = Vec::from(&b"%PDF-1.4\n"[..]);
+        let mut offsets = vec![0usize];
+        for obj in &objs {
+            offsets.push(out.len());
+            out.extend_from_slice(obj.as_bytes());
+        }
+        let xref_pos = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes(),
+        );
+        for &off in &offsets[1..] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    #[tokio::test]
+    async fn container_pdf_opens_playlist_and_navigates_dual_and_vertical_modes() {
+        let dir = std::env::temp_dir().join(format!("viewer-pdf-core-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("comic.pdf");
+        std::fs::write(&pdf_path, build_minimal_pdf_two_pages()).unwrap();
+
+        let frames = SharedFrameStore::new();
+        let handle = CoreRuntime::spawn(ViewerCore::new(
+            DecodeLimits::default(),
+            frames.clone(),
+            None,
+        ));
+        let mut events = handle.subscribe_events();
+
+        let _ = handle
+            .dispatch(Envelope::new(
+                "open-pdf",
+                ClientKind::Cli,
+                ViewerCommand::Open {
+                    path: pdf_path.to_string_lossy().into_owned(),
+                },
+            ))
+            .await
+            .unwrap();
+
+        loop {
+            match events.recv().await.unwrap() {
+                ViewerEvent::ContentReady { .. } => break,
+                ViewerEvent::ContentFailed { error, .. } => {
+                    panic!("PDF decode failed unexpectedly: {error:?}");
+                }
+                _ => {}
+            }
+        }
+        let st = handle.latest_snapshot();
+        assert_eq!(st.playlist.len(), 2);
+        assert_eq!(st.current_index, Some(0));
+        assert!(!st.scan_in_progress);
+        assert!(
+            st.current_path
+                .as_deref()
+                .unwrap()
+                .starts_with("photon-pdf://")
+        );
+
+        // Switch to Dual & Vertical modes and verify navigation steps cleanly.
+        let _ = handle
+            .dispatch(Envelope::new(
+                "set-dual",
+                ClientKind::Gui,
+                ViewerCommand::SetViewMode {
+                    mode: ViewerViewMode::Dual,
+                },
+            ))
+            .await
+            .unwrap();
+        assert_eq!(handle.latest_snapshot().view_mode, ViewerViewMode::Dual);
+
+        let _ = handle
+            .dispatch(Envelope::new(
+                "next-page",
+                ClientKind::Gui,
+                ViewerCommand::Next,
+            ))
+            .await
+            .unwrap();
+        loop {
+            if let ViewerEvent::ContentReady { .. } = events.recv().await.unwrap() {
+                break;
+            }
+        }
+        assert_eq!(handle.latest_snapshot().current_index, Some(1));
+
+        let _ = handle
+            .dispatch(Envelope::new(
+                "set-manhwa",
+                ClientKind::Gui,
+                ViewerCommand::SetViewMode {
+                    mode: ViewerViewMode::Vertical,
+                },
+            ))
+            .await
+            .unwrap();
+        assert_eq!(handle.latest_snapshot().view_mode, ViewerViewMode::Vertical);
 
         handle.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);

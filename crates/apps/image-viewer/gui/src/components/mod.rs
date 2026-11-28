@@ -12,7 +12,7 @@ pub mod settings_dialog;
 pub mod status_bar;
 pub mod top_bar;
 
-use egui::Pos2;
+use egui::{Pos2, Rect};
 use viewer_protocol::ViewerCommand;
 
 #[derive(Debug, Clone)]
@@ -32,8 +32,14 @@ pub enum ViewerUiIntent {
         target_path: Option<String>,
         target_item_id: Option<u64>,
     },
-    ReaderOptionsClicked(Pos2),
-    WorkspaceMenuClicked(Pos2),
+    ReaderOptionsClicked {
+        anchor: Pos2,
+        button_rect: Rect,
+    },
+    WorkspaceMenuClicked {
+        anchor: Pos2,
+        button_rect: Rect,
+    },
     ManhwaVisibleIndexChanged(usize),
     ManhwaScrollToIndex(usize),
     Domain(ViewerCommand),

@@ -10,12 +10,13 @@ use browser_protocol::{
 };
 use comp_dir_scan::browser::{step_thumb_size, thumb_size_label};
 use comp_egui_kit::{
-    ButtonVariant, DesignTokens, Icon, PopupMenuEntry, PopupMenuItem, SegmentOption,
-    active_palette, breadcrumbs_bar, button, filter_search_bar, popup_menu, segmented_control,
-    sized_button, toolbar_icon_button, toolbar_separator_sized,
+    ButtonVariant, DesignTokens, Icon, PopupMenuEntry, PopupMenuItem, PopupMenuOptions,
+    SegmentOption, active_palette, breadcrumbs_bar, button, filter_search_bar,
+    popup_menu_with_options, segmented_control, sized_button, toolbar_icon_button,
+    toolbar_separator_sized,
 };
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
-use egui::{Align, Frame, Layout, Margin, Pos2, RichText, Stroke, TextEdit, Ui, Vec2};
+use egui::{Align, Frame, Layout, Margin, Pos2, Rect, RichText, Stroke, TextEdit, Ui, Vec2};
 
 use super::top_bar::from_scan_thumb;
 use super::views::to_scan_thumb_size;
@@ -23,7 +24,7 @@ use super::{BrowserMenuKind, BrowserUiIntent};
 
 pub struct HeaderRenderOutcome {
     pub intents: Vec<BrowserUiIntent>,
-    pub sort_anchor: Option<Pos2>,
+    pub sort_anchor: Option<(Pos2, Rect)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,8 +249,8 @@ fn render_header_controls(
     filter_query: &str,
     hidden: &[HeaderControl],
     active_menu: &mut Option<BrowserMenuKind>,
-    sort_anchor: &mut Option<Pos2>,
-    overflow_anchor: &mut Option<Pos2>,
+    sort_anchor: &mut Option<(Pos2, Rect)>,
+    overflow_anchor: &mut Option<(Pos2, Rect)>,
     intents: &mut Vec<BrowserUiIntent>,
     semantics: &mut SemanticCollector,
 ) {
@@ -341,7 +342,7 @@ fn render_header_controls(
                 7.0,
             )
             .on_hover_text("Sort Field & Direction");
-            *sort_anchor = Some(Pos2::new(sr.rect.left(), sr.rect.bottom() + 4.0));
+            *sort_anchor = Some((Pos2::new(sr.rect.left(), sr.rect.bottom() + 4.0), sr.rect));
             if sr.clicked() {
                 *active_menu = if sort_open {
                     None
@@ -536,7 +537,10 @@ fn render_header_controls(
             "More View & Sort Controls",
             HEADER_BTN_SIZE,
         );
-        *overflow_anchor = Some(Pos2::new(ov_r.rect.left(), ov_r.rect.bottom() + 4.0));
+        *overflow_anchor = Some((
+            Pos2::new(ov_r.rect.left(), ov_r.rect.bottom() + 4.0),
+            ov_r.rect,
+        ));
         if ov_r.clicked() {
             *active_menu = if ov_open {
                 None
@@ -820,22 +824,28 @@ pub fn render_nav_and_filter_bar(
 
     if *active_menu == Some(BrowserMenuKind::HeaderOverflow)
         && !demoted_hidden.is_empty()
-        && let Some(anchor) = overflow_anchor
+        && let Some((anchor, trig_rect)) = overflow_anchor
     {
         let toggled_in_row = *active_menu != prev_menu;
         let entries =
             build_header_overflow_entries(&demoted_hidden, state, filter_bar_open, filter_query);
         let mut open = true;
-        if let Some(clicked_id) = popup_menu(
+        let ov_out = popup_menu_with_options(
             ui.ctx(),
             "browser_header_overflow",
             anchor,
             &entries,
             &mut open,
-        ) {
-            *active_menu = None;
+            PopupMenuOptions {
+                trigger_rect: Some(trig_rect),
+                trailing_check: true,
+                stay_open_ids: &["hdr-toggle-filter", "hdr-show-hidden"],
+            },
+        );
+        if let Some(clicked_id) = ov_out.clicked_id {
             dispatch_header_overflow_id(&clicked_id, state, &mut intents);
-        } else if !open && !toggled_in_row {
+        }
+        if !open && !toggled_in_row {
             *active_menu = None;
         }
     } else if *active_menu == Some(BrowserMenuKind::HeaderOverflow) && demoted_hidden.is_empty() {

@@ -253,7 +253,15 @@ pub fn render_filmstrip_panel(
                 };
 
                 // Short filename caption along bottom of tile
-                let short_name = pb.file_name().and_then(|s| s.to_str()).unwrap_or(path_str);
+                let short_name_owned = comp_open::VirtualEntryRef::parse(pb)
+                    .map(|vr| vr.display_short_name())
+                    .unwrap_or_else(|| {
+                        pb.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(path_str)
+                            .to_owned()
+                    });
+                let short_name = short_name_owned.as_str();
                 let truncated = truncate_label(short_name, 12);
                 painter.text(
                     Pos2::new(tile_rect.center().x, tile_rect.bottom() - 8.0),

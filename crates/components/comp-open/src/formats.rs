@@ -1,13 +1,110 @@
 //! Shared Format Registry, Magic-Byte Sniffer, Dialog Filter Presets, and XDG MIME Table
-//! for Photon applications (`Viewer`, `Browser`, `Editor`).
-//!
-//! Note: Archive/document containers (`.cbz`, `.zip`, `.pdf`) are intentionally excluded
-//! in the current phase so image-opening stays focused and ultra-fast.
+//! for Photon applications (`Viewer`, `Browser`, `Editor`), including multi-page
+//! archive/document containers (`.cbz`, `.zip`, `.pdf`) supported by `Viewer`.
 
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerFormatKind {
+    Cbz,
+    Zip,
+    Pdf,
+}
+
+impl ContainerFormatKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cbz => "cbz",
+            Self::Zip => "zip",
+            Self::Pdf => "pdf",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ContainerFormatSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub extensions: &'static [&'static str],
+    pub mime_types: &'static [&'static str],
+}
+
+pub const SUPPORTED_CONTAINER_SPECS: &[ContainerFormatSpec] = &[
+    ContainerFormatSpec {
+        id: "cbz",
+        label: "Comic Book Archive (CBZ)",
+        extensions: &["cbz"],
+        mime_types: &["application/vnd.comicbook+zip", "application/x-cbz"],
+    },
+    ContainerFormatSpec {
+        id: "zip",
+        label: "ZIP Image Archive",
+        extensions: &["zip"],
+        mime_types: &["application/zip"],
+    },
+    ContainerFormatSpec {
+        id: "pdf",
+        label: "PDF Document",
+        extensions: &["pdf"],
+        mime_types: &["application/pdf"],
+    },
+];
+
+pub fn container_kind_from_extension(ext: &str) -> Option<ContainerFormatKind> {
+    if ext.eq_ignore_ascii_case("cbz") {
+        Some(ContainerFormatKind::Cbz)
+    } else if ext.eq_ignore_ascii_case("zip") {
+        Some(ContainerFormatKind::Zip)
+    } else if ext.eq_ignore_ascii_case("pdf") {
+        Some(ContainerFormatKind::Pdf)
+    } else {
+        None
+    }
+}
+
+pub fn is_supported_container_extension(ext: &str) -> bool {
+    container_kind_from_extension(ext).is_some()
+}
+
+pub fn is_supported_container_filename(file_name: &OsStr) -> bool {
+    let Some(ext) = Path::new(file_name).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    is_supported_container_extension(ext)
+}
+
+pub fn sniff_container_from_magic(hdr: &[u8]) -> Option<ContainerFormatKind> {
+    if hdr.starts_with(b"%PDF-") {
+        return Some(ContainerFormatKind::Pdf);
+    }
+    if hdr.starts_with(b"PK\x03\x04") || hdr.starts_with(b"PK\x05\x06") {
+        return Some(ContainerFormatKind::Zip);
+    }
+    None
+}
+
+/// Detect whether `path` is a `.cbz`, `.zip`, or `.pdf` container via extension or file magic bytes.
+pub fn is_supported_container_path(path: &Path) -> Option<ContainerFormatKind> {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str())
+        && let Some(kind) = container_kind_from_extension(ext)
+    {
+        return Some(kind);
+    }
+    if path.is_file()
+        && let Ok(mut f) = std::fs::File::open(path)
+    {
+        let mut hdr = [0u8; 16];
+        if let Ok(n) = f.read(&mut hdr) {
+            return sniff_container_from_magic(&hdr[..n]);
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -355,7 +452,7 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
-/// Return all supported extensions in canonical order (for native file dialog `"All Supported Images"`).
+/// Return all supported image extensions in canonical order.
 pub fn all_supported_extensions() -> Vec<&'static str> {
     let mut out = Vec::new();
     for spec in SUPPORTED_IMAGE_SPECS {
@@ -364,7 +461,16 @@ pub fn all_supported_extensions() -> Vec<&'static str> {
     out
 }
 
-/// Return grouped `(filter_label, extensions)` pairs for native Open Image dialogs.
+/// Return all supported Viewer extensions including `.cbz`, `.zip`, and `.pdf` containers.
+pub fn all_supported_viewer_extensions() -> Vec<&'static str> {
+    let mut out = all_supported_extensions();
+    for spec in SUPPORTED_CONTAINER_SPECS {
+        out.extend_from_slice(spec.extensions);
+    }
+    out
+}
+
+/// Return grouped `(filter_label, extensions)` pairs for native Open Image/Document dialogs.
 pub fn viewer_dialog_filter_groups() -> Vec<(&'static str, Vec<&'static str>)> {
     let by_family = |fam: FormatFamily| -> Vec<&'static str> {
         let mut v = Vec::new();
@@ -378,9 +484,18 @@ pub fn viewer_dialog_filter_groups() -> Vec<(&'static str, Vec<&'static str>)> {
 
     let mut common = by_family(FormatFamily::StandardRaster);
     common.extend(by_family(FormatFamily::ModernContainer));
+    let mut containers = Vec::new();
+    for spec in SUPPORTED_CONTAINER_SPECS {
+        containers.extend_from_slice(spec.extensions);
+    }
 
     vec![
+        (
+            "All Supported Images & Documents",
+            all_supported_viewer_extensions(),
+        ),
         ("All Supported Images", all_supported_extensions()),
+        ("Comics, Archives & PDF (CBZ, ZIP, PDF)", containers),
         (
             "Photos & Modern Formats (JPEG, PNG, WebP, HEIC, AVIF, JXL)",
             common,
@@ -401,6 +516,13 @@ pub fn viewer_dialog_filter_groups() -> Vec<(&'static str, Vec<&'static str>)> {
 pub fn viewer_desktop_mime_string() -> String {
     let mut mimes = Vec::new();
     for spec in SUPPORTED_IMAGE_SPECS {
+        for &m in spec.mime_types {
+            if !mimes.contains(&m) {
+                mimes.push(m);
+            }
+        }
+    }
+    for spec in SUPPORTED_CONTAINER_SPECS {
         for &m in spec.mime_types {
             if !mimes.contains(&m) {
                 mimes.push(m);

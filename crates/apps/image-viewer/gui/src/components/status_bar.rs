@@ -5,6 +5,14 @@ use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use egui::{Align, Frame, Id, Layout, Margin, Order, Rect, RichText, Stroke, Ui};
 use viewer_protocol::{LoadStatus, ViewerState, ViewerViewMode};
 
+fn display_status_path(raw: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(vr) = comp_open::VirtualEntryRef::parse_str(raw) {
+        std::borrow::Cow::Owned(vr.display_status_label())
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_status_bar(
     ui: &mut Ui,
@@ -78,19 +86,23 @@ pub fn render_status_bar(
                         } else {
                             format!("zoom {:.0}%", state.zoom * 100.0)
                         };
+                        let path_disp = display_status_path(path);
                         format!(
                             "[{}/{}] {} - {}x{} ({}) - {zoom_label}{mode_suffix}{rot_suffix}",
                             state.current_index.unwrap_or(0) + 1,
                             state.playlist.len(),
-                            path,
+                            path_disp,
                             info.width,
                             info.height,
                             info.format
                         )
                     }
-                    (Some(path), LoadStatus::Loading, _) => format!("Loading {path}..."),
+                    (Some(path), LoadStatus::Loading, _) => {
+                        format!("Loading {}...", display_status_path(path))
+                    }
                     (Some(path), LoadStatus::Error, _) => format!(
-                        "Error loading {path}: {}",
+                        "Error loading {}: {}",
+                        display_status_path(path),
                         state
                             .last_error
                             .as_ref()

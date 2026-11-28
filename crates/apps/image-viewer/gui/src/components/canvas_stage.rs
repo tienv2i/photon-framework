@@ -72,19 +72,11 @@ impl ReaderTextureCache {
         let is_nearest = filter == egui::TextureFilter::Nearest;
         let key = (item_id, color_key, is_nearest);
         if !self.textures.contains_key(&key) {
-            let (w, h, raw_slice): (u32, u32, &[u8]) = if frame.image.is_streamed_overview {
-                (
-                    frame.image.overview_width.max(1),
-                    frame.image.overview_height.max(1),
-                    &frame.image.rgba8,
-                )
-            } else {
-                (
-                    frame.image.width.max(1),
-                    frame.image.height.max(1),
-                    &frame.image.rgba8,
-                )
-            };
+            let (w, h) = (
+                frame.image.overview_width.max(1),
+                frame.image.overview_height.max(1),
+            );
+            let raw_slice: &[u8] = &frame.image.rgba8;
             let pixels: Cow<'_, [u8]> = if let Some(lut) = color_lut {
                 Cow::Owned(lut.apply_rgba8_to_vec(raw_slice))
             } else {

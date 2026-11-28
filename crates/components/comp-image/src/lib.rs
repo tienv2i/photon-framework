@@ -9,6 +9,7 @@
 //! Zero framework (`fw-*`), app (`viewer-*`), or GUI (`egui`/`eframe`) dependencies.
 
 pub mod color_adjust;
+pub mod container;
 pub mod extended;
 pub mod lazy_ffi;
 pub mod orientation;
@@ -21,12 +22,14 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::Arc;
 
+use comp_open::VirtualEntryRef;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder, ImageFormat, ImageReader, Limits, RgbaImage};
 use thiserror::Error;
 
 pub use color_adjust::{ColorAdjustLut, ColorAdjustParams};
+pub use container::enumerate_container_entries;
 pub use orientation::{
     apply_exif_orientation, apply_exif_orientation_rgba, oriented_dimensions,
     parse_exif_orientation_bytes, probe_file_orientation, rotate_rgba8_quarters, transform_rgba8,
@@ -36,8 +39,9 @@ pub use thumbnail::{
     DecodedThumbnail, THUMBNAIL_BUCKETS_PX, decode_thumbnail, quantize_thumbnail_bucket,
 };
 pub use tiled::{
-    MipLevel, PaddedTileRgba, TILE_CONTENT_PX, TILE_GUARD_PX, TILE_SIZE_PX, build_mip_pyramid,
-    downsample_2x_rgba8, extract_padded_tile_rgba8, stream_png_overview,
+    MipLevel, OverviewAccumulator, PaddedTileRgba, TILE_CONTENT_PX, TILE_GUARD_PX, TILE_SIZE_PX,
+    build_mip_pyramid, downsample_2x_rgba8, extract_padded_tile_rgba8, stream_bytes_overview,
+    stream_file_overview, stream_png_overview,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +114,7 @@ pub enum ImageFormatKind {
     Farbfeld,
     Dds,
     Raw,
+    Pdf,
 }
 
 impl ImageFormatKind {
@@ -139,6 +144,7 @@ impl ImageFormatKind {
             Self::Farbfeld => "ff",
             Self::Dds => "dds",
             Self::Raw => "raw",
+            Self::Pdf => "pdf",
         }
     }
 
@@ -443,7 +449,41 @@ fn stat_and_sniff_header(
 }
 
 /// Probe image header dimensions and format without allocating full pixel buffers where supported.
+/// Supports normal filesystem images as well as `.cbz`/`.zip`/`photon-zip://` and `.pdf`/`photon-pdf://` entries.
 pub fn probe_image(path: &Path, limits: &DecodeLimits) -> Result<ImageMetadata, ImageCodecError> {
+    if let Some(vref) = VirtualEntryRef::parse(path) {
+        return match vref {
+            VirtualEntryRef::ZipEntry {
+                archive_path,
+                entry_index,
+                entry_name,
+            } => {
+                let (file_bytes, bytes) = container::read_zip_entry_bytes(
+                    &archive_path,
+                    entry_index,
+                    &entry_name,
+                    limits,
+                )?;
+                probe_bytes_metadata(&bytes, Path::new(&entry_name), file_bytes, limits)
+            }
+            VirtualEntryRef::PdfPage {
+                pdf_path,
+                page_1based,
+                ..
+            } => {
+                let file_bytes = fs::metadata(&pdf_path).map(|m| m.len()).unwrap_or(0);
+                let [width, height] =
+                    container::probe_pdf_page_dimensions(&pdf_path, page_1based, limits)?;
+                Ok(ImageMetadata {
+                    width,
+                    height,
+                    format: ImageFormatKind::Pdf,
+                    file_bytes,
+                })
+            }
+        };
+    }
+
     let (file_bytes, format) = stat_and_sniff_header(path, limits)?;
 
     let (width, height) = match format {
@@ -504,6 +544,74 @@ pub fn probe_image(path: &Path, limits: &DecodeLimits) -> Result<ImageMetadata, 
     })
 }
 
+pub(crate) fn probe_bytes_metadata(
+    bytes: &[u8],
+    name_hint: &Path,
+    file_bytes: u64,
+    limits: &DecodeLimits,
+) -> Result<ImageMetadata, ImageCodecError> {
+    let hdr_len = bytes.len().min(64);
+    let Some(format) = ImageFormatKind::detect_from_header_or_ext(&bytes[..hdr_len], name_hint)
+    else {
+        return Err(ImageCodecError::UnsupportedFormat(
+            name_hint
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown")
+                .to_owned(),
+        ));
+    };
+
+    let (width, height) = match format {
+        ImageFormatKind::Heic | ImageFormatKind::Heif => lazy_ffi::probe_heif_bytes(bytes, limits)
+            .transpose()?
+            .ok_or_else(|| ImageCodecError::UnsupportedFormat("heic".to_owned()))?,
+        #[cfg(feature = "extended-formats")]
+        ImageFormatKind::Jxl => extended::probe_jxl_bytes(bytes, limits)?,
+        #[cfg(feature = "extended-formats")]
+        ImageFormatKind::Svg => {
+            let is_gz = name_hint
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("svgz"));
+            extended::probe_svg_bytes(bytes, is_gz, limits)?
+        }
+        #[cfg(feature = "extended-formats")]
+        ImageFormatKind::Psd => extended::probe_psd_bytes(bytes, limits)?,
+        ImageFormatKind::Cur => extended::decode_cur_bytes(bytes, limits)?.dimensions(),
+        ImageFormatKind::Icns => extended::decode_icns_bytes(bytes, limits)?.dimensions(),
+        ImageFormatKind::Raw => extended::decode_camera_raw_bytes(bytes, limits)?.dimensions(),
+        _ => {
+            let Some(img_fmt) = format.to_image_crate_format() else {
+                return Err(ImageCodecError::UnsupportedFormat(
+                    format.as_str().to_owned(),
+                ));
+            };
+            let reader = ImageReader::with_format(Cursor::new(bytes), img_fmt);
+            match reader.into_dimensions() {
+                Ok(dims) => {
+                    check_dimensions(dims.0, dims.1, limits)?;
+                    dims
+                }
+                Err(e) if format == ImageFormatKind::Avif => {
+                    lazy_ffi::probe_heif_bytes(bytes, limits)
+                        .transpose()
+                        .map_err(|_| ImageCodecError::CorruptImage(e.to_string()))?
+                        .ok_or_else(|| ImageCodecError::CorruptImage(e.to_string()))?
+                }
+                Err(e) => return Err(ImageCodecError::CorruptImage(e.to_string())),
+            }
+        }
+    };
+
+    Ok(ImageMetadata {
+        width,
+        height,
+        format,
+        file_bytes,
+    })
+}
+
 /// Probe image header dimensions cleanly adjusted for EXIF orientation (`5..=8` transpose)
 /// in `< 1 ms` without decoding pixel buffers.
 pub fn probe_oriented_dimensions(
@@ -511,6 +619,31 @@ pub fn probe_oriented_dimensions(
     limits: &DecodeLimits,
     auto_orient: bool,
 ) -> Result<[u32; 2], ImageCodecError> {
+    if let Some(VirtualEntryRef::ZipEntry {
+        archive_path,
+        entry_index,
+        entry_name,
+    }) = VirtualEntryRef::parse(path)
+    {
+        let (file_bytes, bytes) =
+            container::read_zip_entry_bytes(&archive_path, entry_index, &entry_name, limits)?;
+        let meta = probe_bytes_metadata(&bytes, Path::new(&entry_name), file_bytes, limits)?;
+        if !auto_orient {
+            return Ok([meta.width, meta.height]);
+        }
+        let orient = parse_exif_orientation_bytes(&bytes[..bytes.len().min(64 * 1024)]);
+        let (ow, oh) = oriented_dimensions(meta.width, meta.height, orient);
+        return Ok([ow, oh]);
+    }
+    if let Some(VirtualEntryRef::PdfPage {
+        pdf_path,
+        page_1based,
+        ..
+    }) = VirtualEntryRef::parse(path)
+    {
+        return container::probe_pdf_page_dimensions(&pdf_path, page_1based, limits);
+    }
+
     let meta = probe_image(path, limits)?;
     if !auto_orient {
         return Ok([meta.width, meta.height]);
@@ -541,54 +674,149 @@ pub fn decode_rgba8_with_options(
 /// Decode an image honoring separate safety limits, RAM decode budget, and GPU single-texture edge:
 /// - **Tier 1 (`SingleTexture`)**: fits `single_tex_max_edge` and `single_tex_max_bytes` -> zero pyramid work.
 /// - **Tier 2 (`TiledLod`)**: exceeds GPU edge (`> 4096 px` or `GL_MAX_TEXTURE_SIZE`) or `64 MiB`, fits `ram_budget_bytes` -> builds compact Base Overview (`<= 2048 px`) + LOD pyramid levels `[0..=K]`.
-/// - **Tier 3 (`StreamedOverview`)**: raw pixels exceed `ram_budget_bytes` -> scanline streams overview for supported formats (e.g. non-interlaced PNG) instead of OOMing.
+/// - **Tier 3 (`StreamedOverview`)**: raw pixels exceed `ram_budget_bytes` -> streams overview across
+///   PNG (8/16-bit), TIFF (striped/tiled), JPEG (libturbojpeg scaled), QOI, BMP, TGA, PNM, Farbfeld, and SVG/SVGZ instead of OOMing.
+///
+/// Also handles virtual `.cbz`/`.zip` (`photon-zip://`) and `.pdf` (`photon-pdf://`) entries transparently.
 pub fn decode_image_with_budget(
     path: &Path,
     budget: &DecodeBudget,
     auto_orient: bool,
 ) -> Result<DecodedImage, ImageCodecError> {
+    if let Some(vref) = VirtualEntryRef::parse(path) {
+        return match vref {
+            VirtualEntryRef::ZipEntry {
+                archive_path,
+                entry_index,
+                entry_name,
+            } => {
+                let (file_bytes, bytes) = container::read_zip_entry_bytes(
+                    &archive_path,
+                    entry_index,
+                    &entry_name,
+                    &budget.limits,
+                )?;
+                decode_bytes_with_budget(
+                    &bytes,
+                    Path::new(&entry_name),
+                    file_bytes,
+                    budget,
+                    auto_orient,
+                )
+            }
+            VirtualEntryRef::PdfPage {
+                pdf_path,
+                page_1based,
+                ..
+            } => {
+                let (file_bytes, rgba) =
+                    container::render_pdf_page_rgba8(&pdf_path, page_1based, None, &budget.limits)?;
+                Ok(finalize_decoded_image(
+                    file_bytes,
+                    ImageFormatKind::Pdf,
+                    1,
+                    rgba,
+                    budget,
+                ))
+            }
+        };
+    }
+
     let (file_bytes, sniffed_format) = stat_and_sniff_header(path, &budget.limits)?;
 
-    // Check header dimensions up front when cheap so >RAM-budget images never blow RAM!
-    if sniffed_format == ImageFormatKind::Png {
-        let meta_res = probe_image(path, &budget.limits);
-        if let Ok(meta) = meta_res {
-            let raw_bytes = u64::from(meta.width)
-                .saturating_mul(u64::from(meta.height))
-                .saturating_mul(4);
-            if raw_bytes > budget.ram_budget_bytes {
-                if let Some((src_w, src_h, ov_img)) =
-                    stream_png_overview(path, &budget.limits, budget.overview_max_edge)?
-                {
-                    let (ov_w, ov_h) = ov_img.dimensions();
-                    return Ok(DecodedImage {
-                        width: src_w,
-                        height: src_h,
-                        overview_width: ov_w,
-                        overview_height: ov_h,
-                        orientation: 1,
-                        format: sniffed_format,
-                        file_bytes,
-                        rgba8: Arc::new(ov_img.into_raw()),
-                        pyramid: None,
-                        is_streamed_overview: true,
-                    });
-                }
-                return Err(ImageCodecError::RamBudgetExceeded {
-                    width: meta.width,
-                    height: meta.height,
-                    required_mib: raw_bytes.div_ceil(1024 * 1024),
-                    budget_mib: budget.ram_budget_bytes / (1024 * 1024),
+    // Check header dimensions up front across cheap-probeable formats so >RAM-budget images stream instead of OOMing!
+    if supports_cheap_dimension_probe(sniffed_format)
+        && let Ok(meta) = probe_image(path, &budget.limits)
+    {
+        let raw_bytes = u64::from(meta.width)
+            .saturating_mul(u64::from(meta.height))
+            .saturating_mul(4);
+        if raw_bytes > budget.ram_budget_bytes {
+            if let Some((src_w, src_h, ov_img)) = stream_file_overview(
+                path,
+                sniffed_format,
+                &budget.limits,
+                budget.overview_max_edge,
+                budget.ram_budget_bytes,
+            )? {
+                let orient = if auto_orient && supports_exif_orientation(sniffed_format) {
+                    probe_file_orientation(path)
+                } else {
+                    1
+                };
+                let (ow, oh) = oriented_dimensions(src_w, src_h, orient);
+                let oriented_ov = apply_exif_orientation_rgba(ov_img, orient);
+                let (ov_w, ov_h) = oriented_ov.dimensions();
+                return Ok(DecodedImage {
+                    width: ow,
+                    height: oh,
+                    overview_width: ov_w,
+                    overview_height: ov_h,
+                    orientation: orient,
+                    format: sniffed_format,
+                    file_bytes,
+                    rgba8: Arc::new(oriented_ov.into_raw()),
+                    pyramid: None,
+                    is_streamed_overview: true,
                 });
             }
+            return Err(ImageCodecError::RamBudgetExceeded {
+                width: meta.width,
+                height: meta.height,
+                required_mib: raw_bytes.div_ceil(1024 * 1024),
+                budget_mib: budget.ram_budget_bytes / (1024 * 1024),
+            });
         }
     }
 
     let (file_bytes, format, orientation, rgba) =
         decode_to_rgba_image(path, &budget.limits, auto_orient, None)?;
-    let (width, height) = rgba.dimensions();
-    check_dimensions(width, height, &budget.limits)?;
+    Ok(finalize_decoded_image(
+        file_bytes,
+        format,
+        orientation,
+        rgba,
+        budget,
+    ))
+}
 
+fn supports_cheap_dimension_probe(fmt: ImageFormatKind) -> bool {
+    matches!(
+        fmt,
+        ImageFormatKind::Png
+            | ImageFormatKind::Jpeg
+            | ImageFormatKind::Tiff
+            | ImageFormatKind::Webp
+            | ImageFormatKind::Gif
+            | ImageFormatKind::Bmp
+            | ImageFormatKind::Qoi
+            | ImageFormatKind::Tga
+            | ImageFormatKind::Pnm
+            | ImageFormatKind::Farbfeld
+            | ImageFormatKind::Svg
+            | ImageFormatKind::Psd
+            | ImageFormatKind::Jxl
+    )
+}
+
+fn supports_exif_orientation(fmt: ImageFormatKind) -> bool {
+    matches!(
+        fmt,
+        ImageFormatKind::Jpeg
+            | ImageFormatKind::Png
+            | ImageFormatKind::Webp
+            | ImageFormatKind::Tiff
+    )
+}
+
+fn finalize_decoded_image(
+    file_bytes: u64,
+    format: ImageFormatKind,
+    orientation: u8,
+    rgba: RgbaImage,
+    budget: &DecodeBudget,
+) -> DecodedImage {
+    let (width, height) = rgba.dimensions();
     let raw_bytes = u64::from(width)
         .saturating_mul(u64::from(height))
         .saturating_mul(4);
@@ -599,7 +827,7 @@ pub fn decode_image_with_budget(
         || raw_bytes > budget.single_tex_max_bytes;
 
     if !needs_tiled {
-        return Ok(DecodedImage {
+        return DecodedImage {
             width,
             height,
             overview_width: width,
@@ -610,7 +838,7 @@ pub fn decode_image_with_budget(
             rgba8: base_rgba,
             pyramid: None,
             is_streamed_overview: false,
-        });
+        };
     }
 
     let levels = build_mip_pyramid(width, height, base_rgba, budget.overview_max_edge);
@@ -619,7 +847,7 @@ pub fn decode_image_with_budget(
     let overview_height = overview.height;
     let overview_rgba = overview.rgba8.clone();
 
-    Ok(DecodedImage {
+    DecodedImage {
         width,
         height,
         overview_width,
@@ -630,7 +858,165 @@ pub fn decode_image_with_budget(
         rgba8: overview_rgba,
         pyramid: Some(Arc::new(levels)),
         is_streamed_overview: false,
-    })
+    }
+}
+
+pub(crate) fn decode_bytes_with_budget(
+    bytes: &[u8],
+    name_hint: &Path,
+    file_bytes: u64,
+    budget: &DecodeBudget,
+    auto_orient: bool,
+) -> Result<DecodedImage, ImageCodecError> {
+    let meta = probe_bytes_metadata(bytes, name_hint, file_bytes, &budget.limits)?;
+    let is_svgz = name_hint
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("svgz"));
+    let raw_bytes = u64::from(meta.width)
+        .saturating_mul(u64::from(meta.height))
+        .saturating_mul(4);
+    if raw_bytes > budget.ram_budget_bytes {
+        if let Some((src_w, src_h, ov_img)) = stream_bytes_overview(
+            bytes,
+            meta.format,
+            is_svgz,
+            &budget.limits,
+            budget.overview_max_edge,
+            budget.ram_budget_bytes,
+        )? {
+            let orient = if auto_orient && supports_exif_orientation(meta.format) {
+                parse_exif_orientation_bytes(&bytes[..bytes.len().min(64 * 1024)])
+            } else {
+                1
+            };
+            let (ow, oh) = oriented_dimensions(src_w, src_h, orient);
+            let oriented_ov = apply_exif_orientation_rgba(ov_img, orient);
+            let (ov_w, ov_h) = oriented_ov.dimensions();
+            return Ok(DecodedImage {
+                width: ow,
+                height: oh,
+                overview_width: ov_w,
+                overview_height: ov_h,
+                orientation: orient,
+                format: meta.format,
+                file_bytes,
+                rgba8: Arc::new(oriented_ov.into_raw()),
+                pyramid: None,
+                is_streamed_overview: true,
+            });
+        }
+        return Err(ImageCodecError::RamBudgetExceeded {
+            width: meta.width,
+            height: meta.height,
+            required_mib: raw_bytes.div_ceil(1024 * 1024),
+            budget_mib: budget.ram_budget_bytes / (1024 * 1024),
+        });
+    }
+
+    let (format, orientation, rgba) =
+        decode_bytes_to_rgba_image(bytes, name_hint, &budget.limits, auto_orient, None)?;
+    Ok(finalize_decoded_image(
+        file_bytes,
+        format,
+        orientation,
+        rgba,
+        budget,
+    ))
+}
+
+pub(crate) fn decode_bytes_to_rgba_image(
+    bytes: &[u8],
+    name_hint: &Path,
+    limits: &DecodeLimits,
+    auto_orient: bool,
+    max_edge_override: Option<u32>,
+) -> Result<(ImageFormatKind, u8, RgbaImage), ImageCodecError> {
+    let hdr_len = bytes.len().min(64);
+    let Some(format) = ImageFormatKind::detect_from_header_or_ext(&bytes[..hdr_len], name_hint)
+    else {
+        return Err(ImageCodecError::UnsupportedFormat(
+            name_hint
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown")
+                .to_owned(),
+        ));
+    };
+
+    match format {
+        ImageFormatKind::Heic | ImageFormatKind::Heif => {
+            let rgba = lazy_ffi::decode_heif_bytes(bytes, limits)
+                .transpose()?
+                .ok_or_else(|| ImageCodecError::UnsupportedFormat("heic".to_owned()))?;
+            return Ok((format, 1, rgba));
+        }
+        #[cfg(feature = "extended-formats")]
+        ImageFormatKind::Jxl => {
+            let rgba = extended::decode_jxl_bytes(bytes, limits)?;
+            return Ok((format, 1, rgba));
+        }
+        #[cfg(feature = "extended-formats")]
+        ImageFormatKind::Svg => {
+            let is_gz = name_hint
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("svgz"));
+            let (_, _, rgba) = extended::decode_svg_bytes(bytes, is_gz, limits, max_edge_override)?;
+            return Ok((format, 1, rgba));
+        }
+        #[cfg(feature = "extended-formats")]
+        ImageFormatKind::Psd => {
+            let rgba = extended::decode_psd_bytes(bytes, limits)?;
+            return Ok((format, 1, rgba));
+        }
+        ImageFormatKind::Cur => {
+            return Ok((format, 1, extended::decode_cur_bytes(bytes, limits)?));
+        }
+        ImageFormatKind::Icns => {
+            return Ok((format, 1, extended::decode_icns_bytes(bytes, limits)?));
+        }
+        ImageFormatKind::Raw => {
+            return Ok((format, 1, extended::decode_camera_raw_bytes(bytes, limits)?));
+        }
+        _ => {}
+    }
+
+    let Some(img_fmt) = format.to_image_crate_format() else {
+        return Err(ImageCodecError::UnsupportedFormat(
+            format.as_str().to_owned(),
+        ));
+    };
+    let orientation = if auto_orient && supports_exif_orientation(format) {
+        parse_exif_orientation_bytes(&bytes[..bytes.len().min(64 * 1024)])
+    } else {
+        1
+    };
+
+    let mut img_limits = Limits::default();
+    img_limits.max_image_width = Some(limits.max_dimension);
+    img_limits.max_image_height = Some(limits.max_dimension);
+    img_limits.max_alloc = Some(
+        limits
+            .max_pixels
+            .saturating_mul(4)
+            .saturating_add(2 * 1024 * 1024),
+    );
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), img_fmt);
+    reader.limits(img_limits);
+    let decoded = match reader.decode() {
+        Ok(img) => img,
+        Err(e) if format == ImageFormatKind::Avif => {
+            let rgba = lazy_ffi::decode_heif_bytes(bytes, limits)
+                .transpose()
+                .map_err(|_| ImageCodecError::CorruptImage(e.to_string()))?
+                .ok_or_else(|| ImageCodecError::CorruptImage(e.to_string()))?;
+            return Ok((format, 1, rgba));
+        }
+        Err(e) => return Err(ImageCodecError::CorruptImage(e.to_string())),
+    };
+    let rgba = apply_exif_orientation(decoded, orientation);
+    Ok((format, orientation, rgba))
 }
 
 pub(crate) fn decode_to_rgba_image(

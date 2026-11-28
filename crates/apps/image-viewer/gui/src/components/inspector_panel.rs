@@ -28,13 +28,18 @@ pub fn render_inspector_body(ui: &mut Ui, info: InspectorPanelCtx<'_>) {
     section_heading(ui, "Image Metadata");
     ui.add_space(4.0);
 
-    let file_name = state
-        .current_path
-        .as_deref()
-        .and_then(|p| Path::new(p).file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("—");
-    key_value_row(ui, "File", file_name);
+    let file_name_owned = state.current_path.as_deref().map(|p| {
+        if let Some(vr) = comp_open::VirtualEntryRef::parse_str(p) {
+            vr.display_status_label()
+        } else {
+            Path::new(p)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(p)
+                .to_owned()
+        }
+    });
+    key_value_row(ui, "File", file_name_owned.as_deref().unwrap_or("—"));
     key_value_row(
         ui,
         "Playlist",

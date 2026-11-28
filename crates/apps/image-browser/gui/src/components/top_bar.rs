@@ -9,8 +9,9 @@ use browser_protocol::{
 };
 use comp_dir_scan::browser::{ThumbSize, step_thumb_size};
 use comp_egui_kit::{
-    Icon, MenubarItemSpec, PopupMenuEntry, PopupMenuItem, SegmentOption, ThemeMode, active_palette,
-    menubar_row, popup_menu, popup_menu_with_rects, toolbar_icon_button, toolbar_separator_sized,
+    Icon, MenubarItemSpec, PopupMenuEntry, PopupMenuItem, PopupMenuOptions, SegmentOption,
+    ThemeMode, active_palette, menubar_row, popup_menu_with_options, toolbar_icon_button,
+    toolbar_separator_sized,
 };
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use egui::{
@@ -195,9 +196,9 @@ fn render_top_bar_inner(
     overflow_open: &mut bool,
     semantics: &mut SemanticCollector,
     intents: &mut Vec<BrowserUiIntent>,
-    menu_anchor: &mut Option<Pos2>,
-    workspace_anchor: &mut Option<Pos2>,
-    overflow_anchor: &mut Option<Pos2>,
+    menu_anchor: &mut Option<(Pos2, Rect)>,
+    workspace_anchor: &mut Option<(Pos2, Rect)>,
+    overflow_anchor: &mut Option<(Pos2, Rect)>,
     overflow_actions: &mut Vec<QuickAction>,
 ) {
     let row_w = ui.available_width().max(120.0);
@@ -294,7 +295,7 @@ fn render_top_bar_inner(
             && let Some(idx) = MENU_SPECS.iter().position(|&(k, _, _)| k == cur)
             && let Some(r) = mb.item_rects.get(idx)
         {
-            *menu_anchor = Some(Pos2::new(r.left(), r.bottom() + 4.0));
+            *menu_anchor = Some((Pos2::new(r.left(), r.bottom() + 4.0), *r));
         }
 
         let grps = ordered_quick_groups(quick_cfg, hidden);
@@ -325,7 +326,10 @@ fn render_top_bar_inner(
                 "More Quick Actions",
                 TOOLBAR_BTN_SIZE,
             );
-            *overflow_anchor = Some(Pos2::new(ov_r.rect.left(), ov_r.rect.bottom() + 4.0));
+            *overflow_anchor = Some((
+                Pos2::new(ov_r.rect.left(), ov_r.rect.bottom() + 4.0),
+                ov_r.rect,
+            ));
             if ov_r.clicked() {
                 *active_menu = None;
                 *overflow_open = !*overflow_open;
@@ -364,9 +368,9 @@ fn render_top_bar_inner(
             "Appearance & Settings",
             TOOLBAR_BTN_SIZE,
         );
-        *workspace_anchor = Some(Pos2::new(
-            settings_r.rect.left(),
-            settings_r.rect.bottom() + 4.0,
+        *workspace_anchor = Some((
+            Pos2::new(settings_r.rect.left(), settings_r.rect.bottom() + 4.0),
+            settings_r.rect,
         ));
         if settings_r.clicked() {
             *overflow_open = false;
@@ -398,14 +402,14 @@ pub fn render_top_bar(
     fullscreen: bool,
     active_menu: &mut Option<BrowserMenuKind>,
     overflow_open: &mut bool,
-    sort_anchor: Option<Pos2>,
+    sort_anchor: Option<(Pos2, Rect)>,
     semantics: &mut SemanticCollector,
 ) -> Vec<BrowserUiIntent> {
     let mut intents = Vec::new();
     let pal = active_palette(ctx);
-    let mut menu_anchor: Option<Pos2> = None;
-    let mut workspace_anchor: Option<Pos2> = None;
-    let mut overflow_anchor: Option<Pos2> = None;
+    let mut menu_anchor: Option<(Pos2, Rect)> = None;
+    let mut workspace_anchor: Option<(Pos2, Rect)> = None;
+    let mut overflow_anchor: Option<(Pos2, Rect)> = None;
     let mut overflow_actions: Vec<QuickAction> = Vec::new();
 
     let prev_menu_before_bar = *active_menu;
@@ -489,23 +493,42 @@ pub fn render_top_bar(
             kind,
             BrowserMenuKind::Sort | BrowserMenuKind::HeaderOverflow | BrowserMenuKind::Workspace
         )
-        && let Some(anchor) = menu_anchor
+        && let Some((anchor, trig_rect)) = menu_anchor
     {
         let menu_triggered_in_bar = *active_menu != prev_menu_before_bar;
         let entries = build_menubar_popup_entries(kind, state, prefs, filter_bar_open, fullscreen);
         let mut open = true;
         let popup_id = format!("browser_menubar_popup_{kind:?}");
-        if let Some(clicked_id) = popup_menu(ctx, &popup_id, anchor, &entries, &mut open) {
-            *active_menu = None;
+        let mb_out = popup_menu_with_options(
+            ctx,
+            &popup_id,
+            anchor,
+            &entries,
+            &mut open,
+            PopupMenuOptions {
+                trigger_rect: Some(trig_rect),
+                trailing_check: true,
+                stay_open_ids: &[
+                    "m-view-filter",
+                    "m-view-hidden",
+                    "m-win-quick-access",
+                    "m-win-explorer",
+                    "m-win-preview",
+                    "m-win-info",
+                ],
+            },
+        );
+        if let Some(clicked_id) = mb_out.clicked_id {
             dispatch_menubar_popup_id(&clicked_id, state, &mut intents);
-        } else if !open && !menu_triggered_in_bar {
+        }
+        if !open && !menu_triggered_in_bar {
             *active_menu = None;
         }
     }
 
     // Sort Dropdown Menu (triggered from integrated browser header)
     if *active_menu == Some(BrowserMenuKind::Sort)
-        && let Some(anchor) = sort_anchor
+        && let Some((anchor, trig_rect)) = sort_anchor
     {
         let entries = [
             PopupMenuEntry::Item(PopupMenuItem {
@@ -565,8 +588,19 @@ pub fn render_top_bar(
             }),
         ];
         let mut open = true;
-        if let Some(clicked_id) = popup_menu(ctx, "browser_sort_popup", anchor, &entries, &mut open)
-        {
+        let sort_out = popup_menu_with_options(
+            ctx,
+            "browser_sort_popup",
+            anchor,
+            &entries,
+            &mut open,
+            PopupMenuOptions {
+                trigger_rect: Some(trig_rect),
+                trailing_check: true,
+                stay_open_ids: &[],
+            },
+        );
+        if let Some(clicked_id) = sort_out.clicked_id {
             *active_menu = None;
             dispatch_sort_popup_id(&clicked_id, &mut intents);
         } else if !open {
@@ -576,7 +610,7 @@ pub fn render_top_bar(
 
     // Appearance & Settings Dropdown Menu (far right `Appearance & Settings` gear button)
     if *active_menu == Some(BrowserMenuKind::Workspace)
-        && let Some(anchor) = workspace_anchor
+        && let Some((anchor, trig_rect)) = workspace_anchor
     {
         let menu_triggered_in_bar = *active_menu != prev_menu_before_bar;
         let theme_modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
@@ -639,7 +673,7 @@ pub fn render_top_bar(
                 "Settings…",
                 "Ctrl+,",
                 Icon::Settings,
-                prefs.show_settings_dialog,
+                false,
             ),
         ];
         let ws_item = |idx: usize| {
@@ -670,8 +704,26 @@ pub fn render_top_bar(
             ws_item(5),
         ];
         let mut open = true;
-        let ws_out =
-            popup_menu_with_rects(ctx, "browser_workspace_popup", anchor, &entries, &mut open);
+        let ws_out = popup_menu_with_options(
+            ctx,
+            "browser_workspace_popup",
+            anchor,
+            &entries,
+            &mut open,
+            PopupMenuOptions {
+                trigger_rect: Some(trig_rect),
+                trailing_check: true,
+                stay_open_ids: &[
+                    "ws-theme-dark",
+                    "ws-theme-light",
+                    "ws-theme-system",
+                    "ws-panel-qa",
+                    "ws-panel-explorer",
+                    "ws-panel-preview",
+                    "ws-panel-info",
+                ],
+            },
+        );
         for (id, rect) in &ws_out.item_rects {
             if let Some(&(_, label, _, _, active)) = ws_specs.iter().find(|&&(sid, ..)| sid == id) {
                 semantics.push(ViewportSemanticNode {
@@ -702,7 +754,6 @@ pub fn render_top_bar(
             }
         }
         if let Some(clicked_id) = ws_out.clicked_id {
-            *active_menu = None;
             match clicked_id.as_str() {
                 "ws-theme-dark" => intents.push(BrowserUiIntent::SetThemeMode(ThemeMode::Dark)),
                 "ws-theme-light" => intents.push(BrowserUiIntent::SetThemeMode(ThemeMode::Light)),
@@ -715,13 +766,14 @@ pub fn render_top_bar(
                 "ws-open-settings" => intents.push(BrowserUiIntent::OpenSettings),
                 _ => {}
             }
-        } else if !open && !menu_triggered_in_bar {
+        }
+        if !open && !menu_triggered_in_bar {
             *active_menu = None;
         }
     }
 
     // Progressive Overflow Popup (`...`)
-    if *overflow_open && let Some(anchor) = overflow_anchor {
+    if *overflow_open && let Some((anchor, trig_rect)) = overflow_anchor {
         let mut items = Vec::with_capacity(overflow_actions.len());
         for &act in &overflow_actions {
             let (ic, id, tip, enabled) = quick_meta(act, state);
@@ -736,9 +788,19 @@ pub fn render_top_bar(
             }));
         }
         let mut open = *overflow_open;
-        if let Some(clicked_id) =
-            popup_menu(ctx, "browser_overflow_menu", anchor, &items, &mut open)
-        {
+        let ov_out = popup_menu_with_options(
+            ctx,
+            "browser_overflow_menu",
+            anchor,
+            &items,
+            &mut open,
+            PopupMenuOptions {
+                trigger_rect: Some(trig_rect),
+                trailing_check: false,
+                stay_open_ids: &[],
+            },
+        );
+        if let Some(clicked_id) = ov_out.clicked_id {
             *overflow_open = false;
             if let Some(&act) = overflow_actions
                 .iter()

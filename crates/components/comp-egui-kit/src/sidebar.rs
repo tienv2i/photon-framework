@@ -314,6 +314,7 @@ pub struct SidebarPanelSpec<'a> {
     pub allow_floating: bool,
     /// `true` when rendered as a detached [`floating_panel`] (hides Up/Down move buttons).
     pub floating: bool,
+    pub min_height_pt: Option<f32>,
     pub max_height_pt: Option<f32>,
 }
 
@@ -545,9 +546,212 @@ pub fn sidebar_panel(
     )
 }
 
+#[derive(Clone, Copy)]
+struct FloatingResizeSpec {
+    id_suffix: &'static str,
+    rect: Rect,
+    cursor: CursorIcon,
+    left: bool,
+    right: bool,
+    bottom: bool,
+    corner_grip: bool,
+}
+
+#[derive(Default, Clone, Copy)]
+struct FloatingResizeAction {
+    left: bool,
+    right: bool,
+    bottom: bool,
+    delta: Vec2,
+    reset: bool,
+}
+
+fn handle_floating_resize_zones(
+    ui: &mut Ui,
+    area_id: egui::Id,
+    card_rect: Rect,
+    header_rect: Rect,
+    can_drag_move: bool,
+) -> FloatingResizeAction {
+    let pal = active_palette(ui.ctx());
+    let edge_t = 5.0_f32;
+    let corner_sz = 14.0_f32;
+    let body_top = header_rect.bottom().min(card_rect.bottom());
+    let side_bot = (card_rect.bottom() - corner_sz).max(body_top);
+    let zones = [
+        FloatingResizeSpec {
+            id_suffix: "resize_br",
+            rect: Rect::from_min_max(
+                card_rect.right_bottom() - Vec2::splat(corner_sz),
+                card_rect.right_bottom(),
+            ),
+            cursor: CursorIcon::ResizeNwSe,
+            left: false,
+            right: true,
+            bottom: true,
+            corner_grip: true,
+        },
+        FloatingResizeSpec {
+            id_suffix: "resize_bl",
+            rect: Rect::from_min_max(
+                Pos2::new(card_rect.left(), card_rect.bottom() - corner_sz),
+                Pos2::new(
+                    (card_rect.left() + corner_sz).min(card_rect.right()),
+                    card_rect.bottom(),
+                ),
+            ),
+            cursor: CursorIcon::ResizeNeSw,
+            left: true,
+            right: false,
+            bottom: true,
+            corner_grip: true,
+        },
+        FloatingResizeSpec {
+            id_suffix: "resize_l",
+            rect: Rect::from_min_max(
+                Pos2::new(card_rect.left(), body_top),
+                Pos2::new((card_rect.left() + edge_t).min(card_rect.right()), side_bot),
+            ),
+            cursor: CursorIcon::ResizeHorizontal,
+            left: true,
+            right: false,
+            bottom: false,
+            corner_grip: false,
+        },
+        FloatingResizeSpec {
+            id_suffix: "resize_r",
+            rect: Rect::from_min_max(
+                Pos2::new((card_rect.right() - edge_t).max(card_rect.left()), body_top),
+                Pos2::new(card_rect.right(), side_bot),
+            ),
+            cursor: CursorIcon::ResizeHorizontal,
+            left: false,
+            right: true,
+            bottom: false,
+            corner_grip: false,
+        },
+        FloatingResizeSpec {
+            id_suffix: "resize_b",
+            rect: Rect::from_min_max(
+                Pos2::new(
+                    card_rect.left() + corner_sz,
+                    (card_rect.bottom() - edge_t).max(body_top),
+                ),
+                Pos2::new(
+                    (card_rect.right() - corner_sz).max(card_rect.left() + corner_sz),
+                    card_rect.bottom(),
+                ),
+            ),
+            cursor: CursorIcon::ResizeVertical,
+            left: false,
+            right: false,
+            bottom: true,
+            corner_grip: false,
+        },
+    ];
+
+    let mut action = FloatingResizeAction::default();
+    for z in zones {
+        if z.rect.width() < 2.0 || z.rect.height() < 2.0 {
+            continue;
+        }
+        let resp = ui.interact(z.rect, area_id.with(z.id_suffix), Sense::click_and_drag());
+        let active = resp.hovered() || resp.dragged();
+        if active && can_drag_move {
+            ui.ctx().set_cursor_icon(z.cursor);
+        }
+        let stroke_col = if resp.dragged() {
+            pal.accent
+        } else if resp.hovered() {
+            pal.text_primary
+        } else {
+            pal.text_muted.gamma_multiply(0.55)
+        };
+        if z.corner_grip {
+            let stroke = Stroke::new(1.25, stroke_col);
+            let r = card_rect;
+            if z.right {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(r.right() - 9.0, r.bottom() - 2.0),
+                        Pos2::new(r.right() - 2.0, r.bottom() - 9.0),
+                    ],
+                    stroke,
+                );
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(r.right() - 5.0, r.bottom() - 2.0),
+                        Pos2::new(r.right() - 2.0, r.bottom() - 5.0),
+                    ],
+                    stroke,
+                );
+            } else if z.left && active {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(r.left() + 9.0, r.bottom() - 2.0),
+                        Pos2::new(r.left() + 2.0, r.bottom() - 9.0),
+                    ],
+                    stroke,
+                );
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(r.left() + 5.0, r.bottom() - 2.0),
+                        Pos2::new(r.left() + 2.0, r.bottom() - 5.0),
+                    ],
+                    stroke,
+                );
+            }
+        } else if active {
+            let line_stroke = Stroke::new(2.0, stroke_col);
+            if z.left {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(card_rect.left() + 1.0, body_top),
+                        Pos2::new(card_rect.left() + 1.0, card_rect.bottom()),
+                    ],
+                    line_stroke,
+                );
+            } else if z.right {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(card_rect.right() - 1.0, body_top),
+                        Pos2::new(card_rect.right() - 1.0, card_rect.bottom()),
+                    ],
+                    line_stroke,
+                );
+            } else if z.bottom {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(card_rect.left(), card_rect.bottom() - 1.0),
+                        Pos2::new(card_rect.right(), card_rect.bottom() - 1.0),
+                    ],
+                    line_stroke,
+                );
+            }
+        }
+
+        let resp = if z.corner_grip {
+            resp.on_hover_text("Drag edge or corner to resize (double-click to reset)")
+        } else {
+            resp
+        };
+        if resp.dragged() {
+            action.left |= z.left;
+            action.right |= z.right;
+            action.bottom |= z.bottom;
+            action.delta += resp.drag_delta();
+        }
+        if resp.double_clicked() {
+            action.reset = true;
+        }
+    }
+    action
+}
+
 /// Render a detached floating panel card (drag header to reposition within `constrain_rect`,
-/// bottom-right resize grip when expanded, double-click grip to reset size/auto-fit height,
-/// Up/Down arrows hidden cleanly). Returns the same [`SidebarPanelOutcome`] as [`sidebar_panel`].
+/// drag left/right/bottom edges or bottom corners when expanded to resize freely up to
+/// `constrain_rect`, double-click corner grip to reset size/auto-fit height, Up/Down arrows hidden).
+/// Returns the same [`SidebarPanelOutcome`] as [`sidebar_panel`].
 pub fn floating_panel(
     ctx: &egui::Context,
     mut spec: SidebarPanelSpec<'_>,
@@ -563,7 +767,12 @@ pub fn floating_panel(
         .max(210.0)
         .min(constrain.width().max(210.0));
     let max_w = constrain.width().max(min_w);
-    let max_h = placement.max_height.max(MIN_SIDEBAR_PANEL_HEIGHT + 40.0);
+    let min_h =
+        (MIN_SIDEBAR_PANEL_HEIGHT + 36.0).min(constrain.height().max(MIN_SIDEBAR_PANEL_HEIGHT));
+    let max_h = placement
+        .max_height
+        .max(min_h)
+        .min(constrain.height().max(min_h));
 
     let temp_id = egui::Id::unique(("photon_floating_panel_rect", spec.id));
     let mut rect_arr = saved_rect.as_deref().copied().unwrap_or_else(|| {
@@ -585,7 +794,7 @@ pub fn floating_panel(
 
     let mut w = rect_arr[2].clamp(min_w, max_w);
     let mut manual_h = if rect_arr[3] > 1.0 && rect_arr[3].is_finite() {
-        Some(rect_arr[3].clamp(MIN_SIDEBAR_PANEL_HEIGHT + 36.0, max_h))
+        Some(rect_arr[3].clamp(min_h, max_h))
     } else {
         None
     };
@@ -604,22 +813,35 @@ pub fn floating_panel(
     };
     let mut pos = clamp_pos(rect_arr[0], rect_arr[1], w, est_h);
 
-    spec.max_height_pt = if *collapsed {
-        None
+    if *collapsed {
+        spec.min_height_pt = None;
+        spec.max_height_pt = None;
     } else {
-        Some(manual_h.unwrap_or(max_h))
-    };
+        spec.min_height_pt = manual_h;
+        spec.max_height_pt = Some(manual_h.unwrap_or(max_h));
+    }
 
     let area_id = egui::Id::unique(("photon_floating_panel", spec.id));
     let mut card_outcome: Option<SidebarPanelOutcome> = None;
+    let mut resize_action = FloatingResizeAction::default();
     let area_resp = egui::Area::new(area_id)
         .order(egui::Order::Middle)
         .fixed_pos(pos)
+        .default_size(Vec2::new(w, est_h))
         .constrain_to(constrain)
         .show(ctx, |ui| {
             ui.set_width(w);
             ui.set_max_width(w);
             let out = render_panel_card(ui, spec, collapsed, false, false, true, add_body);
+            if !*collapsed {
+                resize_action = handle_floating_resize_zones(
+                    ui,
+                    area_id,
+                    out.response.rect,
+                    out.header_rect,
+                    true,
+                );
+            }
             card_outcome = Some(out);
         });
 
@@ -635,7 +857,36 @@ pub fn floating_panel(
         ctx.move_to_top(area_resp.response.layer_id);
     }
 
-    if outcome.header_dragging && outcome.header_drag_delta.length_sq() > 0.0 {
+    if resize_action.reset {
+        w = placement.default_width.clamp(min_w, max_w);
+        manual_h = None;
+        pos = clamp_pos(pos.x, pos.y, w, max_h.min(280.0));
+        ctx.request_repaint();
+    } else if (resize_action.left || resize_action.right || resize_action.bottom)
+        && resize_action.delta.length_sq() > 0.0
+    {
+        let d = resize_action.delta;
+        if resize_action.left {
+            let anchor_right = pos.x + w;
+            let min_left = (anchor_right - max_w).max(constrain.left());
+            let max_left = (anchor_right - min_w).max(min_left);
+            let next_x = (pos.x + d.x).clamp(min_left, max_left);
+            pos.x = next_x;
+            w = (anchor_right - next_x).clamp(min_w, max_w);
+        } else if resize_action.right {
+            let max_right_w = (constrain.right() - pos.x).max(min_w).min(max_w);
+            w = (w + d.x).clamp(min_w, max_right_w);
+        }
+        if resize_action.bottom {
+            let cur_h = card_rect.height().max(min_h);
+            let max_bot_h = (constrain.bottom() - pos.y).max(min_h).min(max_h);
+            let next_h = (cur_h + d.y).clamp(min_h, max_bot_h);
+            manual_h = Some(next_h);
+        }
+        let target_h = manual_h.unwrap_or_else(|| card_rect.height());
+        pos = clamp_pos(pos.x, pos.y, w, target_h);
+        ctx.request_repaint();
+    } else if outcome.header_dragging && outcome.header_drag_delta.length_sq() > 0.0 {
         pos = clamp_pos(
             pos.x + outcome.header_drag_delta.x,
             pos.y + outcome.header_drag_delta.y,
@@ -646,58 +897,6 @@ pub fn floating_panel(
     } else {
         // Keep clamped after window resize too
         pos = clamp_pos(pos.x, pos.y, w, card_rect.height());
-    }
-
-    // Bottom-right corner resize grip (only when expanded)
-    if !*collapsed {
-        let grip_sz = Vec2::splat(14.0);
-        let grip_rect = Rect::from_min_size(card_rect.right_bottom() - grip_sz, grip_sz);
-        let grip_area = egui::Area::new(area_id.with("resize_grip"))
-            .order(egui::Order::Middle)
-            .fixed_pos(grip_rect.min)
-            .show(ctx, |ui| {
-                let pal = active_palette(ui.ctx());
-                let (r, resp) = ui.allocate_exact_size(grip_sz, Sense::click_and_drag());
-                let line_c = if resp.dragged() {
-                    pal.accent
-                } else if resp.hovered() {
-                    pal.text_primary
-                } else {
-                    pal.text_muted.gamma_multiply(0.55)
-                };
-                let stroke = Stroke::new(1.25, line_c);
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(r.right() - 9.0, r.bottom() - 2.0),
-                        Pos2::new(r.right() - 2.0, r.bottom() - 9.0),
-                    ],
-                    stroke,
-                );
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(r.right() - 5.0, r.bottom() - 2.0),
-                        Pos2::new(r.right() - 2.0, r.bottom() - 5.0),
-                    ],
-                    stroke,
-                );
-                resp.on_hover_cursor(CursorIcon::ResizeNwSe)
-                    .on_hover_text("Drag corner to resize panel (double-click to reset)")
-            });
-        ctx.move_to_top(grip_area.response.layer_id);
-        let grip_resp = grip_area.inner;
-        if grip_resp.dragged() {
-            let d = grip_resp.drag_delta();
-            w = (w + d.x).clamp(min_w, max_w);
-            let next_h = (card_rect.height() + d.y).clamp(MIN_SIDEBAR_PANEL_HEIGHT + 36.0, max_h);
-            manual_h = Some(next_h);
-            pos = clamp_pos(pos.x, pos.y, w, next_h);
-            ctx.request_repaint();
-        } else if grip_resp.double_clicked() {
-            w = placement.default_width.clamp(min_w, max_w);
-            manual_h = None;
-            pos = clamp_pos(pos.x, pos.y, w, max_h.min(280.0));
-            ctx.request_repaint();
-        }
     }
 
     let next_arr = [pos.x, pos.y, w, manual_h.unwrap_or(0.0)];
@@ -877,16 +1076,26 @@ fn render_panel_card(
                             .truncate()
                             .sense(Sense::click_and_drag()),
                         );
-                        if drag_lbl.double_clicked() {
+                        let trail_w = ui.available_width().max(0.0);
+                        let drag_resp = if trail_w > 1.0 {
+                            let (_, trail_resp) = ui.allocate_exact_size(
+                                Vec2::new(trail_w, 20.0),
+                                Sense::click_and_drag(),
+                            );
+                            drag_lbl.union(trail_resp)
+                        } else {
+                            drag_lbl
+                        };
+                        if drag_resp.double_clicked() {
                             *collapsed = !*collapsed;
                         }
-                        header_drag_started = drag_lbl.drag_started();
-                        header_dragging = drag_lbl.dragged();
-                        header_drag_stopped = drag_lbl.drag_stopped();
+                        header_drag_started = drag_resp.drag_started();
+                        header_dragging = drag_resp.dragged();
+                        header_drag_stopped = drag_resp.drag_stopped();
                         if header_dragging {
-                            header_drag_delta = drag_lbl.drag_delta();
+                            header_drag_delta = drag_resp.drag_delta();
                         }
-                        let _ = drag_lbl.on_hover_cursor(CursorIcon::Grab).on_hover_text(
+                        let _ = drag_resp.on_hover_cursor(CursorIcon::Grab).on_hover_text(
                             if spec.floating {
                                 "Drag to move floating panel or double-click to collapse"
                             } else {
@@ -903,6 +1112,12 @@ fn render_panel_card(
         header_h = header_rect.height().max(MIN_SIDEBAR_PANEL_HEIGHT);
 
         if !*collapsed {
+            if let Some(min_card_h) = spec.min_height_pt {
+                ui.set_min_height(min_card_h.max(header_h));
+            }
+            let min_body_h = spec
+                .min_height_pt
+                .map(|min_card_h| (min_card_h - header_h - 1.0).max(0.0));
             let max_body_h = spec
                 .max_height_pt
                 .map(|max_card_h| (max_card_h - header_h - 1.0).max(0.0));
@@ -916,7 +1131,10 @@ fn render_panel_card(
                 );
                 let mut scroll = ScrollArea::vertical()
                     .id_salt(("photon_panel_body", spec.id))
-                    .auto_shrink([false, true]);
+                    .auto_shrink([false, min_body_h.is_none()]);
+                if let Some(min_bh) = min_body_h {
+                    scroll = scroll.min_scrolled_height(min_bh);
+                }
                 if let Some(mh) = max_body_h {
                     scroll = scroll.max_height(mh);
                 }
@@ -1112,5 +1330,136 @@ mod tests {
             assert_eq!(f_out.move_delta, 0);
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn floating_panel_stretches_past_half_viewport_width_and_height_from_any_side() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 40.0), Pos2::new(1190.0, 760.0));
+        let mut collapsed = false;
+        let mut saved_rect = [constrain.right() - 276.0, constrain.top(), 276.0, 0.0];
+        let mut last_rect = Rect::NOTHING;
+
+        let run_step = |ctx: &egui::Context,
+                        events: Vec<egui::Event>,
+                        saved_rect: &mut [f32; 4],
+                        collapsed: &mut bool,
+                        last_rect: &mut Rect| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |_ui| {
+                let f_out = floating_panel(
+                    ctx,
+                    SidebarPanelSpec {
+                        id: "stretch-test",
+                        title: "Inspector",
+                        icon: Some(Icon::Info),
+                        allow_floating: true,
+                        floating: true,
+                        ..Default::default()
+                    },
+                    FloatingPanelPlacement {
+                        default_pos: Pos2::new(constrain.right() - 276.0, constrain.top()),
+                        default_width: 276.0,
+                        min_width: 240.0,
+                        max_height: constrain.height(),
+                        constrain_rect: constrain,
+                    },
+                    Some(saved_rect),
+                    collapsed,
+                    |ui| {
+                        ui.label("Short body");
+                    },
+                );
+                *last_rect = f_out.response.rect;
+            });
+            out.textures_delta.clear();
+        };
+
+        // 1. Two initial frames to settle Area sizing pass
+        run_step(
+            &ctx,
+            vec![],
+            &mut saved_rect,
+            &mut collapsed,
+            &mut last_rect,
+        );
+        run_step(
+            &ctx,
+            vec![],
+            &mut saved_rect,
+            &mut collapsed,
+            &mut last_rect,
+        );
+        assert!(last_rect.width() >= 275.0 && last_rect.height() < 120.0);
+
+        // 2. Drag bottom-left corner far left & down across > 80% of constrain width & height
+        let bl_start = Pos2::new(last_rect.left() + 4.0, last_rect.bottom() - 4.0);
+        let bl_end = Pos2::new(constrain.left() + 24.0, constrain.bottom() - 40.0);
+        run_step(
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(bl_start),
+                egui::Event::PointerButton {
+                    pos: bl_start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut saved_rect,
+            &mut collapsed,
+            &mut last_rect,
+        );
+        for step in 1..=6 {
+            let t = step as f32 / 6.0;
+            let p = bl_start.lerp(bl_end, t);
+            run_step(
+                &ctx,
+                vec![egui::Event::PointerMoved(p)],
+                &mut saved_rect,
+                &mut collapsed,
+                &mut last_rect,
+            );
+        }
+        run_step(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: bl_end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut saved_rect,
+            &mut collapsed,
+            &mut last_rect,
+        );
+        // Run one extra settled frame to verify height & width hold cleanly
+        run_step(
+            &ctx,
+            vec![],
+            &mut saved_rect,
+            &mut collapsed,
+            &mut last_rect,
+        );
+
+        assert!(
+            last_rect.width() > constrain.width() * 0.85,
+            "expected floating panel width > 85% of constrain width ({}), got {} (saved {:?})",
+            constrain.width() * 0.85,
+            last_rect.width(),
+            saved_rect
+        );
+        assert!(
+            last_rect.height() > constrain.height() * 0.80,
+            "expected floating panel height > 80% of constrain height ({}), got {} (saved {:?})",
+            constrain.height() * 0.80,
+            last_rect.height(),
+            saved_rect
+        );
     }
 }

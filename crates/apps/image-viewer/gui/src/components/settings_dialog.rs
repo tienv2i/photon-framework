@@ -6,9 +6,9 @@
 use comp_egui_kit::{
     AntiAliasingMode, ColorPresetOption, DesignTokens, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN,
     FontChoice, Icon, OrganizerItem, ScrubberSpec, SegmentOption, ThemeMode, UI_SCALE_PCT_MAX,
-    UI_SCALE_PCT_MIN, active_palette, color_picker_dialog, dual_list_organizer, labeled_scrubber,
-    preset_color_dropdown, section_heading, segmented_control_sized, setting_dimensions_row,
-    setting_row, setting_toggle_row, settings_dialog,
+    UI_SCALE_PCT_MIN, active_palette, color_picker_dialog, dual_list_organizer_with_priority,
+    labeled_scrubber, preset_color_dropdown, section_heading, segmented_control_sized,
+    setting_dimensions_row, setting_row, setting_toggle_row, settings_dialog,
 };
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use egui::{ComboBox, Context, Id};
@@ -46,10 +46,22 @@ fn viewer_quick_icon(id: ViewerQuickActionId) -> Icon {
         ViewerQuickActionId::OpenFile => Icon::OpenFile,
         ViewerQuickActionId::OpenFolder => Icon::FolderOpen,
         ViewerQuickActionId::Refresh => Icon::Refresh,
-        ViewerQuickActionId::Zoom => Icon::ZoomIn,
-        ViewerQuickActionId::Flip => Icon::FlipHorizontal,
-        ViewerQuickActionId::Rotate => Icon::RotateRight,
-        ViewerQuickActionId::ViewModes => Icon::ViewSingle,
+        ViewerQuickActionId::ZoomIn => Icon::ZoomIn,
+        ViewerQuickActionId::ZoomOut => Icon::ZoomOut,
+        ViewerQuickActionId::ActualSize => Icon::ActualSize,
+        ViewerQuickActionId::FitWindow => Icon::FitView,
+        ViewerQuickActionId::FlipH => Icon::FlipHorizontal,
+        ViewerQuickActionId::FlipV => Icon::FlipVertical,
+        ViewerQuickActionId::Prev => Icon::ChevronLeft,
+        ViewerQuickActionId::Fullscreen => Icon::Fullscreen,
+        ViewerQuickActionId::Next => Icon::ChevronRight,
+        ViewerQuickActionId::RotateLeft => Icon::RotateLeft,
+        ViewerQuickActionId::RotateRight => Icon::RotateRight,
+        ViewerQuickActionId::ResetRotate => Icon::ResetRotate,
+        ViewerQuickActionId::ViewSingle => Icon::ViewSingle,
+        ViewerQuickActionId::ViewDual => Icon::ViewDual,
+        ViewerQuickActionId::ViewManhwa => Icon::ViewManhwa,
+        ViewerQuickActionId::ReaderOptions => Icon::Sliders,
         ViewerQuickActionId::Filmstrip => Icon::Filmstrip,
         ViewerQuickActionId::ColorAdjust => Icon::ColorTune,
         ViewerQuickActionId::Inspector => Icon::Info,
@@ -456,10 +468,22 @@ pub fn render_settings_dialog(
                             ViewerQuickActionId::OpenFile => "qa-open-file",
                             ViewerQuickActionId::OpenFolder => "qa-open-folder",
                             ViewerQuickActionId::Refresh => "qa-refresh",
-                            ViewerQuickActionId::Zoom => "qa-zoom",
-                            ViewerQuickActionId::Flip => "qa-flip",
-                            ViewerQuickActionId::Rotate => "qa-rotate",
-                            ViewerQuickActionId::ViewModes => "qa-view-modes",
+                            ViewerQuickActionId::ZoomIn => "qa-zoom-in",
+                            ViewerQuickActionId::ZoomOut => "qa-zoom-out",
+                            ViewerQuickActionId::ActualSize => "qa-actual-size",
+                            ViewerQuickActionId::FitWindow => "qa-fit-window",
+                            ViewerQuickActionId::FlipH => "qa-flip-h",
+                            ViewerQuickActionId::FlipV => "qa-flip-v",
+                            ViewerQuickActionId::Prev => "qa-prev",
+                            ViewerQuickActionId::Fullscreen => "qa-fullscreen",
+                            ViewerQuickActionId::Next => "qa-next",
+                            ViewerQuickActionId::RotateLeft => "qa-rotate-left",
+                            ViewerQuickActionId::RotateRight => "qa-rotate-right",
+                            ViewerQuickActionId::ResetRotate => "qa-reset-rotate",
+                            ViewerQuickActionId::ViewSingle => "qa-view-single",
+                            ViewerQuickActionId::ViewDual => "qa-view-dual",
+                            ViewerQuickActionId::ViewManhwa => "qa-view-manhwa",
+                            ViewerQuickActionId::ReaderOptions => "qa-reader-options",
                             ViewerQuickActionId::Filmstrip => "qa-filmstrip",
                             ViewerQuickActionId::ColorAdjust => "qa-color",
                             ViewerQuickActionId::Inspector => "qa-inspector",
@@ -476,16 +500,27 @@ pub fn render_settings_dialog(
                     .iter()
                     .filter_map(|id| ViewerQuickActionId::ALL.iter().position(|c| c == id))
                     .collect();
-                if dual_list_organizer(
+                let mut pinned_indices: Vec<usize> = config
+                    .quick_actions
+                    .pinned
+                    .iter()
+                    .filter_map(|id| ViewerQuickActionId::ALL.iter().position(|c| c == id))
+                    .collect();
+                if dual_list_organizer_with_priority(
                     ui,
                     "viewer_quick_actions_org",
                     "All Quick Actions",
                     "Active Toolbar",
                     &all_items,
                     &mut active_indices,
+                    Some(&mut pinned_indices),
                     220.0,
                 ) {
                     config.quick_actions.active = active_indices
+                        .into_iter()
+                        .filter_map(|i| ViewerQuickActionId::ALL.get(i).copied())
+                        .collect();
+                    config.quick_actions.pinned = pinned_indices
                         .into_iter()
                         .filter_map(|i| ViewerQuickActionId::ALL.get(i).copied())
                         .collect();
@@ -493,7 +528,7 @@ pub fn render_settings_dialog(
                 ui.add_space(6.0);
                 ui.label(
                     egui::RichText::new(
-                        "Prev, Fullscreen, Next, and Appearance & Settings stay pinned.",
+                        "Click the pin icon beside any active button to prioritize keeping it visible ahead of overflowing controls.",
                     )
                     .size(DesignTokens::TEXT_CAPTION)
                     .color(pal.text_muted),

@@ -465,10 +465,22 @@ pub enum ViewerQuickActionId {
     OpenFile,
     OpenFolder,
     Refresh,
-    Zoom,
-    Flip,
-    Rotate,
-    ViewModes,
+    ZoomIn,
+    ZoomOut,
+    ActualSize,
+    FitWindow,
+    FlipH,
+    FlipV,
+    Prev,
+    Fullscreen,
+    Next,
+    RotateLeft,
+    RotateRight,
+    ResetRotate,
+    ViewSingle,
+    ViewDual,
+    ViewManhwa,
+    ReaderOptions,
     Filmstrip,
     ColorAdjust,
     Inspector,
@@ -476,15 +488,27 @@ pub enum ViewerQuickActionId {
 }
 
 impl ViewerQuickActionId {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 24] = [
         Self::Separator,
         Self::OpenFile,
         Self::OpenFolder,
         Self::Refresh,
-        Self::Zoom,
-        Self::Flip,
-        Self::Rotate,
-        Self::ViewModes,
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::ActualSize,
+        Self::FitWindow,
+        Self::FlipH,
+        Self::FlipV,
+        Self::Prev,
+        Self::Fullscreen,
+        Self::Next,
+        Self::RotateLeft,
+        Self::RotateRight,
+        Self::ResetRotate,
+        Self::ViewSingle,
+        Self::ViewDual,
+        Self::ViewManhwa,
+        Self::ReaderOptions,
         Self::Filmstrip,
         Self::ColorAdjust,
         Self::Inspector,
@@ -497,10 +521,22 @@ impl ViewerQuickActionId {
             Self::OpenFile => "Open File (Ctrl+O)",
             Self::OpenFolder => "Open Folder (Ctrl+Shift+O)",
             Self::Refresh => "Refresh (F5)",
-            Self::Zoom => "Zoom Group",
-            Self::Flip => "Flip H / V",
-            Self::Rotate => "Rotate Group",
-            Self::ViewModes => "Reader Modes",
+            Self::ZoomIn => "Zoom In (+)",
+            Self::ZoomOut => "Zoom Out (-)",
+            Self::ActualSize => "Actual Size (1:1 / Ctrl+0)",
+            Self::FitWindow => "Fit Window (0)",
+            Self::FlipH => "Flip Horizontal (H)",
+            Self::FlipV => "Flip Vertical (Shift+H)",
+            Self::Prev => "Previous Image (Left)",
+            Self::Fullscreen => "Fullscreen (F11)",
+            Self::Next => "Next Image (Right)",
+            Self::RotateLeft => "Rotate Left (L)",
+            Self::RotateRight => "Rotate Right (R)",
+            Self::ResetRotate => "Reset Transform (Shift+R)",
+            Self::ViewSingle => "Single Page (1)",
+            Self::ViewDual => "Dual Spread (2)",
+            Self::ViewManhwa => "Manhwa Strip (3)",
+            Self::ReaderOptions => "Reader Options",
             Self::Filmstrip => "Filmstrip Toggle (F)",
             Self::ColorAdjust => "Color & Light (A)",
             Self::Inspector => "Image Inspector (I)",
@@ -512,15 +548,111 @@ impl ViewerQuickActionId {
 fn default_viewer_quick_order() -> Vec<ViewerQuickActionId> {
     vec![
         ViewerQuickActionId::Refresh,
-        ViewerQuickActionId::Zoom,
-        ViewerQuickActionId::Flip,
-        ViewerQuickActionId::Rotate,
-        ViewerQuickActionId::ViewModes,
+        ViewerQuickActionId::Separator,
+        ViewerQuickActionId::ZoomIn,
+        ViewerQuickActionId::ZoomOut,
+        ViewerQuickActionId::ActualSize,
+        ViewerQuickActionId::FitWindow,
+        ViewerQuickActionId::Separator,
+        ViewerQuickActionId::FlipH,
+        ViewerQuickActionId::FlipV,
+        ViewerQuickActionId::Separator,
+        ViewerQuickActionId::Prev,
+        ViewerQuickActionId::Fullscreen,
+        ViewerQuickActionId::Next,
+        ViewerQuickActionId::Separator,
+        ViewerQuickActionId::RotateLeft,
+        ViewerQuickActionId::RotateRight,
+        ViewerQuickActionId::ResetRotate,
+        ViewerQuickActionId::Separator,
+        ViewerQuickActionId::ViewSingle,
+        ViewerQuickActionId::ViewDual,
+        ViewerQuickActionId::ViewManhwa,
+        ViewerQuickActionId::ReaderOptions,
+        ViewerQuickActionId::Separator,
         ViewerQuickActionId::Filmstrip,
         ViewerQuickActionId::ColorAdjust,
         ViewerQuickActionId::Inspector,
+        ViewerQuickActionId::Separator,
         ViewerQuickActionId::BackToBrowser,
     ]
+}
+
+fn default_viewer_quick_pinned() -> Vec<ViewerQuickActionId> {
+    vec![
+        ViewerQuickActionId::Prev,
+        ViewerQuickActionId::Fullscreen,
+        ViewerQuickActionId::Next,
+        ViewerQuickActionId::BackToBrowser,
+    ]
+}
+
+fn deserialize_quick_action_list<'de, D>(
+    deserializer: D,
+) -> Result<Vec<ViewerQuickActionId>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let tokens = Vec::<String>::deserialize(deserializer)?;
+    let mut out = Vec::with_capacity(tokens.len() + 8);
+    let mut saw_legacy_group = false;
+    let mut saw_nav = false;
+    for tok in tokens {
+        match tok.as_str() {
+            "zoom" => {
+                saw_legacy_group = true;
+                out.extend_from_slice(&[
+                    ViewerQuickActionId::ZoomIn,
+                    ViewerQuickActionId::ZoomOut,
+                    ViewerQuickActionId::ActualSize,
+                    ViewerQuickActionId::FitWindow,
+                ]);
+            }
+            "flip" => {
+                saw_legacy_group = true;
+                out.extend_from_slice(&[ViewerQuickActionId::FlipH, ViewerQuickActionId::FlipV]);
+            }
+            "rotate" => {
+                saw_legacy_group = true;
+                out.extend_from_slice(&[
+                    ViewerQuickActionId::RotateLeft,
+                    ViewerQuickActionId::RotateRight,
+                    ViewerQuickActionId::ResetRotate,
+                ]);
+            }
+            "view_modes" => {
+                saw_legacy_group = true;
+                out.extend_from_slice(&[
+                    ViewerQuickActionId::ViewSingle,
+                    ViewerQuickActionId::ViewDual,
+                    ViewerQuickActionId::ViewManhwa,
+                    ViewerQuickActionId::ReaderOptions,
+                ]);
+            }
+            other => {
+                let id = ViewerQuickActionId::deserialize(serde::de::value::StrDeserializer::<
+                    D::Error,
+                >::new(other))?;
+                if matches!(
+                    id,
+                    ViewerQuickActionId::Prev
+                        | ViewerQuickActionId::Fullscreen
+                        | ViewerQuickActionId::Next
+                ) {
+                    saw_nav = true;
+                }
+                out.push(id);
+            }
+        }
+    }
+    if saw_legacy_group && !saw_nav {
+        out.extend_from_slice(&[
+            ViewerQuickActionId::Prev,
+            ViewerQuickActionId::Fullscreen,
+            ViewerQuickActionId::Next,
+        ]);
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -530,8 +662,15 @@ pub struct ViewerQuickActionConfig {
     pub align: QuickToolbarAlign,
     #[serde(default = "default_true")]
     pub show_left_open: bool,
-    #[serde(default = "default_viewer_quick_order")]
+    #[serde(
+        default = "default_viewer_quick_order",
+        deserialize_with = "deserialize_quick_action_list"
+    )]
     pub active: Vec<ViewerQuickActionId>,
+    /// Quick actions prioritized to stay visible longer on the top toolbar before auto-collapsing
+    /// into the `...` overflow menu.
+    #[serde(default = "default_viewer_quick_pinned")]
+    pub pinned: Vec<ViewerQuickActionId>,
 }
 
 impl Default for ViewerQuickActionConfig {
@@ -540,6 +679,7 @@ impl Default for ViewerQuickActionConfig {
             align: QuickToolbarAlign::Center,
             show_left_open: true,
             active: default_viewer_quick_order(),
+            pinned: default_viewer_quick_pinned(),
         }
     }
 }
@@ -553,11 +693,22 @@ impl ViewerQuickActionConfig {
             }
         }
         self.active = dedup;
+        let mut dedup_pin = Vec::with_capacity(self.pinned.len());
+        for id in self.pinned.drain(..) {
+            if id != ViewerQuickActionId::Separator && !dedup_pin.contains(&id) {
+                dedup_pin.push(id);
+            }
+        }
+        self.pinned = dedup_pin;
         self
     }
 
     pub fn contains(&self, id: ViewerQuickActionId) -> bool {
         self.active.contains(&id)
+    }
+
+    pub fn is_pinned(&self, id: ViewerQuickActionId) -> bool {
+        id != ViewerQuickActionId::Separator && self.pinned.contains(&id)
     }
 }
 
@@ -771,4 +922,37 @@ pub struct ViewportDiagnostics {
     pub single_tex_uploads: u64,
     pub ui_frames_rendered: u64,
     pub last_decode_ms: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_grouped_quick_actions_migrate_to_individual_actions_with_pinned_defaults() {
+        let json = r#"{
+            "align": "right",
+            "show_left_open": false,
+            "active": ["open", "zoom", "separator", "rotate", "back_to_browser"]
+        }"#;
+        let parsed: ViewerQuickActionConfig =
+            serde_json::from_str(json).expect("legacy config deserializes");
+        let sanitized = parsed.sanitized();
+        assert_eq!(sanitized.align, QuickToolbarAlign::Right);
+        assert!(!sanitized.show_left_open);
+        assert!(sanitized.contains(ViewerQuickActionId::OpenFile));
+        assert!(sanitized.contains(ViewerQuickActionId::ZoomIn));
+        assert!(sanitized.contains(ViewerQuickActionId::ZoomOut));
+        assert!(sanitized.contains(ViewerQuickActionId::ActualSize));
+        assert!(sanitized.contains(ViewerQuickActionId::FitWindow));
+        assert!(sanitized.contains(ViewerQuickActionId::RotateLeft));
+        assert!(sanitized.contains(ViewerQuickActionId::RotateRight));
+        assert!(sanitized.contains(ViewerQuickActionId::ResetRotate));
+        assert!(sanitized.contains(ViewerQuickActionId::Prev));
+        assert!(sanitized.contains(ViewerQuickActionId::Fullscreen));
+        assert!(sanitized.contains(ViewerQuickActionId::Next));
+        assert!(sanitized.is_pinned(ViewerQuickActionId::Prev));
+        assert!(sanitized.is_pinned(ViewerQuickActionId::Fullscreen));
+        assert!(sanitized.is_pinned(ViewerQuickActionId::Next));
+    }
 }

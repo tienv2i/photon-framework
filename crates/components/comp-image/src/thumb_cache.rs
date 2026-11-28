@@ -244,6 +244,7 @@ const fn format_to_tag(fmt: ImageFormatKind) -> u8 {
         ImageFormatKind::Farbfeld => 22,
         ImageFormatKind::Dds => 23,
         ImageFormatKind::Raw => 24,
+        ImageFormatKind::Pdf => 25,
     }
 }
 
@@ -273,6 +274,7 @@ const fn tag_to_format(tag: u8) -> ImageFormatKind {
         22 => ImageFormatKind::Farbfeld,
         23 => ImageFormatKind::Dds,
         24 => ImageFormatKind::Raw,
+        25 => ImageFormatKind::Pdf,
         _ => ImageFormatKind::Png,
     }
 }

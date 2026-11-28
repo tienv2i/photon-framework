@@ -1,6 +1,6 @@
-# Kiến trúc Photon Framework Workspace (`0.1.4-dev`)
+# Kiến trúc Photon Framework Workspace (`0.1.5-dev`)
 
-> **Ghi chú giai đoạn**: Dự án đã hoàn thành **Phase 1 → Phase 7**: hoàn thiện **`image-viewer`** (bổ sung tuỳ chọn `ViewportBackground` trong Settings) và xây dựng mới hoàn chỉnh **`image-browser`** (`Grid | List | Details`, Quick Access, Explorer, Preview & Info, Menu Bar + Quick Actions + Unified Browser Canvas, `browser-{protocol,core,host,headless,cli,gui}`), đồng thời mở rộng mạnh tầng L2 (`comp-dir-scan::{browser,fs_ops}`, `comp-image::thumb_cache`, `comp-egui-viewport::thumb_pool`, `comp-egui-kit` widgets/menu/sidebars không icon tiêu đề). Ứng dụng `image-editor` nằm trong lộ trình tiếp theo.
+> **Ghi chú giai đoạn**: Dự án đã hoàn thành **Phase 1 → Phase 8**: bổ sung hỗ trợ container **`.cbz` / `.zip` / `.pdf`** dùng chung qua `comp-open::VirtualEntryRef` & `comp-image::container`, mở rộng **Tier-3 `StreamedOverview`** cho ảnh lớn ngoài PNG (`TIFF`, `JPEG` qua lazy `libturbojpeg.so.0`, `QOI`, `BMP`, `TGA` RLE/raw, `PNM`, `Farbfeld`, `SVG/SVGZ`, `PNG` 8/16-bit), chuẩn hóa cơ chế popover toggle / **`Appearance & Settings`** (trailing checkmark + stay-open), resize **Floating Panel** đa cạnh/góc vượt >50% khung và **Quick Actions tách lẻ từng nút** bỏ khóa cứng + ghim ưu tiên hiển thị. Ứng dụng `image-editor` nằm trong lộ trình tiếp theo.
 
 ## 1. Mô hình Ba Tầng & Ranh giới Crate
 

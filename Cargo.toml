@@ -38,7 +38,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.4-dev"
+version = "0.1.5-dev"
 edition = "2024"
 license = "MIT"
 rust-version = "1.95"
@@ -96,6 +96,7 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 usvg = "0.45"
+zip = { version = "2.6.1", default-features = false, features = ["flate2", "deflate-flate2"] }
 
 [profile.dev]
 opt-level = 1

@@ -11,12 +11,12 @@ use crate::lazy_ffi::decode_via_external_cli;
 use crate::{DecodeLimits, ImageCodecError, check_dimensions};
 
 #[cfg(feature = "extended-formats")]
-pub fn probe_svg(
-    path: &Path,
+pub fn probe_svg_bytes(
+    raw: &[u8],
     compressed: bool,
     limits: &DecodeLimits,
 ) -> Result<(u32, u32), ImageCodecError> {
-    let bytes = read_svg_bytes(path, compressed)?;
+    let bytes = decompress_svg_bytes(raw, compressed)?;
     let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default())
         .map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
     let sz = tree.size();
@@ -27,13 +27,26 @@ pub fn probe_svg(
 }
 
 #[cfg(feature = "extended-formats")]
-pub fn decode_svg(
+pub fn probe_svg(
     path: &Path,
+    compressed: bool,
+    limits: &DecodeLimits,
+) -> Result<(u32, u32), ImageCodecError> {
+    let raw = fs::read(path).map_err(|e| ImageCodecError::Io {
+        path: path.display().to_string(),
+        reason: e.to_string(),
+    })?;
+    probe_svg_bytes(&raw, compressed, limits)
+}
+
+#[cfg(feature = "extended-formats")]
+pub fn decode_svg_bytes(
+    raw: &[u8],
     compressed: bool,
     limits: &DecodeLimits,
     max_edge_override: Option<u32>,
 ) -> Result<(u32, u32, RgbaImage), ImageCodecError> {
-    let bytes = read_svg_bytes(path, compressed)?;
+    let bytes = decompress_svg_bytes(raw, compressed)?;
     let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default())
         .map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
     let sz = tree.size();
@@ -60,9 +73,8 @@ pub fn decode_svg(
     let transform = resvg::tiny_skia::Transform::from_scale(sx, sy);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
-    // Convert tiny_skia premultiplied RGBA8 to straight RGBA8
-    let mut raw = pixmap.take();
-    for px in raw.as_chunks_mut::<4>().0 {
+    let mut raw_px = pixmap.take();
+    for px in raw_px.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a > 0 && a < 255 {
             let af = f32::from(a) / 255.0;
@@ -71,25 +83,45 @@ pub fn decode_svg(
             px[2] = (f32::from(px[2]) / af).round().clamp(0.0, 255.0) as u8;
         }
     }
-    let rgba = RgbaImage::from_raw(target_w, target_h, raw)
+    let rgba = RgbaImage::from_raw(target_w, target_h, raw_px)
         .ok_or_else(|| ImageCodecError::CorruptImage("SVG buffer size mismatch".to_owned()))?;
     Ok((orig_w, orig_h, rgba))
 }
 
 #[cfg(feature = "extended-formats")]
-fn read_svg_bytes(path: &Path, compressed: bool) -> Result<Vec<u8>, ImageCodecError> {
+pub fn decode_svg(
+    path: &Path,
+    compressed: bool,
+    limits: &DecodeLimits,
+    max_edge_override: Option<u32>,
+) -> Result<(u32, u32, RgbaImage), ImageCodecError> {
     let raw = fs::read(path).map_err(|e| ImageCodecError::Io {
         path: path.display().to_string(),
         reason: e.to_string(),
     })?;
+    decode_svg_bytes(&raw, compressed, limits, max_edge_override)
+}
+
+#[cfg(feature = "extended-formats")]
+fn decompress_svg_bytes(raw: &[u8], compressed: bool) -> Result<Vec<u8>, ImageCodecError> {
     if !compressed && !raw.starts_with(&[0x1F, 0x8B]) {
-        return Ok(raw);
+        return Ok(raw.to_vec());
     }
     let mut dec = flate2::read::GzDecoder::new(Cursor::new(raw));
     let mut out = Vec::new();
     dec.read_to_end(&mut out)
         .map_err(|e| ImageCodecError::CorruptImage(format!("invalid svgz stream: {e}")))?;
     Ok(out)
+}
+
+#[cfg(feature = "extended-formats")]
+pub fn probe_jxl_bytes(bytes: &[u8], limits: &DecodeLimits) -> Result<(u32, u32), ImageCodecError> {
+    let img = jxl_oxide::JxlImage::builder()
+        .read(Cursor::new(bytes))
+        .map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
+    let (w, h) = (img.width(), img.height());
+    check_dimensions(w, h, limits)?;
+    Ok((w, h))
 }
 
 #[cfg(feature = "extended-formats")]
@@ -103,10 +135,10 @@ pub fn probe_jxl(path: &Path, limits: &DecodeLimits) -> Result<(u32, u32), Image
 }
 
 #[cfg(feature = "extended-formats")]
-pub fn decode_jxl(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {
-    let img = jxl_oxide::JxlImage::builder()
-        .open(path)
-        .map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
+fn render_jxl_image(
+    img: jxl_oxide::JxlImage,
+    limits: &DecodeLimits,
+) -> Result<RgbaImage, ImageCodecError> {
     let (w, h) = (img.width(), img.height());
     check_dimensions(w, h, limits)?;
     let render = img
@@ -146,15 +178,24 @@ pub fn decode_jxl(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, Image
 }
 
 #[cfg(feature = "extended-formats")]
-pub fn probe_psd(path: &Path, limits: &DecodeLimits) -> Result<(u32, u32), ImageCodecError> {
-    let mut f = fs::File::open(path).map_err(|e| ImageCodecError::Io {
-        path: path.display().to_string(),
-        reason: e.to_string(),
-    })?;
-    let mut hdr = [0u8; 26];
-    f.read_exact(&mut hdr)
+pub fn decode_jxl_bytes(bytes: &[u8], limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {
+    let img = jxl_oxide::JxlImage::builder()
+        .read(Cursor::new(bytes))
         .map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
-    if &hdr[0..4] != b"8BPS" {
+    render_jxl_image(img, limits)
+}
+
+#[cfg(feature = "extended-formats")]
+pub fn decode_jxl(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {
+    let img = jxl_oxide::JxlImage::builder()
+        .open(path)
+        .map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
+    render_jxl_image(img, limits)
+}
+
+#[cfg(feature = "extended-formats")]
+pub fn probe_psd_bytes(hdr: &[u8], limits: &DecodeLimits) -> Result<(u32, u32), ImageCodecError> {
+    if hdr.len() < 22 || &hdr[0..4] != b"8BPS" {
         return Err(ImageCodecError::CorruptImage(
             "invalid PSD magic".to_owned(),
         ));
@@ -166,25 +207,40 @@ pub fn probe_psd(path: &Path, limits: &DecodeLimits) -> Result<(u32, u32), Image
 }
 
 #[cfg(feature = "extended-formats")]
-pub fn decode_psd(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {
-    let _ = probe_psd(path, limits)?;
-    let bytes = fs::read(path).map_err(|e| ImageCodecError::Io {
+pub fn probe_psd(path: &Path, limits: &DecodeLimits) -> Result<(u32, u32), ImageCodecError> {
+    let mut f = fs::File::open(path).map_err(|e| ImageCodecError::Io {
         path: path.display().to_string(),
         reason: e.to_string(),
     })?;
+    let mut hdr = [0u8; 26];
+    f.read_exact(&mut hdr)
+        .map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
+    probe_psd_bytes(&hdr, limits)
+}
+
+#[cfg(feature = "extended-formats")]
+pub fn decode_psd_bytes(bytes: &[u8], limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {
+    let _ = probe_psd_bytes(bytes, limits)?;
     let doc =
-        psd::Psd::from_bytes(&bytes).map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
+        psd::Psd::from_bytes(bytes).map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
     let (w, h) = (doc.width(), doc.height());
     check_dimensions(w, h, limits)?;
     RgbaImage::from_raw(w, h, doc.rgba())
         .ok_or_else(|| ImageCodecError::CorruptImage("PSD RGBA mismatch".to_owned()))
 }
 
-pub fn decode_cur(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {
-    let mut bytes = fs::read(path).map_err(|e| ImageCodecError::Io {
+#[cfg(feature = "extended-formats")]
+pub fn decode_psd(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {
+    let _ = probe_psd(path, limits)?;
+    let bytes = fs::read(path).map_err(|e| ImageCodecError::Io {
         path: path.display().to_string(),
         reason: e.to_string(),
     })?;
+    decode_psd_bytes(&bytes, limits)
+}
+
+pub fn decode_cur_bytes(raw: &[u8], limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {
+    let mut bytes = raw.to_vec();
     if bytes.len() >= 4 && bytes[0..4] == [0, 0, 2, 0] {
         bytes[2] = 1; // Patch CUR header type -> ICO so `image::ico` decodes it directly
     }
@@ -199,11 +255,18 @@ pub fn decode_cur(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, Image
     Ok(img.to_rgba8())
 }
 
-pub fn decode_icns(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {
-    let bytes = fs::read(path).map_err(|e| ImageCodecError::Io {
+pub fn decode_cur(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {
+    let raw = fs::read(path).map_err(|e| ImageCodecError::Io {
         path: path.display().to_string(),
         reason: e.to_string(),
     })?;
+    decode_cur_bytes(&raw, limits)
+}
+
+pub fn decode_icns_bytes(
+    bytes: &[u8],
+    limits: &DecodeLimits,
+) -> Result<RgbaImage, ImageCodecError> {
     if bytes.len() < 8 || &bytes[0..4] != b"icns" {
         return Err(ImageCodecError::CorruptImage(
             "invalid ICNS header".to_owned(),
@@ -251,7 +314,34 @@ pub fn decode_icns(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, Imag
             .map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
         return Ok(decoded.to_rgba8());
     }
-    decode_via_external_cli(path, limits, &["ffmpeg", "magick"])
+    Err(ImageCodecError::UnsupportedFormat("icns".to_owned()))
+}
+
+pub fn decode_icns(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {
+    let bytes = fs::read(path).map_err(|e| ImageCodecError::Io {
+        path: path.display().to_string(),
+        reason: e.to_string(),
+    })?;
+    decode_icns_bytes(&bytes, limits)
+        .or_else(|_| decode_via_external_cli(path, limits, &["ffmpeg", "magick"]))
+}
+
+pub fn decode_camera_raw_bytes(
+    bytes: &[u8],
+    limits: &DecodeLimits,
+) -> Result<RgbaImage, ImageCodecError> {
+    if let Some(jpeg_slice) = find_largest_embedded_jpeg(bytes)
+        && let Ok(r1) =
+            ImageReader::with_format(Cursor::new(jpeg_slice), ImageFormat::Jpeg).into_dimensions()
+    {
+        check_dimensions(r1.0, r1.1, limits)?;
+        if let Ok(img) =
+            ImageReader::with_format(Cursor::new(jpeg_slice), ImageFormat::Jpeg).decode()
+        {
+            return Ok(img.to_rgba8());
+        }
+    }
+    Err(ImageCodecError::UnsupportedFormat("raw".to_owned()))
 }
 
 /// Fast Camera RAW preview loader: extracts the largest embedded full-size JPEG preview
@@ -264,18 +354,8 @@ pub fn decode_camera_raw_fast(
         path: path.display().to_string(),
         reason: e.to_string(),
     })?;
-    if let Some(jpeg_slice) = find_largest_embedded_jpeg(&bytes)
-        && let Ok(r1) =
-            ImageReader::with_format(Cursor::new(jpeg_slice), ImageFormat::Jpeg).into_dimensions()
-    {
-        check_dimensions(r1.0, r1.1, limits)?;
-        if let Ok(img) =
-            ImageReader::with_format(Cursor::new(jpeg_slice), ImageFormat::Jpeg).decode()
-        {
-            return Ok(img.to_rgba8());
-        }
-    }
-    decode_via_external_cli(path, limits, &["dcraw", "ffmpeg", "magick"])
+    decode_camera_raw_bytes(&bytes, limits)
+        .or_else(|_| decode_via_external_cli(path, limits, &["dcraw", "ffmpeg", "magick"]))
 }
 
 fn find_largest_embedded_jpeg(bytes: &[u8]) -> Option<&[u8]> {

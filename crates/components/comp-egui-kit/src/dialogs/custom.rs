@@ -612,8 +612,23 @@ pub fn compute_context_menu_pos(
     Pos2::new(raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
 }
 
-/// Result of [`popup_menu_with_rects`], exposing both any clicked item ID and
-/// the exact screen-space rectangles of each menu item for semantic tracking.
+/// Configuration options for [`popup_menu_with_options`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PopupMenuOptions<'a> {
+    /// Toggle trigger button rectangle: outside-presses inside `trigger_rect` are ignored by
+    /// click-outside dismissal so clicking a toggle button a second time closes the popover
+    /// cleanly instead of dismissing-on-press + reopening-on-release.
+    pub trigger_rect: Option<Rect>,
+    /// Render active toggle items with a trailing `Icon::Check` on the right instead of filling
+    /// the row background with `bg_selected`.
+    pub trailing_check: bool,
+    /// Item or segmented option IDs that keep the popover open when clicked (e.g. panel/theme
+    /// toggles inside `Appearance & Settings`).
+    pub stay_open_ids: &'a [&'a str],
+}
+
+/// Result of [`popup_menu_with_rects`] and [`popup_menu_with_options`], exposing both any
+/// clicked item ID and the exact screen-space rectangles of each menu item for semantic tracking.
 #[derive(Debug, Clone, Default)]
 pub struct PopupMenuOutcome {
     pub clicked_id: Option<String>,
@@ -641,6 +656,26 @@ pub fn popup_menu_with_rects(
     anchor_pos: Pos2,
     entries: &[PopupMenuEntry<'_>],
     open: &mut bool,
+) -> PopupMenuOutcome {
+    popup_menu_with_options(
+        ctx,
+        id_salt,
+        anchor_pos,
+        entries,
+        open,
+        PopupMenuOptions::default(),
+    )
+}
+
+/// Full variant of [`popup_menu`] supporting toggle-button `trigger_rect` exclusion, trailing
+/// `Icon::Check` toggle indicators without background tinting, and `stay_open_ids` for toggles.
+pub fn popup_menu_with_options(
+    ctx: &Context,
+    id_salt: &str,
+    anchor_pos: Pos2,
+    entries: &[PopupMenuEntry<'_>],
+    open: &mut bool,
+    options: PopupMenuOptions<'_>,
 ) -> PopupMenuOutcome {
     if !*open {
         return PopupMenuOutcome::default();
@@ -710,7 +745,9 @@ pub fn popup_menu_with_rects(
     } else {
         4.0
     };
-    let base_row_w = (10.0 + 18.0 + max_label_w + 18.0 + max_shortcut_w + 10.0).max(200.0);
+    let check_col_w = if options.trailing_check { 22.0 } else { 0.0 };
+    let base_row_w =
+        (10.0 + 18.0 + max_label_w + 18.0 + max_shortcut_w + check_col_w + 10.0).max(200.0);
     let max_menu_w = (viewport.width() - 2.0 * margin_pt).max(140.0);
     let inner_content_w =
         (base_row_w + scroll_right_pad).min((max_menu_w - frame_pad * 2.0).max(120.0));
@@ -773,7 +810,7 @@ pub fn popup_menu_with_rects(
                                     CornerRadius::same(DesignTokens::RADIUS_SM),
                                     pal.bg_hover,
                                 );
-                            } else if it.active {
+                            } else if it.active && !options.trailing_check {
                                 ui.painter().rect_filled(
                                     row_rect,
                                     CornerRadius::same(DesignTokens::RADIUS_SM),
@@ -785,7 +822,7 @@ pub fn popup_menu_with_rects(
                                 pal.text_muted.gamma_multiply(0.55)
                             } else if it.danger {
                                 pal.danger
-                            } else if it.active || hovered {
+                            } else if hovered || (it.active && !options.trailing_check) {
                                 pal.text_primary
                             } else {
                                 pal.text_secondary
@@ -808,7 +845,10 @@ pub fn popup_menu_with_rects(
                             );
                             if !it.shortcut.is_empty() {
                                 ui.painter().text(
-                                    Pos2::new(row_rect.right() - 8.0, row_rect.center().y),
+                                    Pos2::new(
+                                        row_rect.right() - 8.0 - check_col_w,
+                                        row_rect.center().y,
+                                    ),
                                     Align2::RIGHT_CENTER,
                                     it.shortcut,
                                     shortcut_font.clone(),
@@ -816,6 +856,22 @@ pub fn popup_menu_with_rects(
                                         pal.text_muted
                                     } else {
                                         pal.text_muted.gamma_multiply(0.5)
+                                    },
+                                );
+                            }
+                            if options.trailing_check && it.active {
+                                let chk_rect = Rect::from_center_size(
+                                    Pos2::new(row_rect.right() - 14.0, row_rect.center().y),
+                                    Vec2::splat(13.0),
+                                );
+                                paint_icon(
+                                    ui.painter(),
+                                    chk_rect,
+                                    Icon::Check,
+                                    if it.enabled {
+                                        pal.text_primary
+                                    } else {
+                                        pal.text_muted.gamma_multiply(0.55)
                                     },
                                 );
                             }
@@ -871,8 +927,10 @@ pub fn popup_menu_with_rects(
             });
         });
 
-    if clicked_id.is_some() {
-        *open = false;
+    if let Some(cid) = clicked_id.as_deref() {
+        if !options.stay_open_ids.contains(&cid) {
+            *open = false;
+        }
         return PopupMenuOutcome {
             clicked_id,
             item_rects,
@@ -889,9 +947,9 @@ pub fn popup_menu_with_rects(
         if !pressed {
             return false;
         }
-        i.pointer
-            .interact_pos()
-            .is_some_and(|p| !menu_rect.contains(p))
+        i.pointer.interact_pos().is_some_and(|p| {
+            !menu_rect.contains(p) && !options.trigger_rect.is_some_and(|tr| tr.contains(p))
+        })
     });
     if should_close {
         *open = false;
@@ -1074,6 +1132,219 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(open);
+    }
+
+    #[test]
+    fn popup_menu_toggle_trigger_and_stay_open_trailing_check_behavior() {
+        let ctx = Context::default();
+        install_builtin_noto(&ctx);
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let trigger_rect = Rect::from_min_size(Pos2::new(750.0, 8.0), Vec2::new(28.0, 28.0));
+        let mut open = false;
+        let mut panel_a = false;
+        let mut settings_opened = false;
+        let step = |events: Vec<egui::Event>,
+                    open: &mut bool,
+                    panel_a: &mut bool,
+                    settings_opened: &mut bool|
+         -> (Rect, Rect) {
+            let mut deferred_toggle = false;
+            let mut t_rect = Rect::NOTHING;
+            let mut c_rect = Rect::NOTHING;
+            let raw = egui::RawInput {
+                screen_rect: Some(viewport),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let btn = ui.allocate_rect(trigger_rect, Sense::click());
+                if btn.clicked() {
+                    deferred_toggle = true;
+                }
+                if *open {
+                    let entries = [
+                        PopupMenuEntry::Item(PopupMenuItem {
+                            id: "ws-panel",
+                            label: "Inspector",
+                            shortcut: "I",
+                            icon: Some(Icon::Info),
+                            enabled: true,
+                            danger: false,
+                            active: *panel_a,
+                        }),
+                        PopupMenuEntry::Item(PopupMenuItem {
+                            id: "ws-settings",
+                            label: "Settings...",
+                            shortcut: "",
+                            icon: Some(Icon::Settings),
+                            enabled: true,
+                            danger: false,
+                            active: false,
+                        }),
+                    ];
+                    let res = popup_menu_with_options(
+                        ui.ctx(),
+                        "ws-test",
+                        Pos2::new(750.0, 40.0),
+                        &entries,
+                        open,
+                        PopupMenuOptions {
+                            trigger_rect: Some(trigger_rect),
+                            trailing_check: true,
+                            stay_open_ids: &["ws-panel"],
+                        },
+                    );
+                    for (id, r) in &res.item_rects {
+                        if id == "ws-panel" {
+                            t_rect = *r;
+                        } else if id == "ws-settings" {
+                            c_rect = *r;
+                        }
+                    }
+                    if let Some(cid) = res.clicked_id {
+                        if cid == "ws-panel" {
+                            *panel_a = !*panel_a;
+                        } else if cid == "ws-settings" {
+                            *settings_opened = true;
+                        }
+                    }
+                }
+            });
+            out.textures_delta.clear();
+            if deferred_toggle {
+                *open = !*open;
+            }
+            (t_rect, c_rect)
+        };
+
+        // Warm up 1 frame so trigger widget exists in egui's hit-test pass
+        step(vec![], &mut open, &mut panel_a, &mut settings_opened);
+
+        // 1st click on trigger opens menu
+        let trig_c = trigger_rect.center();
+        step(
+            vec![
+                egui::Event::PointerMoved(trig_c),
+                egui::Event::PointerButton {
+                    pos: trig_c,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut open,
+            &mut panel_a,
+            &mut settings_opened,
+        );
+        step(
+            vec![egui::Event::PointerButton {
+                pos: trig_c,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut open,
+            &mut panel_a,
+            &mut settings_opened,
+        );
+        assert!(open, "first click on toggle trigger must open menu");
+        // Settle two frames so Area finishes its sizing pass and widgets are interactable
+        let _ = step(vec![], &mut open, &mut panel_a, &mut settings_opened);
+        let (toggle_rect, _) = step(vec![], &mut open, &mut panel_a, &mut settings_opened);
+
+        // Clicking toggle item ("ws-panel") turns it ON and keeps popover OPEN
+        let p_c = toggle_rect.center();
+        step(
+            vec![
+                egui::Event::PointerMoved(p_c),
+                egui::Event::PointerButton {
+                    pos: p_c,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut open,
+            &mut panel_a,
+            &mut settings_opened,
+        );
+        step(
+            vec![egui::Event::PointerButton {
+                pos: p_c,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut open,
+            &mut panel_a,
+            &mut settings_opened,
+        );
+        assert!(panel_a, "toggle item should switch active=true");
+        assert!(
+            open,
+            "toggle item inside stay_open_ids must keep popover open"
+        );
+
+        // 2nd click on trigger closes menu cleanly (even with deferred intent!)
+        step(
+            vec![
+                egui::Event::PointerMoved(trig_c),
+                egui::Event::PointerButton {
+                    pos: trig_c,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut open,
+            &mut panel_a,
+            &mut settings_opened,
+        );
+        step(
+            vec![egui::Event::PointerButton {
+                pos: trig_c,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut open,
+            &mut panel_a,
+            &mut settings_opened,
+        );
+        assert!(!open, "second click on toggle trigger must close menu");
+
+        // Re-open, then click non-toggle command item -> opens Settings & closes popover
+        open = true;
+        let _ = step(vec![], &mut open, &mut panel_a, &mut settings_opened);
+        let (_, cmd_rect) = step(vec![], &mut open, &mut panel_a, &mut settings_opened);
+        let c_c = cmd_rect.center();
+        step(
+            vec![
+                egui::Event::PointerMoved(c_c),
+                egui::Event::PointerButton {
+                    pos: c_c,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut open,
+            &mut panel_a,
+            &mut settings_opened,
+        );
+        step(
+            vec![egui::Event::PointerButton {
+                pos: c_c,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut open,
+            &mut panel_a,
+            &mut settings_opened,
+        );
+        assert!(settings_opened);
+        assert!(!open, "non-toggle command item must close popover");
     }
 
     #[test]

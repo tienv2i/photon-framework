@@ -21,10 +21,10 @@ use clap::{Parser, ValueEnum};
 use comp_egui_kit::{
     ActiveFontInfo, ClipboardService, DesignTokens, DpiController, FileFilterSpec,
     FloatingPanelPlacement, FontManager, Icon, PendingDialog, PopupMenuEntry, PopupMenuItem,
-    SegmentOption, SidebarDockState, SidebarPanelOutcome, SidebarPanelSpec, ThemeController,
-    ThemeMode, confirm_dialog, copy_file_to_dir, delete_file_permanently, floating_panel,
-    move_file_to_dir, move_to_trash, paint_modal_lock_scrim, poll_file_drop, popup_menu,
-    popup_menu_with_rects, sidebar_container, sidebar_panel, sidebar_splitter,
+    PopupMenuOptions, SegmentOption, SidebarDockState, SidebarPanelOutcome, SidebarPanelSpec,
+    ThemeController, ThemeMode, confirm_dialog, copy_file_to_dir, delete_file_permanently,
+    floating_panel, move_file_to_dir, move_to_trash, paint_modal_lock_scrim, poll_file_drop,
+    popup_menu, popup_menu_with_options, sidebar_container, sidebar_panel, sidebar_splitter,
 };
 use comp_egui_viewport::{
     GenerationTextureCache, SemanticCollector, StartupWindowFitInput, TiledViewportPool,
@@ -34,7 +34,7 @@ use comp_egui_viewport::{
 use comp_image::{
     ColorAdjustLut, ColorAdjustParams, encode_png_rgba8, probe_oriented_dimensions, transform_rgba8,
 };
-use comp_open::{decode_uri_or_path, viewer_dialog_filter_groups};
+use comp_open::{VirtualEntryRef, decode_uri_or_path, viewer_dialog_filter_groups};
 use components::{
     ViewerUiIntent,
     canvas_stage::{CanvasStageCtx, ReaderTextureCache, render_canvas_stage},
@@ -186,8 +186,10 @@ struct ViewerEguiApp {
     toolbar_overflow_open: bool,
     reader_options_open: bool,
     reader_options_anchor: egui::Pos2,
+    reader_options_btn_rect: Option<egui::Rect>,
     workspace_menu_open: bool,
     workspace_menu_anchor: egui::Pos2,
+    workspace_btn_rect: Option<egui::Rect>,
     canvas_context_menu_open: bool,
     canvas_context_anchor: egui::Pos2,
     context_target_path: Option<PathBuf>,
@@ -197,6 +199,7 @@ struct ViewerEguiApp {
     show_color_panel: bool,
     color_options_open: bool,
     color_options_anchor: egui::Pos2,
+    color_options_btn_rect: Option<egui::Rect>,
     color_params: ColorAdjustParams,
     color_revision: u64,
     last_color_content_gen: u64,
@@ -288,17 +291,20 @@ impl ViewerEguiApp {
             .or_else(|| self.current_active_path())
     }
 
+    fn resolve_backing_fs_path(path: &Path) -> PathBuf {
+        VirtualEntryRef::parse(path)
+            .map(|vr| vr.container_path().to_path_buf())
+            .unwrap_or_else(|| path.to_path_buf())
+    }
+
     fn apply_intents(&mut self, ctx: &egui::Context, intents: Vec<ViewerUiIntent>) {
         for intent in intents {
             match intent {
                 ViewerUiIntent::OpenDialogRequested => {
                     let start_dir = self
-                        .state_rx
-                        .borrow()
-                        .current_path
-                        .as_deref()
-                        .and_then(|p| Path::new(p).parent())
-                        .map(Path::to_path_buf);
+                        .current_active_path()
+                        .map(|p| Self::resolve_backing_fs_path(&p))
+                        .and_then(|p| p.parent().map(Path::to_path_buf));
                     let filters = viewer_dialog_filter_groups()
                         .into_iter()
                         .map(|(label, exts)| FileFilterSpec::new(label, &exts))
@@ -309,12 +315,9 @@ impl ViewerEguiApp {
                 }
                 ViewerUiIntent::OpenFolderDialogRequested => {
                     let start_dir = self
-                        .state_rx
-                        .borrow()
-                        .current_path
-                        .as_deref()
-                        .and_then(|p| Path::new(p).parent())
-                        .map(Path::to_path_buf);
+                        .current_active_path()
+                        .map(|p| Self::resolve_backing_fs_path(&p))
+                        .and_then(|p| p.parent().map(Path::to_path_buf));
                     let _ =
                         self.open_folder_dialog
                             .pick_folder(ctx, "Open Image Folder", start_dir);
@@ -338,7 +341,8 @@ impl ViewerEguiApp {
                 }
                 ViewerUiIntent::OpenWithDialogRequested => {
                     if let Some(p) = self.context_or_active_path() {
-                        let _ = self.open_with_dialog.open_with(ctx, p);
+                        let fs_path = Self::resolve_backing_fs_path(&p);
+                        let _ = self.open_with_dialog.open_with(ctx, fs_path);
                     }
                 }
                 ViewerUiIntent::CopyImageContentRequested => {
@@ -355,17 +359,25 @@ impl ViewerEguiApp {
                     let chosen: Option<&ActiveDecodedFrame> =
                         hub_frame.as_deref().or(primary_frame.as_ref());
                     if let Some(frame_data) = chosen {
+                        let (src_w, src_h, src_rgba): (u32, u32, &[u8]) = if let Some(full) =
+                            frame_data.image.pyramid.as_deref().and_then(|v| v.first())
+                        {
+                            (full.width.max(1), full.height.max(1), &full.rgba8)
+                        } else {
+                            (
+                                frame_data.image.overview_width.max(1),
+                                frame_data.image.overview_height.max(1),
+                                &frame_data.image.rgba8,
+                            )
+                        };
                         let (dims, mut pixels) = if rot_q == 0 && !st_snap.flip_h && !st_snap.flip_v
                         {
-                            (
-                                [frame_data.image.width, frame_data.image.height],
-                                (*frame_data.image.rgba8).clone(),
-                            )
+                            ([src_w, src_h], src_rgba.to_vec())
                         } else {
                             transform_rgba8(
-                                frame_data.image.width,
-                                frame_data.image.height,
-                                &frame_data.image.rgba8,
+                                src_w,
+                                src_h,
+                                src_rgba,
                                 st_snap.flip_h,
                                 st_snap.flip_v,
                                 rot_q,
@@ -385,7 +397,8 @@ impl ViewerEguiApp {
                 }
                 ViewerUiIntent::CopyPathRequested => {
                     if let Some(p) = self.context_or_active_path() {
-                        let s = p.to_string_lossy().into_owned();
+                        let fs_path = Self::resolve_backing_fs_path(&p);
+                        let s = fs_path.to_string_lossy().into_owned();
                         match self.clipboard.copy_text(ctx, &s) {
                             Ok(()) => self.set_notice("Copied path to clipboard"),
                             Err(e) => self.set_notice(format!("Copy path failed: {e}")),
@@ -394,36 +407,52 @@ impl ViewerEguiApp {
                 }
                 ViewerUiIntent::CopyToRequested => {
                     if let Some(p) = self.context_or_active_path() {
-                        let start_dir = p.parent().map(Path::to_path_buf);
-                        self.pending_copy_src = Some(p);
-                        let _ = self.copy_to_dialog.pick_folder(
-                            ctx,
-                            "Copy Image To Folder...",
-                            start_dir,
-                        );
+                        if VirtualEntryRef::is_virtual(&p) {
+                            self.set_notice("Copy To is disabled inside archive/PDF pages");
+                        } else {
+                            let start_dir = p.parent().map(Path::to_path_buf);
+                            self.pending_copy_src = Some(p);
+                            let _ = self.copy_to_dialog.pick_folder(
+                                ctx,
+                                "Copy Image To Folder...",
+                                start_dir,
+                            );
+                        }
                     }
                 }
                 ViewerUiIntent::MoveToRequested => {
                     if let Some(p) = self.context_or_active_path() {
-                        let start_dir = p.parent().map(Path::to_path_buf);
-                        self.pending_move_src = Some(p);
-                        let _ = self.move_to_dialog.pick_folder(
-                            ctx,
-                            "Move Image To Folder...",
-                            start_dir,
-                        );
+                        if VirtualEntryRef::is_virtual(&p) {
+                            self.set_notice("Move To is disabled inside archive/PDF pages");
+                        } else {
+                            let start_dir = p.parent().map(Path::to_path_buf);
+                            self.pending_move_src = Some(p);
+                            let _ = self.move_to_dialog.pick_folder(
+                                ctx,
+                                "Move Image To Folder...",
+                                start_dir,
+                            );
+                        }
                     }
                 }
                 ViewerUiIntent::MoveToTrashRequested => {
                     if let Some(p) = self.context_or_active_path() {
-                        self.pending_confirm = Some(PendingConfirmOp::MoveToTrash(p));
-                        self.confirm_open = true;
+                        if VirtualEntryRef::is_virtual(&p) {
+                            self.set_notice("Cannot Trash individual page inside archive/PDF");
+                        } else {
+                            self.pending_confirm = Some(PendingConfirmOp::MoveToTrash(p));
+                            self.confirm_open = true;
+                        }
                     }
                 }
                 ViewerUiIntent::DeletePermanentRequested => {
                     if let Some(p) = self.context_or_active_path() {
-                        self.pending_confirm = Some(PendingConfirmOp::DeletePermanent(p));
-                        self.confirm_open = true;
+                        if VirtualEntryRef::is_virtual(&p) {
+                            self.set_notice("Cannot Delete individual page inside archive/PDF");
+                        } else {
+                            self.pending_confirm = Some(PendingConfirmOp::DeletePermanent(p));
+                            self.confirm_open = true;
+                        }
                     }
                 }
                 ViewerUiIntent::ContextMenuRequested {
@@ -441,18 +470,26 @@ impl ViewerEguiApp {
                     self.context_target_item_id = target_item_id;
                     self.canvas_context_menu_open = true;
                 }
-                ViewerUiIntent::ReaderOptionsClicked(anchor) => {
+                ViewerUiIntent::ReaderOptionsClicked {
+                    anchor,
+                    button_rect,
+                } => {
                     self.toolbar_overflow_open = false;
                     self.workspace_menu_open = false;
                     self.canvas_context_menu_open = false;
                     self.reader_options_anchor = anchor;
+                    self.reader_options_btn_rect = Some(button_rect);
                     self.reader_options_open = !self.reader_options_open;
                 }
-                ViewerUiIntent::WorkspaceMenuClicked(anchor) => {
+                ViewerUiIntent::WorkspaceMenuClicked {
+                    anchor,
+                    button_rect,
+                } => {
                     self.toolbar_overflow_open = false;
                     self.reader_options_open = false;
                     self.canvas_context_menu_open = false;
                     self.workspace_menu_anchor = anchor;
+                    self.workspace_btn_rect = Some(button_rect);
                     self.workspace_menu_open = !self.workspace_menu_open;
                 }
                 ViewerUiIntent::ManhwaVisibleIndexChanged(index) => {
@@ -511,12 +548,9 @@ impl ViewerEguiApp {
                 }
                 ViewerUiIntent::BackToBrowserRequested => {
                     let parent = self
-                        .state_rx
-                        .borrow()
-                        .current_path
-                        .as_deref()
-                        .and_then(|p| Path::new(p).parent())
-                        .map(|d| d.to_string_lossy().into_owned());
+                        .current_active_path()
+                        .map(|p| Self::resolve_backing_fs_path(&p))
+                        .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()));
                     launch_browser_sibling(parent.as_deref());
                 }
                 ViewerUiIntent::QuitRequested => {
@@ -1549,6 +1583,21 @@ impl eframe::App for ViewerEguiApp {
                             {
                                 ctx.request_repaint();
                             }
+                            if pid == "color_adjust"
+                                && let Some(r) = outcome.options_rect
+                            {
+                                self.color_options_btn_rect = Some(r);
+                                self.semantics.push(ViewportSemanticNode {
+                                    id: "btn-color-options".to_owned(),
+                                    role: "button".to_owned(),
+                                    label: "Color & Light Options".to_owned(),
+                                    rect: Some(r),
+                                    enabled: !ui_locked,
+                                    selected: self.color_options_open,
+                                    visible: true,
+                                    value: None,
+                                });
+                            }
                             if outcome.options_clicked
                                 && pid == "color_adjust"
                                 && let Some(anchor) = outcome.options_anchor
@@ -1613,7 +1662,7 @@ impl eframe::App for ViewerEguiApp {
             // Detached Floating Panels (default mode for Image Inspector & Color & Light)
             if !floating_ids.is_empty() {
                 let right_dock_reserve = if docked_ids.is_empty() { 10.0 } else { 294.0 };
-                let strip_reserve = if self.prefs.show_filmstrip {
+                let strip_reserve = if self.prefs.show_filmstrip && !filmstrip_overlay {
                     f32::from(self.prefs.tile_height_pt.clamp(64, 180)) + 26.0
                 } else {
                     0.0
@@ -1749,6 +1798,21 @@ impl eframe::App for ViewerEguiApp {
                         self.sidebar_dock.set_floating(pid, false);
                         ctx.request_repaint();
                     }
+                    if pid == "color_adjust"
+                        && let Some(r) = outcome.options_rect
+                    {
+                        self.color_options_btn_rect = Some(r);
+                        self.semantics.push(ViewportSemanticNode {
+                            id: "btn-color-options".to_owned(),
+                            role: "button".to_owned(),
+                            label: "Color & Light Options".to_owned(),
+                            rect: Some(r),
+                            enabled: !ui_locked,
+                            selected: self.color_options_open,
+                            visible: true,
+                            value: None,
+                        });
+                    }
                     if outcome.options_clicked
                         && pid == "color_adjust"
                         && let Some(anchor) = outcome.options_anchor
@@ -1790,20 +1854,43 @@ impl eframe::App for ViewerEguiApp {
                         active: false,
                     }),
                 ];
-                if let Some(clicked) = popup_menu(
+                let opt_out = popup_menu_with_options(
                     &ctx,
                     "color_panel_options",
                     self.color_options_anchor,
                     &opt_entries,
                     &mut self.color_options_open,
-                ) {
+                    PopupMenuOptions {
+                        trigger_rect: self.color_options_btn_rect,
+                        trailing_check: true,
+                        stay_open_ids: &["color-opt-bw"],
+                    },
+                );
+                for (id, rect) in &opt_out.item_rects {
+                    self.semantics.push(ViewportSemanticNode {
+                        id: id.clone(),
+                        role: "menuitem".to_owned(),
+                        label: id.clone(),
+                        rect: Some(*rect),
+                        enabled: true,
+                        selected: false,
+                        visible: true,
+                        value: None,
+                    });
+                }
+                if let Some(clicked) = opt_out.clicked_id {
                     match clicked.as_str() {
                         "color-opt-reset" => {
                             self.color_params.reset();
                             self.color_revision = self.color_revision.wrapping_add(1);
                         }
                         "color-opt-bw" => {
-                            self.color_params.saturation = -100.0;
+                            self.color_params.saturation =
+                                if (self.color_params.saturation + 100.0).abs() < 1.0 {
+                                    0.0
+                                } else {
+                                    -100.0
+                                };
                             self.color_revision = self.color_revision.wrapping_add(1);
                         }
                         "color-opt-boost" => {
@@ -2023,13 +2110,19 @@ impl eframe::App for ViewerEguiApp {
                         active: state.manhwa_fit_mode == ManhwaFitMode::Original,
                     }),
                 ];
-                if let Some(clicked) = popup_menu(
+                let r_out = popup_menu_with_options(
                     &ctx,
                     "viewer_reader_options",
                     self.reader_options_anchor,
                     &r_entries,
                     &mut self.reader_options_open,
-                ) {
+                    PopupMenuOptions {
+                        trigger_rect: self.reader_options_btn_rect,
+                        trailing_check: true,
+                        stay_open_ids: &["ro-rtl", "ro-cover"],
+                    },
+                );
+                if let Some(clicked) = r_out.clicked_id {
                     let cmd = match clicked.as_str() {
                         "ro-rtl" => Some(ViewerCommand::SetReaderOptions {
                             manga_rtl: Some(!state.manga_rtl),
@@ -2147,7 +2240,7 @@ impl eframe::App for ViewerEguiApp {
                         "Settings…",
                         "Ctrl+,",
                         Icon::Settings,
-                        self.prefs.show_settings_dialog,
+                        false,
                     ),
                 ];
                 let ws_item = |idx: usize| {
@@ -2176,12 +2269,24 @@ impl eframe::App for ViewerEguiApp {
                     PopupMenuEntry::Separator,
                     ws_item(4),
                 ];
-                let ws_out = popup_menu_with_rects(
+                let ws_out = popup_menu_with_options(
                     &ctx,
                     "viewer_workspace_popup",
                     self.workspace_menu_anchor,
                     &ws_entries,
                     &mut self.workspace_menu_open,
+                    PopupMenuOptions {
+                        trigger_rect: self.workspace_btn_rect,
+                        trailing_check: true,
+                        stay_open_ids: &[
+                            "ws-theme-dark",
+                            "ws-theme-light",
+                            "ws-theme-system",
+                            "ws-panel-inspector",
+                            "ws-panel-color",
+                            "ws-panel-filmstrip",
+                        ],
+                    },
                 );
                 for (id, rect) in &ws_out.item_rects {
                     if let Some(&(_, label, _, _, active)) =
@@ -2238,7 +2343,10 @@ impl eframe::App for ViewerEguiApp {
 
         // Shared Canvas Right-Click Context Menu
         if self.canvas_context_menu_open && !ui_locked {
-            let has_path = self.context_target_path.is_some() || state.current_path.is_some();
+            let ctx_path = self.context_or_active_path();
+            let has_path = ctx_path.is_some();
+            let is_virtual = ctx_path.as_deref().is_some_and(VirtualEntryRef::is_virtual);
+            let file_ops_enabled = has_path && !is_virtual;
             let has_frame = self
                 .context_target_item_id
                 .and_then(|tid| self.reader_hub.get_frame(state.collection_epoch, tid))
@@ -2288,7 +2396,7 @@ impl eframe::App for ViewerEguiApp {
                     label: "Copy To...",
                     shortcut: "",
                     icon: Some(Icon::CopyTo),
-                    enabled: has_path,
+                    enabled: file_ops_enabled,
                     danger: false,
                     active: false,
                 }),
@@ -2297,7 +2405,7 @@ impl eframe::App for ViewerEguiApp {
                     label: "Move To...",
                     shortcut: "",
                     icon: Some(Icon::MoveTo),
-                    enabled: has_path,
+                    enabled: file_ops_enabled,
                     danger: false,
                     active: false,
                 }),
@@ -2307,7 +2415,7 @@ impl eframe::App for ViewerEguiApp {
                     label: "Move to Trash",
                     shortcut: "Del",
                     icon: Some(Icon::Trash),
-                    enabled: has_path,
+                    enabled: file_ops_enabled,
                     danger: false,
                     active: false,
                 }),
@@ -2316,7 +2424,7 @@ impl eframe::App for ViewerEguiApp {
                     label: "Delete Permanent",
                     shortcut: "Shift+Del",
                     icon: Some(Icon::DeleteForever),
-                    enabled: has_path,
+                    enabled: file_ops_enabled,
                     danger: true,
                     active: false,
                 }),
@@ -2904,8 +3012,10 @@ fn main() -> ExitCode {
                 toolbar_overflow_open: false,
                 reader_options_open: false,
                 reader_options_anchor: egui::Pos2::ZERO,
+                reader_options_btn_rect: None,
                 workspace_menu_open: false,
                 workspace_menu_anchor: egui::Pos2::ZERO,
+                workspace_btn_rect: None,
                 canvas_context_menu_open: false,
                 canvas_context_anchor: egui::Pos2::ZERO,
                 context_target_path: None,
@@ -2915,6 +3025,7 @@ fn main() -> ExitCode {
                 show_color_panel: init_show_color_panel,
                 color_options_open: false,
                 color_options_anchor: egui::Pos2::ZERO,
+                color_options_btn_rect: None,
                 color_params: ColorAdjustParams::default(),
                 color_revision: 0,
                 last_color_content_gen: 0,

@@ -11,10 +11,10 @@ pub mod system;
 
 pub use color_picker::{ColorPickerOutcome, color_picker_dialog};
 pub use custom::{
-    MenubarItemSpec, MenubarOutcome, PopupMenuEntry, PopupMenuItem, PopupMenuOutcome,
-    SettingsDialogResponse, compute_context_menu_pos, compute_dialog_transition_rect,
-    confirm_dialog, menubar_row, modal_dialog, popover_window, popup_menu, popup_menu_with_rects,
-    settings_dialog,
+    MenubarItemSpec, MenubarOutcome, PopupMenuEntry, PopupMenuItem, PopupMenuOptions,
+    PopupMenuOutcome, SettingsDialogResponse, compute_context_menu_pos,
+    compute_dialog_transition_rect, confirm_dialog, menubar_row, modal_dialog, popover_window,
+    popup_menu, popup_menu_with_options, popup_menu_with_rects, settings_dialog,
 };
 pub use system::{
     ClipboardService, FileFilterSpec, PendingDialog, copy_file_to_dir, create_folder_safely,

@@ -1,13 +1,10 @@
 //! App-local Viewer top toolbar with progressive 1-by-1 smart overflow collapsing,
-//! keyboard shortcut tooltips, left-aligned Open (`FolderOpen`), centered quick controls
-//! (`Refresh | Zoom | Flip | Back/Fullscreen/Next | Rotate | Single/Dual/Manhwa+Options | Filmstrip+Color+Inspector`
-//! followed by the inline `...` overflow button at the right end of the center strip),
-//! and only `Settings` pinned on the far right.
-//! `Prev`, `Fullscreen`, and `Next` are strictly preserved across all valid window widths.
+//! customizable ungrouped action order, per-item keep-visible priority, optional left Open
+//! button, and inline `...` overflow menu.
 
 use comp_egui_kit::{
-    Icon, PopupMenuEntry, PopupMenuItem, active_palette, popup_menu, toolbar_icon_button,
-    toolbar_separator_sized,
+    Icon, PopupMenuEntry, PopupMenuItem, PopupMenuOptions, active_palette, popup_menu_with_options,
+    toolbar_icon_button, toolbar_separator_sized,
 };
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use egui::{Align, Frame, Id, Layout, Margin, Order, Pos2, Rect, Stroke, Ui, UiBuilder};
@@ -52,9 +49,9 @@ pub enum ToolbarAction {
     Settings,
 }
 
-// Progressive 1-by-1 demotion order (`Prev`, `Fullscreen`, `Next` NEVER enter overflow;
-// `Inspector` demotes early while `BackToBrowser` stays protected near the end!).
-const DEMOTION_ORDER: [ToolbarAction; 21] = [
+// Progressive 1-by-1 demotion priority order (unpinned actions collapse first in this order,
+// followed by prioritized (`pinned`) actions if extreme narrow widths require further hiding).
+const DEMOTION_ORDER: [ToolbarAction; 23] = [
     ToolbarAction::ReaderOptions,
     ToolbarAction::Inspector,
     ToolbarAction::Refresh,
@@ -74,38 +71,72 @@ const DEMOTION_ORDER: [ToolbarAction; 21] = [
     ToolbarAction::ZoomOut,
     ToolbarAction::ZoomIn,
     ToolbarAction::BackToBrowser,
+    ToolbarAction::Fullscreen,
+    ToolbarAction::Prev,
+    ToolbarAction::Next,
     ToolbarAction::Open,
-    ToolbarAction::Settings,
 ];
 
 const LEFT_GROUP: [ToolbarAction; 1] = [ToolbarAction::Open];
-const OPEN_FILE_GROUP: [ToolbarAction; 1] = [ToolbarAction::Open];
-const OPEN_FOLDER_GROUP: [ToolbarAction; 1] = [ToolbarAction::OpenFolder];
-const REFRESH_GROUP: [ToolbarAction; 1] = [ToolbarAction::Refresh];
-const ZOOM_GROUP: [ToolbarAction; 4] = [
-    ToolbarAction::ZoomIn,
-    ToolbarAction::ZoomOut,
-    ToolbarAction::ActualSize,
-    ToolbarAction::FitWindow,
-];
-const FLIP_GROUP: [ToolbarAction; 2] = [ToolbarAction::FlipH, ToolbarAction::FlipV];
-const NAV_GROUP: [ToolbarAction; 3] = [
-    ToolbarAction::Prev,
-    ToolbarAction::Fullscreen,
-    ToolbarAction::Next,
-];
-const ROTATE_GROUP: [ToolbarAction; 3] = [
-    ToolbarAction::RotateLeft,
-    ToolbarAction::RotateRight,
-    ToolbarAction::ResetRotate,
-];
-const VIEW_MODE_GROUP: [ToolbarAction; 4] = [
-    ToolbarAction::ViewSingle,
-    ToolbarAction::ViewDual,
-    ToolbarAction::ViewManhwa,
-    ToolbarAction::ReaderOptions,
-];
 const RIGHT_SETTINGS_GROUP: [ToolbarAction; 1] = [ToolbarAction::Settings];
+
+const fn action_to_quick_id(act: ToolbarAction) -> Option<ViewerQuickActionId> {
+    match act {
+        ToolbarAction::Open => Some(ViewerQuickActionId::OpenFile),
+        ToolbarAction::OpenFolder => Some(ViewerQuickActionId::OpenFolder),
+        ToolbarAction::Refresh => Some(ViewerQuickActionId::Refresh),
+        ToolbarAction::ZoomIn => Some(ViewerQuickActionId::ZoomIn),
+        ToolbarAction::ZoomOut => Some(ViewerQuickActionId::ZoomOut),
+        ToolbarAction::ActualSize => Some(ViewerQuickActionId::ActualSize),
+        ToolbarAction::FitWindow => Some(ViewerQuickActionId::FitWindow),
+        ToolbarAction::FlipH => Some(ViewerQuickActionId::FlipH),
+        ToolbarAction::FlipV => Some(ViewerQuickActionId::FlipV),
+        ToolbarAction::Prev => Some(ViewerQuickActionId::Prev),
+        ToolbarAction::Fullscreen => Some(ViewerQuickActionId::Fullscreen),
+        ToolbarAction::Next => Some(ViewerQuickActionId::Next),
+        ToolbarAction::RotateLeft => Some(ViewerQuickActionId::RotateLeft),
+        ToolbarAction::RotateRight => Some(ViewerQuickActionId::RotateRight),
+        ToolbarAction::ResetRotate => Some(ViewerQuickActionId::ResetRotate),
+        ToolbarAction::ViewSingle => Some(ViewerQuickActionId::ViewSingle),
+        ToolbarAction::ViewDual => Some(ViewerQuickActionId::ViewDual),
+        ToolbarAction::ViewManhwa => Some(ViewerQuickActionId::ViewManhwa),
+        ToolbarAction::ReaderOptions => Some(ViewerQuickActionId::ReaderOptions),
+        ToolbarAction::Filmstrip => Some(ViewerQuickActionId::Filmstrip),
+        ToolbarAction::ColorAdjust => Some(ViewerQuickActionId::ColorAdjust),
+        ToolbarAction::Inspector => Some(ViewerQuickActionId::Inspector),
+        ToolbarAction::BackToBrowser => Some(ViewerQuickActionId::BackToBrowser),
+        ToolbarAction::Settings => None,
+    }
+}
+
+const fn quick_id_to_action(id: ViewerQuickActionId) -> Option<ToolbarAction> {
+    match id {
+        ViewerQuickActionId::Separator => None,
+        ViewerQuickActionId::OpenFile => Some(ToolbarAction::Open),
+        ViewerQuickActionId::OpenFolder => Some(ToolbarAction::OpenFolder),
+        ViewerQuickActionId::Refresh => Some(ToolbarAction::Refresh),
+        ViewerQuickActionId::ZoomIn => Some(ToolbarAction::ZoomIn),
+        ViewerQuickActionId::ZoomOut => Some(ToolbarAction::ZoomOut),
+        ViewerQuickActionId::ActualSize => Some(ToolbarAction::ActualSize),
+        ViewerQuickActionId::FitWindow => Some(ToolbarAction::FitWindow),
+        ViewerQuickActionId::FlipH => Some(ToolbarAction::FlipH),
+        ViewerQuickActionId::FlipV => Some(ToolbarAction::FlipV),
+        ViewerQuickActionId::Prev => Some(ToolbarAction::Prev),
+        ViewerQuickActionId::Fullscreen => Some(ToolbarAction::Fullscreen),
+        ViewerQuickActionId::Next => Some(ToolbarAction::Next),
+        ViewerQuickActionId::RotateLeft => Some(ToolbarAction::RotateLeft),
+        ViewerQuickActionId::RotateRight => Some(ToolbarAction::RotateRight),
+        ViewerQuickActionId::ResetRotate => Some(ToolbarAction::ResetRotate),
+        ViewerQuickActionId::ViewSingle => Some(ToolbarAction::ViewSingle),
+        ViewerQuickActionId::ViewDual => Some(ToolbarAction::ViewDual),
+        ViewerQuickActionId::ViewManhwa => Some(ToolbarAction::ViewManhwa),
+        ViewerQuickActionId::ReaderOptions => Some(ToolbarAction::ReaderOptions),
+        ViewerQuickActionId::Filmstrip => Some(ToolbarAction::Filmstrip),
+        ViewerQuickActionId::ColorAdjust => Some(ToolbarAction::ColorAdjust),
+        ViewerQuickActionId::Inspector => Some(ToolbarAction::Inspector),
+        ViewerQuickActionId::BackToBrowser => Some(ToolbarAction::BackToBrowser),
+    }
+}
 
 fn group_width(btn_count: usize, btn_w: f32, gap: f32) -> f32 {
     if btn_count == 0 {
@@ -145,94 +176,40 @@ fn center_cluster_width(
 pub fn is_quick_action_visible(act: ToolbarAction, cfg: &ViewerQuickActionConfig) -> bool {
     match act {
         ToolbarAction::Open => cfg.show_left_open || cfg.contains(ViewerQuickActionId::OpenFile),
-        ToolbarAction::OpenFolder => cfg.contains(ViewerQuickActionId::OpenFolder),
-        ToolbarAction::Refresh => cfg.contains(ViewerQuickActionId::Refresh),
-        ToolbarAction::ZoomIn
-        | ToolbarAction::ZoomOut
-        | ToolbarAction::ActualSize
-        | ToolbarAction::FitWindow => cfg.contains(ViewerQuickActionId::Zoom),
-        ToolbarAction::FlipH | ToolbarAction::FlipV => cfg.contains(ViewerQuickActionId::Flip),
-        ToolbarAction::Prev | ToolbarAction::Fullscreen | ToolbarAction::Next => true,
-        ToolbarAction::RotateLeft | ToolbarAction::RotateRight | ToolbarAction::ResetRotate => {
-            cfg.contains(ViewerQuickActionId::Rotate)
-        }
-        ToolbarAction::ViewSingle
-        | ToolbarAction::ViewDual
-        | ToolbarAction::ViewManhwa
-        | ToolbarAction::ReaderOptions => cfg.contains(ViewerQuickActionId::ViewModes),
-        ToolbarAction::Filmstrip => cfg.contains(ViewerQuickActionId::Filmstrip),
-        ToolbarAction::ColorAdjust => cfg.contains(ViewerQuickActionId::ColorAdjust),
-        ToolbarAction::Inspector => cfg.contains(ViewerQuickActionId::Inspector),
-        ToolbarAction::BackToBrowser => cfg.contains(ViewerQuickActionId::BackToBrowser),
         ToolbarAction::Settings => true,
+        _ => action_to_quick_id(act).is_some_and(|qid| cfg.contains(qid)),
     }
 }
 
-fn quick_id_actions(id: ViewerQuickActionId) -> &'static [ToolbarAction] {
-    match id {
-        ViewerQuickActionId::Separator => &[],
-        ViewerQuickActionId::OpenFile => &OPEN_FILE_GROUP,
-        ViewerQuickActionId::OpenFolder => &OPEN_FOLDER_GROUP,
-        ViewerQuickActionId::Refresh => &REFRESH_GROUP,
-        ViewerQuickActionId::Zoom => &ZOOM_GROUP,
-        ViewerQuickActionId::Flip => &FLIP_GROUP,
-        ViewerQuickActionId::Rotate => &ROTATE_GROUP,
-        ViewerQuickActionId::ViewModes => &VIEW_MODE_GROUP,
-        ViewerQuickActionId::Filmstrip => &[ToolbarAction::Filmstrip],
-        ViewerQuickActionId::ColorAdjust => &[ToolbarAction::ColorAdjust],
-        ViewerQuickActionId::Inspector => &[ToolbarAction::Inspector],
-        ViewerQuickActionId::BackToBrowser => &[ToolbarAction::BackToBrowser],
-    }
-}
-
+/// Arrange visible center-cluster quick controls strictly following the user's `quick_cfg.active`
+/// sequence and explicit `Separator` items (no hardcoded group locking).
 fn ordered_center_groups(
     quick_cfg: &ViewerQuickActionConfig,
     hidden_actions: &[ToolbarAction],
 ) -> Vec<Vec<ToolbarAction>> {
-    let mut non_open: Vec<Vec<ToolbarAction>> = Vec::new();
-    let mut trailing_panels: Vec<ToolbarAction> = Vec::new();
-    let is_panel = |id: ViewerQuickActionId| {
-        matches!(
-            id,
-            ViewerQuickActionId::Filmstrip
-                | ViewerQuickActionId::ColorAdjust
-                | ViewerQuickActionId::Inspector
-                | ViewerQuickActionId::BackToBrowser
-        )
-    };
-    let flush_panels = |trailing: &mut Vec<ToolbarAction>, out: &mut Vec<Vec<ToolbarAction>>| {
-        if !trailing.is_empty() {
-            out.push(std::mem::take(trailing));
-        }
-    };
-
+    let mut out: Vec<Vec<ToolbarAction>> = Vec::new();
+    let mut cur: Vec<ToolbarAction> = Vec::new();
     for &id in &quick_cfg.active {
         if id == ViewerQuickActionId::Separator {
-            flush_panels(&mut trailing_panels, &mut non_open);
+            if !cur.is_empty() {
+                out.push(cur);
+                cur = Vec::new();
+            }
             continue;
         }
-        let vis: Vec<ToolbarAction> = quick_id_actions(id)
-            .iter()
-            .copied()
-            .filter(|a| !hidden_actions.contains(a))
-            .collect();
-        if vis.is_empty() {
+        let Some(act) = quick_id_to_action(id) else {
+            continue;
+        };
+        if act == ToolbarAction::Open && quick_cfg.show_left_open {
             continue;
         }
-        if is_panel(id) {
-            trailing_panels.extend(vis);
-        } else {
-            flush_panels(&mut trailing_panels, &mut non_open);
-            non_open.push(vis);
+        if !hidden_actions.contains(&act) {
+            cur.push(act);
         }
     }
-    flush_panels(&mut trailing_panels, &mut non_open);
-
-    let split_idx = non_open.len().min(3);
-    let mut out = Vec::with_capacity(non_open.len() + 1);
-    out.extend(non_open[..split_idx].iter().cloned());
-    out.push(NAV_GROUP.to_vec());
-    out.extend(non_open[split_idx..].iter().cloned());
+    if !cur.is_empty() {
+        out.push(cur);
+    }
     out
 }
 
@@ -257,9 +234,10 @@ fn compute_quick_strip_x(
     }
 }
 
-/// Choose how many enabled buttons collapse one-by-one into the inline `...`
-/// trigger at the right end of the center quick toolbar so remaining buttons fit inside `row_width`.
-/// `Prev`, `Fullscreen`, and `Next` are NEVER collapsed into overflow.
+/// Choose which enabled buttons auto-collapse 1-by-1 into the inline `...` overflow menu so the
+/// remaining toolbar fits inside `row_width`. Unpinned items always collapse before prioritized
+/// (`pinned`) items, while extreme narrow widths gracefully collapse prioritized items too so
+/// nothing is rigidly locked or clipped off-screen.
 pub fn resolve_toolbar_overflow_count(
     row_width: f32,
     quick_cfg: &ViewerQuickActionConfig,
@@ -267,11 +245,21 @@ pub fn resolve_toolbar_overflow_count(
     let btn_w = TOOLBAR_BTN_SIZE;
     let gap = TOOLBAR_GAP;
     let sep_w = TOOLBAR_SEP_W;
-    let demotion_pool: Vec<ToolbarAction> = DEMOTION_ORDER
-        .iter()
-        .copied()
-        .filter(|a| is_quick_action_visible(*a, quick_cfg))
-        .collect();
+    let mut unpinned_pool: Vec<ToolbarAction> = Vec::new();
+    let mut pinned_pool: Vec<ToolbarAction> = Vec::new();
+    for &act in &DEMOTION_ORDER {
+        if act == ToolbarAction::Settings || !is_quick_action_visible(act, quick_cfg) {
+            continue;
+        }
+        let is_prio = action_to_quick_id(act).is_some_and(|qid| quick_cfg.is_pinned(qid));
+        if is_prio {
+            pinned_pool.push(act);
+        } else {
+            unpinned_pool.push(act);
+        }
+    }
+    let mut demotion_pool = unpinned_pool;
+    demotion_pool.extend(pinned_pool);
 
     for k in 0..=demotion_pool.len() {
         let hidden = &demotion_pool[..k];
@@ -582,9 +570,10 @@ fn emit_intent(
     act: ToolbarAction,
     state: &ViewerState,
     effective_pixel_scale: f32,
-    anchor_pos: Pos2,
+    button_rect: Rect,
     intents: &mut Vec<ViewerUiIntent>,
 ) {
+    let anchor_pos = Pos2::new(button_rect.left(), button_rect.bottom() + 4.0);
     let make_zoom = |factor: f32| -> ViewerCommand {
         if state.view_mode == ViewerViewMode::Vertical {
             ViewerCommand::ZoomBy { factor }
@@ -640,13 +629,17 @@ fn emit_intent(
                 mode: ViewerViewMode::Vertical,
             }))
         }
-        ToolbarAction::ReaderOptions => {
-            intents.push(ViewerUiIntent::ReaderOptionsClicked(anchor_pos));
-        }
+        ToolbarAction::ReaderOptions => intents.push(ViewerUiIntent::ReaderOptionsClicked {
+            anchor: anchor_pos,
+            button_rect,
+        }),
         ToolbarAction::ColorAdjust => intents.push(ViewerUiIntent::ToggleColorPanel),
         ToolbarAction::Inspector => intents.push(ViewerUiIntent::ToggleInspector),
         ToolbarAction::BackToBrowser => intents.push(ViewerUiIntent::BackToBrowserRequested),
-        ToolbarAction::Settings => intents.push(ViewerUiIntent::WorkspaceMenuClicked(anchor_pos)),
+        ToolbarAction::Settings => intents.push(ViewerUiIntent::WorkspaceMenuClicked {
+            anchor: anchor_pos,
+            button_rect,
+        }),
     }
 }
 
@@ -697,8 +690,7 @@ fn render_toolbar_btn(
         meta.value,
     );
     if resp.clicked() {
-        let anchor = Pos2::new(resp.rect.left(), resp.rect.bottom() + 4.0);
-        emit_intent(act, state, effective_pixel_scale, anchor, intents);
+        emit_intent(act, state, effective_pixel_scale, resp.rect, intents);
     }
     resp
 }
@@ -744,6 +736,7 @@ pub fn render_top_bar(
         .stroke(Stroke::new(1.0, pal.border));
 
     let mut overflow_anchor: Option<Pos2> = None;
+    let mut overflow_trigger_rect: Option<Rect> = None;
     let mut hidden_actions: Vec<ToolbarAction> = Vec::new();
 
     let area_resp = egui::Area::new(Id::unique("viewer_toolbar"))
@@ -908,6 +901,7 @@ pub fn render_top_bar(
                                     if more_r.clicked() {
                                         *overflow_open = !*overflow_open;
                                     }
+                                    overflow_trigger_rect = Some(more_r.rect);
                                     overflow_anchor = Some(Pos2::new(
                                         more_r.rect.left(),
                                         more_r.rect.bottom() + 4.0,
@@ -960,11 +954,30 @@ pub fn render_top_bar(
                 })
             })
             .collect();
-        if let Some(clicked_id) =
-            popup_menu(&ctx, "toolbar_overflow", anchor, &entries, overflow_open)
+        let ov_out = popup_menu_with_options(
+            &ctx,
+            "toolbar_overflow",
+            anchor,
+            &entries,
+            overflow_open,
+            PopupMenuOptions {
+                trigger_rect: overflow_trigger_rect,
+                trailing_check: true,
+                stay_open_ids: &[
+                    "btn-flip-h",
+                    "btn-flip-v",
+                    "btn-filmstrip",
+                    "btn-color-adjust",
+                    "btn-info",
+                ],
+            },
+        );
+        if let Some(clicked_id) = ov_out.clicked_id
             && let Some((act, _)) = metas.into_iter().find(|(_, m)| m.semantic_id == clicked_id)
         {
-            emit_intent(act, state, effective_pixel_scale, anchor, intents);
+            let trig_r =
+                overflow_trigger_rect.unwrap_or(Rect::from_min_size(anchor, egui::Vec2::ZERO));
+            emit_intent(act, state, effective_pixel_scale, trig_r, intents);
         }
     }
 
@@ -992,59 +1005,66 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_overflows_one_button_at_a_time_and_never_hides_nav_or_fullscreen() {
-        let cfg = ViewerQuickActionConfig::default();
+    fn toolbar_overflows_unpinned_first_then_pinned_at_extreme_narrow_width() {
+        let mut cfg = ViewerQuickActionConfig::default();
         assert!(resolve_toolbar_overflow_count(950.0, &cfg).is_empty());
-        let mut counts = Vec::new();
-        for w in (160..=660).step_by(20) {
-            let hidden = resolve_toolbar_overflow_count(w as f32, &cfg);
-            counts.push(hidden.len());
-            assert!(!hidden.contains(&ToolbarAction::Prev));
-            assert!(!hidden.contains(&ToolbarAction::Fullscreen));
-            assert!(!hidden.contains(&ToolbarAction::Next));
-        }
-        let mut saw_partial = false;
-        for pair in counts.windows(2) {
-            assert!(pair[0] >= pair[1]);
-            let step = pair[0] - pair[1];
-            assert!(step <= 2, "unexpected jump in overflow step: {counts:?}");
-            if pair[0] > 0 && pair[0] < DEMOTION_ORDER.len() {
-                saw_partial = true;
-            }
-        }
-        assert!(
-            saw_partial,
-            "must observe progressive 1-by-1 collapsing: {counts:?}"
-        );
+
+        // Mid-narrow width (`480 pt`): unpinned `Inspector` collapses while default-pinned
+        // `BackToBrowser`, `Prev`, `Fullscreen`, `Next` remain visible!
         let hidden_mid = resolve_toolbar_overflow_count(480.0, &cfg);
         assert!(hidden_mid.contains(&ToolbarAction::Inspector));
-        assert!(
-            !hidden_mid.contains(&ToolbarAction::BackToBrowser),
-            "BackToBrowser should stay protected until narrow overflow"
-        );
+        assert!(!hidden_mid.contains(&ToolbarAction::BackToBrowser));
+        assert!(!hidden_mid.contains(&ToolbarAction::Prev));
+        assert!(!hidden_mid.contains(&ToolbarAction::Fullscreen));
+        assert!(!hidden_mid.contains(&ToolbarAction::Next));
+
+        // Moving `Inspector` into `pinned` keeps `Inspector` visible while unpinned items collapse.
+        cfg.pinned.push(ViewerQuickActionId::Inspector);
+        let hidden_pin = resolve_toolbar_overflow_count(480.0, &cfg);
+        assert!(!hidden_pin.contains(&ToolbarAction::Inspector));
+        assert!(hidden_pin.contains(&ToolbarAction::ReaderOptions));
+
+        // Progressive monotonic collapsing across widths; even pinned items collapse at ultra-narrow widths.
+        let mut counts = Vec::new();
+        for w in (100..=660).step_by(20) {
+            counts.push(resolve_toolbar_overflow_count(w as f32, &cfg).len());
+        }
+        assert!(counts.windows(2).all(|p| p[0] >= p[1]));
+        let hidden_tiny = resolve_toolbar_overflow_count(90.0, &cfg);
+        assert!(hidden_tiny.contains(&ToolbarAction::Prev));
     }
 
     #[test]
-    fn ordered_center_groups_follow_quick_action_order_and_alignment() {
+    fn ordered_center_groups_follow_quick_action_order_without_hardcoded_locks() {
         let cfg = ViewerQuickActionConfig {
             align: QuickToolbarAlign::Right,
             show_left_open: false,
             active: vec![
                 ViewerQuickActionId::OpenFile,
                 ViewerQuickActionId::OpenFolder,
+                ViewerQuickActionId::Separator,
                 ViewerQuickActionId::Inspector,
                 ViewerQuickActionId::Refresh,
                 ViewerQuickActionId::BackToBrowser,
             ],
+            pinned: vec![ViewerQuickActionId::BackToBrowser],
         };
+        assert!(!is_quick_action_visible(ToolbarAction::Prev, &cfg));
+        assert!(!is_quick_action_visible(ToolbarAction::Fullscreen, &cfg));
+        assert!(!is_quick_action_visible(ToolbarAction::Next, &cfg));
         let groups = ordered_center_groups(&cfg, &[]);
+        assert_eq!(groups.len(), 2);
         let flat: Vec<ToolbarAction> = groups.into_iter().flatten().collect();
-        assert_eq!(flat[0], ToolbarAction::Open);
-        assert_eq!(flat[1], ToolbarAction::OpenFolder);
-        assert_eq!(flat[2], ToolbarAction::Inspector);
-        assert_eq!(flat[3], ToolbarAction::Prev);
-        assert_eq!(flat[6], ToolbarAction::Refresh);
-        assert_eq!(flat[7], ToolbarAction::BackToBrowser);
+        assert_eq!(
+            flat,
+            vec![
+                ToolbarAction::Open,
+                ToolbarAction::OpenFolder,
+                ToolbarAction::Inspector,
+                ToolbarAction::Refresh,
+                ToolbarAction::BackToBrowser,
+            ]
+        );
 
         let row = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 32.0));
         let lx = compute_quick_strip_x(row, 40.0, 760.0, 200.0, false, QuickToolbarAlign::Left);
