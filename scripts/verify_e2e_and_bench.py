@@ -474,11 +474,24 @@ def run_scenario_a_and_c_gui(red_png: Path, cyan_jpg: Path, headless_norm: dict)
             f"expected cyan image pixel in center of real screenshot, got RGBA={center_px}"
         )
 
-        # Semantic UI tree verification
+        # Semantic UI tree verification (including Phase 2 Shared + App-local controls)
         rc_tree, tree = ctl(sb, "demo", ["debug", "ui-tree"])
         assert rc_tree == 0
         node_ids = {n["id"] for n in tree["nodes"]}
-        for required_id in ("window-root", "btn-prev", "btn-next", "btn-zoom-in", "btn-zoom-out", "btn-reset-view", "image-viewport", "status-bar"):
+        for required_id in (
+            "window-root",
+            "btn-open",
+            "btn-prev",
+            "btn-next",
+            "btn-zoom-in",
+            "btn-zoom-out",
+            "btn-reset-view",
+            "btn-appearance",
+            "btn-info",
+            "image-viewport",
+            "status-bar",
+            "dpi-badge",
+        ):
             assert required_id in node_ids, f"missing semantic node {required_id} in {node_ids}"
 
         # Real GUI Action Harness: click `btn-next` via injected pointer events -> wraps back to index 0 (red PNG)!
@@ -497,6 +510,15 @@ def run_scenario_a_and_c_gui(red_png: Path, cyan_jpg: Path, headless_norm: dict)
         assert center_red[0] > 180 and center_red[1] < 80 and center_red[2] < 80, (
             f"expected red image pixel after real GUI click on btn-next, got RGBA={center_red}"
         )
+
+        # Phase 2 Inspector toggle via real GUI click -> verify `inspector-panel` appears in UI tree & capture screenshot
+        rc_info, info_ack = ctl(sb, "demo", ["debug", "action", "--target-id", "btn-info", "--action", "click"])
+        assert rc_info == 0 and info_ack["handled"] is True
+        time.sleep(0.08)
+        shot_inspector = ARTIFACTS_DIR / "verified_phase2_inspector.png"
+        assert ctl(sb, "demo", ["debug", "screenshot", "--min-generation", "3", "--output", str(shot_inspector)])[0] == 0
+        rc_tree2, tree2 = ctl(sb, "demo", ["debug", "ui-tree"])
+        assert rc_tree2 == 0 and "inspector-panel" in {n["id"] for n in tree2["nodes"]}
 
         # Scenario C: MCP stdio JSON-RPC 2.0 against live GUI
         mcp_proc = subprocess.Popen(

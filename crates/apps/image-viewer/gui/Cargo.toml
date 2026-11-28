@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true }
+comp-egui-kit = { workspace = true }
 comp-egui-viewport = { workspace = true }
 comp-image = { workspace = true }
 eframe = { workspace = true }
@@ -19,6 +20,7 @@ fw-observe = { workspace = true, features = ["router"] }
 fw-protocol = { workspace = true }
 fw-runtime = { workspace = true }
 fw-storage = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

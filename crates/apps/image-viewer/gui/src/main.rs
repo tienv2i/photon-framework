@@ -1,23 +1,32 @@
-//! Simple desktop GUI verification runner (`photon-image-viewer`) using `eframe` 0.37 (`glow`).
-//!
-//! Intentionally minimal in domain scope for the `0.1-dev` Framework Stage:
-//! displays PNG/JPEG images (fit, zoom, pan, next/previous, error banner) using
-//! the exact same `ViewerCore` as `photon-image-viewer-headless`, while providing
-//! a real OpenGL framebuffer screenshot & semantic UI tree bridge.
+//! Desktop GUI runner (`photon-image-viewer`) built directly on `eframe` 0.37 (`glow`),
+//! composing:
+//! - L1 (`fw-*` via `viewer-host` / `viewer-core`)
+//! - L2 Shared Components (`comp-egui-kit`, `comp-egui-viewport`, `comp-image`)
+//! - L3 App-local Components (`src/components/*`)
+
+mod components;
+mod ui_prefs;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+use comp_egui_kit::{
+    ActiveFontInfo, DpiController, FileFilterSpec, FontManager, PendingDialog, ThemeController,
+};
 use comp_egui_viewport::{
-    GenerationTextureCache, SemanticCollector, ViewportSemanticNode, paint_image_in_canvas,
-    request_viewport_screenshot,
+    GenerationTextureCache, SemanticCollector, ViewportSemanticNode, request_viewport_screenshot,
 };
 use comp_image::{DecodeLimits, encode_png_rgba8};
-use egui::{Color32, Key, PointerButton, RichText};
+use components::{
+    ViewerUiIntent, appearance_popover::render_appearance_popover,
+    canvas_stage::render_canvas_stage, inspector_panel::render_inspector_panel,
+    status_bar::render_status_bar, top_bar::render_top_bar,
+};
+use egui::{Key, PointerButton};
 use fw_observe::{
     DebugRouter, GuiActionRequest, GuiDebugCommand, GuiDebugReceiver, MilestoneTracker, RectBounds,
     ScreenshotArtifact, ScreenshotRequest, SemanticNode, UiTreeReport,
@@ -29,6 +38,7 @@ use fw_protocol::{
 use fw_runtime::CoreHandle;
 use fw_storage::{AppPaths, Journal, now_ms, sanitize_instance_id, write_bytes_atomically};
 use tokio::sync::{oneshot, watch};
+use ui_prefs::ViewerUiPrefs;
 use viewer_core::{ActiveDecodedFrame, ViewerCore};
 use viewer_host::{HostLaunchConfig, StartedViewerHost};
 use viewer_protocol::{LoadStatus, ViewerCommand, ViewerState};
@@ -79,6 +89,12 @@ struct ViewerEguiApp {
     debug_rx: GuiDebugReceiver,
     milestones: MilestoneTracker,
     paths: AppPaths,
+    prefs: ViewerUiPrefs,
+    dpi_ctl: DpiController,
+    font_mgr: FontManager,
+    active_font: ActiveFontInfo,
+    theme_ctl: ThemeController,
+    open_dialog: PendingDialog<Vec<PathBuf>>,
     tex_cache: GenerationTextureCache,
     semantics: SemanticCollector,
     last_nodes: Vec<ViewportSemanticNode>,
@@ -108,6 +124,43 @@ impl ViewerEguiApp {
                 let _ = journal.record_dispatch(&env, &resp);
             }
         });
+    }
+
+    fn apply_intents(&mut self, ctx: &egui::Context, intents: Vec<ViewerUiIntent>) {
+        for intent in intents {
+            match intent {
+                ViewerUiIntent::OpenDialogRequested => {
+                    let start_dir = self
+                        .state_rx
+                        .borrow()
+                        .current_path
+                        .as_deref()
+                        .and_then(|p| Path::new(p).parent())
+                        .map(Path::to_path_buf);
+                    let _ = self.open_dialog.open_files(
+                        ctx,
+                        "Open Images",
+                        start_dir,
+                        vec![FileFilterSpec::new(
+                            "Images (PNG, JPEG)",
+                            &["png", "jpg", "jpeg"],
+                        )],
+                    );
+                }
+                ViewerUiIntent::Domain(cmd) => self.submit_command(cmd),
+                ViewerUiIntent::ToggleAppearance => {
+                    self.prefs.show_appearance_popover = !self.prefs.show_appearance_popover;
+                }
+                ViewerUiIntent::ToggleInspector => {
+                    self.prefs.show_inspector = !self.prefs.show_inspector;
+                    self.prefs.save(&self.paths.ui_state_file());
+                }
+                ViewerUiIntent::QuitRequested => {
+                    let _ = self.quit_tx.send(true);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
     }
 
     fn drain_debug_channel(&mut self) {
@@ -348,23 +401,65 @@ impl eframe::App for ViewerEguiApp {
 
         self.drain_debug_channel();
 
+        // Poll non-blocking native Open Files dialog result
+        if let Some(selected_paths) = self.open_dialog.poll()
+            && !selected_paths.is_empty()
+        {
+            let paths: Vec<String> = selected_paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            let cmd = if paths.len() == 1 {
+                ViewerCommand::Open {
+                    path: paths[0].clone(),
+                }
+            } else {
+                ViewerCommand::OpenFiles { paths }
+            };
+            self.submit_command(cmd);
+        }
+
+        // Synchronize Shared GUI Kit: DPI/Anti-Double-Scale -> System/Builtin Fonts -> Studio Theme
+        let scale_state = self
+            .dpi_ctl
+            .sync(&ctx, self.prefs.ui_scale_pct, self.prefs.font_scale_pct)
+            .clone();
+        self.active_font = self
+            .font_mgr
+            .sync(&ctx, scale_state.desktop, self.prefs.font_choice);
+        self.theme_ctl.sync(
+            &ctx,
+            self.prefs.theme_mode,
+            scale_state.effective_font_scale,
+            &self.active_font.egui_family,
+        );
+
+        let mut intents = Vec::new();
+
         // Keyboard shortcuts
         ctx.input(|input| {
             if input.key_pressed(Key::ArrowRight) {
-                self.submit_command(ViewerCommand::Next);
+                intents.push(ViewerUiIntent::Domain(ViewerCommand::Next));
             } else if input.key_pressed(Key::ArrowLeft) {
-                self.submit_command(ViewerCommand::Previous);
+                intents.push(ViewerUiIntent::Domain(ViewerCommand::Previous));
             } else if input.key_pressed(Key::Equals) || input.key_pressed(Key::Plus) {
-                self.submit_command(ViewerCommand::ZoomBy { factor: 1.25 });
+                intents.push(ViewerUiIntent::Domain(ViewerCommand::ZoomBy {
+                    factor: 1.25,
+                }));
             } else if input.key_pressed(Key::Minus) {
-                self.submit_command(ViewerCommand::ZoomBy { factor: 0.8 });
+                intents.push(ViewerUiIntent::Domain(ViewerCommand::ZoomBy {
+                    factor: 0.8,
+                }));
             } else if input.key_pressed(Key::Num0) || input.key_pressed(Key::R) {
-                self.submit_command(ViewerCommand::ResetView);
+                intents.push(ViewerUiIntent::Domain(ViewerCommand::ResetView));
+            } else if input.key_pressed(Key::I) && !input.modifiers.command {
+                intents.push(ViewerUiIntent::ToggleInspector);
+            } else if input.modifiers.command && input.key_pressed(Key::O) {
+                intents.push(ViewerUiIntent::OpenDialogRequested);
             } else if input.key_pressed(Key::Escape)
                 || (input.modifiers.command && input.key_pressed(Key::Q))
             {
-                let _ = self.quit_tx.send(true);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                intents.push(ViewerUiIntent::QuitRequested);
             }
         });
 
@@ -391,227 +486,49 @@ impl eframe::App for ViewerEguiApp {
             value: state.current_path.clone(),
         });
 
-        // Top verification toolbar
-        egui::Panel::top("viewer_toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let has_playlist = !state.playlist.is_empty();
-                let prev_btn = ui.add_enabled(has_playlist, egui::Button::new("◀ Prev"));
-                self.semantics.record_response(
-                    "btn-prev",
-                    "button",
-                    "Previous Image",
-                    &prev_btn,
-                    false,
-                    None,
-                );
-                if prev_btn.clicked() {
-                    self.submit_command(ViewerCommand::Previous);
-                }
+        // 1. Top outer panel
+        render_top_bar(
+            ui,
+            &state,
+            &self.prefs,
+            self.open_dialog.is_open(),
+            &mut self.semantics,
+            &mut intents,
+        );
 
-                let next_btn = ui.add_enabled(has_playlist, egui::Button::new("Next ▶"));
-                self.semantics.record_response(
-                    "btn-next",
-                    "button",
-                    "Next Image",
-                    &next_btn,
-                    false,
-                    None,
-                );
-                if next_btn.clicked() {
-                    self.submit_command(ViewerCommand::Next);
-                }
+        // 2. Bottom outer panel
+        render_status_bar(ui, &state, &scale_state, &mut self.semantics);
 
-                ui.separator();
-
-                let z_out = ui.button("Zoom -");
-                self.semantics.record_response(
-                    "btn-zoom-out",
-                    "button",
-                    "Zoom Out",
-                    &z_out,
-                    false,
-                    None,
-                );
-                if z_out.clicked() {
-                    self.submit_command(ViewerCommand::ZoomBy { factor: 0.8 });
-                }
-
-                let z_in = ui.button("Zoom +");
-                self.semantics.record_response(
-                    "btn-zoom-in",
-                    "button",
-                    "Zoom In",
-                    &z_in,
-                    false,
-                    None,
-                );
-                if z_in.clicked() {
-                    self.submit_command(ViewerCommand::ZoomBy { factor: 1.25 });
-                }
-
-                let reset = ui.button("Fit / Reset");
-                self.semantics.record_response(
-                    "btn-reset-view",
-                    "button",
-                    "Reset View",
-                    &reset,
-                    state.fit_to_window && (state.zoom - 1.0).abs() < 1e-3,
-                    Some(format!("{:.2}", state.zoom)),
-                );
-                if reset.clicked() {
-                    self.submit_command(ViewerCommand::ResetView);
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let quit_btn = ui.button("Quit");
-                    self.semantics
-                        .record_response("btn-quit", "button", "Quit", &quit_btn, false, None);
-                    if quit_btn.clicked() {
-                        let _ = self.quit_tx.send(true);
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
-            });
-        });
-
-        // Bottom status bar
-        egui::Panel::bottom("viewer_status").show(ui, |ui| {
-            let summary = match (&state.current_path, state.load_status, &state.image_info) {
-                (Some(path), LoadStatus::Ready, Some(info)) => format!(
-                    "[{}/{}] {} — {}x{} ({}) — zoom {:.0}%",
-                    state.current_index.unwrap_or(0) + 1,
-                    state.playlist.len(),
-                    path,
-                    info.width,
-                    info.height,
-                    info.format,
-                    state.zoom * 100.0
-                ),
-                (Some(path), LoadStatus::Loading, _) => format!("Loading {path}..."),
-                (Some(path), LoadStatus::Error, _) => format!(
-                    "Error loading {path}: {}",
-                    state
-                        .last_error
-                        .as_ref()
-                        .map(|e| format!("{} ({})", e.message, e.code))
-                        .unwrap_or_else(|| "unknown error".to_owned())
-                ),
-                _ => "Idle — pass PNG/JPEG paths or use photon-image-viewerctl open <file>"
-                    .to_owned(),
-            };
-            let lbl = ui.label(&summary);
-            self.semantics.record_response(
-                "status-bar",
-                "status",
-                "Viewer Status",
-                &lbl,
-                false,
-                Some(summary),
+        // 3. Optional right outer Inspector panel (before CentralPanel per egui layout order!)
+        if self.prefs.show_inspector {
+            render_inspector_panel(
+                ui,
+                &state,
+                &scale_state,
+                &self.active_font,
+                &mut self.semantics,
             );
-        });
+        }
 
-        // Central image viewport
-        let mut painted_generation = self.rendered_generation;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::from_rgb(20, 22, 26)))
-            .show(ui, |ui| {
-                let avail = ui.available_size();
-                let (canvas_rect, resp) =
-                    ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
+        // 4. Central image viewport (always last among panels!)
+        let painted_generation = render_canvas_stage(
+            ui,
+            &state,
+            active_frame.as_ref(),
+            &mut self.tex_cache,
+            &mut self.semantics,
+            &mut intents,
+            self.rendered_generation,
+        );
 
-                if resp.dragged() {
-                    let delta = resp.drag_delta();
-                    if delta.length_sq() > 0.0 {
-                        self.submit_command(ViewerCommand::PanBy {
-                            dx: delta.x,
-                            dy: delta.y,
-                        });
-                    }
-                }
+        // 5. Floating Appearance & Scaling popover window
+        if render_appearance_popover(&ctx, &mut self.prefs) {
+            self.prefs.save(&self.paths.ui_state_file());
+        }
 
-                match state.load_status {
-                    LoadStatus::Ready => {
-                        if let Some(frame_data) = &active_frame
-                            && frame_data.content_generation == state.content_generation
-                        {
-                            let tex = self.tex_cache.get_or_upload(
-                                &ctx,
-                                "active-viewer-image",
-                                frame_data.content_generation,
-                                [frame_data.image.width, frame_data.image.height],
-                                &frame_data.image.rgba8,
-                            );
-                            let _tf = paint_image_in_canvas(
-                                ui.painter(),
-                                canvas_rect,
-                                tex,
-                                [frame_data.image.width, frame_data.image.height],
-                                state.zoom,
-                                [state.pan_x, state.pan_y],
-                                state.fit_to_window,
-                            );
-                            painted_generation = frame_data.content_generation;
-                        }
-                    }
-                    LoadStatus::Error => {
-                        self.tex_cache.clear();
-                        painted_generation = state.content_generation;
-                        ui.painter()
-                            .rect_filled(canvas_rect, 0.0, Color32::from_rgb(36, 18, 22));
-                        let msg = state
-                            .last_error
-                            .as_ref()
-                            .map(|e| format!("Cannot display image ({})\n{}", e.code, e.message))
-                            .unwrap_or_else(|| "Cannot display image".to_owned());
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_rect), |ui| {
-                            ui.centered_and_justified(|ui| {
-                                ui.label(
-                                    RichText::new(msg)
-                                        .color(Color32::from_rgb(255, 150, 150))
-                                        .size(15.0),
-                                );
-                            });
-                        });
-                    }
-                    LoadStatus::Idle => {
-                        self.tex_cache.clear();
-                        painted_generation = state.content_generation;
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_rect), |ui| {
-                            ui.centered_and_justified(|ui| {
-                                ui.label(
-                                    RichText::new(
-                                        "Photon Image Viewer — 0.1-dev (Framework Verification)",
-                                    )
-                                    .color(Color32::GRAY),
-                                );
-                            });
-                        });
-                    }
-                    LoadStatus::Loading => {
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_rect), |ui| {
-                            ui.centered_and_justified(|ui| {
-                                ui.label(
-                                    RichText::new("Decoding image...").color(Color32::LIGHT_GRAY),
-                                );
-                            });
-                        });
-                    }
-                }
-
-                self.semantics.push(ViewportSemanticNode {
-                    id: "image-viewport".to_owned(),
-                    role: "canvas".to_owned(),
-                    label: "Image Viewport".to_owned(),
-                    rect: Some(canvas_rect),
-                    enabled: true,
-                    selected: false,
-                    visible: true,
-                    value: state
-                        .image_info
-                        .as_ref()
-                        .map(|i| format!("{}x{} zoom={:.2}", i.width, i.height, state.zoom)),
-                });
-            });
+        if !intents.is_empty() {
+            self.apply_intents(&ctx, intents);
+        }
 
         self.frame_id += 1;
         if state.load_status != LoadStatus::Loading {
@@ -622,7 +539,16 @@ impl eframe::App for ViewerEguiApp {
 
         if self.frame_id == 1 {
             let ms = self.milestones.mark_gui_frame_ready();
-            tracing::info!(target: "viewer::perf", elapsed_ms = ms, "gui_frame_ready");
+            tracing::info!(
+                target: "viewer::perf",
+                elapsed_ms = ms,
+                desktop = scale_state.desktop.as_str(),
+                backend = scale_state.backend.as_str(),
+                native_ppp = scale_state.native_pixels_per_point,
+                effective_ppp = scale_state.effective_pixels_per_point,
+                font = %self.active_font.resolved_family_label,
+                "gui_frame_ready"
+            );
         }
 
         self.fulfill_ui_trees();
@@ -631,7 +557,6 @@ impl eframe::App for ViewerEguiApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Cancel any outstanding debug waiters cleanly on window exit
         for item in self.pending_screenshots.drain(..) {
             let _ = item.reply.send(Err(ProtocolError::new(
                 ERR_TARGET_UNAVAILABLE,
@@ -704,7 +629,6 @@ fn main() -> ExitCode {
         }
     };
 
-    // Wake GUI repaint strictly on state/frame/quit changes (repaint on demand, zero busy-wait!)
     let mut state_watch = host.core.subscribe_state();
     let mut frame_watch = host.frames.subscribe();
     let mut quit_watch = host.quit_rx.clone();
@@ -736,6 +660,8 @@ fn main() -> ExitCode {
     let app_quit_tx = host.quit_tx.clone();
     let app_milestones = host.milestones.clone();
     let app_paths = host.paths.clone();
+    let initial_prefs = ViewerUiPrefs::load(&app_paths.ui_state_file());
+    let dpi_ctl = DpiController::detect_host();
     let rt_handle = rt.handle().clone();
 
     let options = eframe::NativeOptions {
@@ -751,10 +677,23 @@ fn main() -> ExitCode {
         "Photon Image Viewer",
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
             if let Ok(mut g) = egui_ctx_slot.lock() {
                 *g = Some(cc.egui_ctx.clone());
             }
+            let mut font_mgr = FontManager::new(true);
+            let active_font = font_mgr.sync(
+                &cc.egui_ctx,
+                dpi_ctl.probe().desktop,
+                initial_prefs.font_choice,
+            );
+            let mut theme_ctl = ThemeController::new();
+            theme_ctl.sync(
+                &cc.egui_ctx,
+                initial_prefs.theme_mode,
+                1.0,
+                &active_font.egui_family,
+            );
+
             Ok(Box::new(ViewerEguiApp {
                 rt_handle,
                 core: app_core,
@@ -766,6 +705,12 @@ fn main() -> ExitCode {
                 debug_rx,
                 milestones: app_milestones,
                 paths: app_paths,
+                prefs: initial_prefs,
+                dpi_ctl,
+                font_mgr,
+                active_font,
+                theme_ctl,
+                open_dialog: PendingDialog::new(),
                 tex_cache: GenerationTextureCache::new(),
                 semantics: SemanticCollector::new(),
                 last_nodes: Vec::new(),

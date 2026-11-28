@@ -1,0 +1,18 @@
+[package]
+name = "comp-egui-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["system-fonts", "native-dialogs"]
+system-fonts = ["dep:egui_system_font_provider", "dep:fontique"]
+native-dialogs = ["dep:rfd"]
+
+[dependencies]
+egui = { workspace = true }
+egui_system_font_provider = { workspace = true, optional = true }
+fontique = { workspace = true, optional = true }
+rfd = { workspace = true, optional = true }
+serde = { workspace = true }

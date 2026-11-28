@@ -13,6 +13,7 @@ members = [
     # L2: optional shared components (non-GUI & direct toolkit helpers)
     "crates/components/comp-image",
     "crates/components/comp-egui-viewport",
+    "crates/components/comp-egui-kit",
     # L3: verification & product applications (Phase 1: lightweight Image Viewer)
     "crates/apps/image-viewer/protocol",
     "crates/apps/image-viewer/core",
@@ -46,6 +47,7 @@ fw-automation = { path = "crates/framework/fw-automation" }
 # L2: shared components
 comp-image = { path = "crates/components/comp-image" }
 comp-egui-viewport = { path = "crates/components/comp-egui-viewport" }
+comp-egui-kit = { path = "crates/components/comp-egui-kit" }
 
 # L3: image-viewer packages
 viewer-protocol = { path = "crates/apps/image-viewer/protocol" }
@@ -56,8 +58,11 @@ viewer-host = { path = "crates/apps/image-viewer/host" }
 clap = { version = "4", features = ["derive", "env"] }
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
 egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
+egui_system_font_provider = "0.37.0"
+fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 libc = "0.2"
+rfd = "0.18"
 schemars = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

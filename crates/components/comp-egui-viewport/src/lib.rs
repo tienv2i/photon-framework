@@ -182,7 +182,7 @@ impl SemanticCollector {
     }
 }
 
-/// Paint a subtle checkerboard + image texture inside `canvas_rect`, returning the painted rect.
+/// Paint a backdrop + image texture inside `canvas_rect`, returning the painted rect.
 pub fn paint_image_in_canvas(
     painter: &egui::Painter,
     canvas_rect: Rect,
@@ -192,7 +192,31 @@ pub fn paint_image_in_canvas(
     pan: [f32; 2],
     fit_to_window: bool,
 ) -> ViewportTransform {
-    painter.rect_filled(canvas_rect, 0.0, Color32::from_rgb(20, 22, 26));
+    paint_image_in_canvas_with_bg(
+        painter,
+        canvas_rect,
+        texture,
+        image_size,
+        zoom,
+        pan,
+        fit_to_window,
+        Color32::from_rgb(0x10, 0x12, 0x14),
+    )
+}
+
+/// Paint a custom `backdrop` + image texture inside `canvas_rect`, returning the painted rect.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_image_in_canvas_with_bg(
+    painter: &egui::Painter,
+    canvas_rect: Rect,
+    texture: &TextureHandle,
+    image_size: [u32; 2],
+    zoom: f32,
+    pan: [f32; 2],
+    fit_to_window: bool,
+    backdrop: Color32,
+) -> ViewportTransform {
+    painter.rect_filled(canvas_rect, 0.0, backdrop);
     let tf = compute_viewport_transform(canvas_rect, image_size, zoom, pan, fit_to_window);
     let clipped = painter.with_clip_rect(canvas_rect);
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
