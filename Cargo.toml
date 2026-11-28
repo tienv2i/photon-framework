@@ -12,6 +12,7 @@ members = [
     "crates/framework/fw-automation",
     # L2: optional shared components (non-GUI & direct toolkit helpers)
     "crates/components/comp-image",
+    "crates/components/comp-dir-scan",
     "crates/components/comp-egui-viewport",
     "crates/components/comp-egui-kit",
     # L3: verification & product applications (Phase 1: lightweight Image Viewer)
@@ -46,6 +47,7 @@ fw-automation = { path = "crates/framework/fw-automation" }
 
 # L2: shared components
 comp-image = { path = "crates/components/comp-image" }
+comp-dir-scan = { path = "crates/components/comp-dir-scan" }
 comp-egui-viewport = { path = "crates/components/comp-egui-viewport" }
 comp-egui-kit = { path = "crates/components/comp-egui-kit" }
 

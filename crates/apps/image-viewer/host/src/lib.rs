@@ -1,5 +1,6 @@
-//! Shared host setup, `(app_id, profile, instance_id)` isolation, IPC server wiring,
-//! OS signal handling, and cooperative shutdown coordinator for Viewer runners.
+//! Shared host setup, `(app_id, profile, instance_id)` isolation, independent per-app
+//! configuration (`ViewerConfig` / `ViewerUiState`), IPC server wiring, OS signal handling,
+//! and cooperative shutdown coordinator for Viewer runners.
 //!
 //! Zero GUI dependencies — shared identically by `viewer-headless` and `viewer-gui`.
 
@@ -19,12 +20,19 @@ use fw_observe::{
 use fw_protocol::{ClientKind, Envelope, PROTOCOL_VERSION};
 use fw_runtime::{CoreHandle, CoreRuntime, RuntimeOptions};
 use fw_shell::{InstanceRecord, InstanceRegistrationGuard, acquire_launch_lock, register_instance};
-use fw_storage::{AppBranding, AppIdentity, AppPaths, Journal, Profile};
+use fw_storage::{
+    AppBranding, AppIdentity, AppPaths, Journal, Profile, load_json_or_recover,
+    write_json_atomically,
+};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use viewer_core::{SharedFrameStore, ViewerCore};
+use viewer_core::io_admission::VolumeIoGate;
+use viewer_core::{
+    FilmstripDiagnosticsSlot, RealDirectoryScanner, SharedFrameStore, ViewerCore, ViewerCoreOptions,
+};
 use viewer_protocol::{
-    VIEWER_APP_ID_BASE, VIEWER_APP_SLUG, VIEWER_DISPLAY_NAME, VIEWER_ENV_PREFIX, ViewerCommand,
+    IoModeSetting, VIEWER_APP_ID_BASE, VIEWER_APP_SLUG, VIEWER_DISPLAY_NAME, VIEWER_ENV_PREFIX,
+    ViewerCommand, ViewerConfig, ViewerUiState,
 };
 
 pub const VIEWER_LOG_PREFIX: &str = "viewer.jsonl";
@@ -56,19 +64,82 @@ pub fn resolve_viewer_identity(
     Ok((identity, paths))
 }
 
+/// Resolve the active `config.json` path following precedence:
+/// explicit `--config` -> `PHOTON_VIEWER_CONFIG` -> per-instance `config.json` (if present)
+/// -> shared app `config.json`.
+pub fn resolve_viewer_config_path(paths: &AppPaths, explicit_config: Option<&Path>) -> PathBuf {
+    if let Some(p) = explicit_config {
+        return p.to_path_buf();
+    }
+    if let Ok(env_cfg) = std::env::var(format!("{VIEWER_ENV_PREFIX}_CONFIG"))
+        && !env_cfg.trim().is_empty()
+    {
+        return PathBuf::from(env_cfg);
+    }
+    let inst_cfg = paths.config_file();
+    if inst_cfg.is_file() {
+        return inst_cfg;
+    }
+    paths.shared_app_config_file()
+}
+
+pub fn load_viewer_config(path: &Path) -> ViewerConfig {
+    let (cfg, _) = load_json_or_recover(
+        path,
+        "viewer_config",
+        |loaded: ViewerConfig| {
+            let clean = loaded.clone().sanitized();
+            let changed = clean != loaded;
+            (clean, changed)
+        },
+        ViewerConfig::default,
+    );
+    cfg
+}
+
+pub fn save_viewer_config(cfg: &ViewerConfig, path: &Path) -> std::io::Result<()> {
+    write_json_atomically(&cfg.clone().sanitized(), path)
+}
+
+pub fn load_viewer_ui_state(path: &Path, cfg: &ViewerConfig) -> ViewerUiState {
+    let fallback_cfg = cfg.clone();
+    let (state, _) = load_json_or_recover(
+        path,
+        "viewer_ui_state",
+        |loaded: ViewerUiState| {
+            let clean = loaded.clone().sanitized();
+            let changed = clean != loaded;
+            (clean, changed)
+        },
+        move || ViewerUiState::from_config_defaults(&fallback_cfg),
+    );
+    state
+}
+
+pub fn save_viewer_ui_state(state: &ViewerUiState, path: &Path) {
+    let _ = write_json_atomically(&state.clone().sanitized(), path);
+}
+
 pub struct HostLaunchConfig {
     pub profile: Option<String>,
     pub sandbox_dir: Option<PathBuf>,
     pub instance: String,
     pub mode: String,
+    pub config_path: Option<PathBuf>,
+    pub max_dimension_override: Option<u32>,
+    pub io_mode_override: Option<IoModeSetting>,
     pub initial_files: Vec<String>,
-    pub limits: DecodeLimits,
     pub with_stderr_log: bool,
+    pub filmstrip_diag: Option<FilmstripDiagnosticsSlot>,
 }
 
 pub struct StartedViewerHost {
     pub identity: AppIdentity,
     pub paths: AppPaths,
+    pub config_file_path: PathBuf,
+    pub config: ViewerConfig,
+    pub limits: DecodeLimits,
+    pub io_gate: Arc<VolumeIoGate>,
     pub core: CoreHandle<ViewerCore>,
     pub frames: SharedFrameStore,
     pub milestones: MilestoneTracker,
@@ -96,6 +167,23 @@ impl StartedViewerHost {
         paths
             .ensure_runtime_dirs()
             .map_err(|e| format!("failed to prepare runtime directories: {e}"))?;
+
+        let config_file_path = resolve_viewer_config_path(&paths, cfg.config_path.as_deref());
+        let mut viewer_cfg = load_viewer_config(&config_file_path);
+        if let Some(max_dim) = cfg.max_dimension_override {
+            viewer_cfg.decode.max_dimension = max_dim;
+            viewer_cfg.decode.max_pixels = u64::from(max_dim) * u64::from(max_dim);
+        }
+        if let Some(io_mode) = cfg.io_mode_override {
+            viewer_cfg.io.mode = io_mode;
+        }
+        viewer_cfg = viewer_cfg.sanitized();
+
+        let limits = DecodeLimits {
+            max_file_bytes: viewer_cfg.decode.max_file_bytes,
+            max_dimension: viewer_cfg.decode.max_dimension,
+            max_pixels: viewer_cfg.decode.max_pixels,
+        };
 
         // Claim exclusive launch lock across socket check + registration + bind
         let _launch_lock = acquire_launch_lock(&paths.socket_path, Duration::from_secs(3))
@@ -129,7 +217,9 @@ impl StartedViewerHost {
             mode = %cfg.mode,
             boot_id = milestones.boot_id(),
             socket = %paths.socket_path.display(),
-            "starting verification viewer host"
+            config_file = %config_file_path.display(),
+            io_mode = viewer_cfg.io.mode.as_str(),
+            "starting viewer host"
         );
 
         let journal = Arc::new(
@@ -143,6 +233,7 @@ impl StartedViewerHost {
         );
 
         let frames = SharedFrameStore::new();
+        let io_gate = VolumeIoGate::new(viewer_cfg.io.clone());
         let ms_hook = milestones.clone();
         let settled_hook: viewer_core::ContentSettledHook =
             Arc::new(move |generation, maybe_err| {
@@ -158,19 +249,34 @@ impl StartedViewerHost {
                 );
             });
 
-        let viewer_core = ViewerCore::new(cfg.limits, frames.clone(), Some(settled_hook));
+        let viewer_core = ViewerCore::with_options(
+            ViewerCoreOptions {
+                config: viewer_cfg.clone(),
+                limits_override: Some(limits),
+                io_gate: io_gate.clone(),
+                scanner: Arc::new(RealDirectoryScanner),
+                filmstrip_diag: cfg.filmstrip_diag,
+            },
+            frames.clone(),
+            Some(settled_hook),
+        );
         let core = CoreRuntime::spawn_on(rt_handle, viewer_core, RuntimeOptions::default());
         let core_ms = milestones.mark_core_ready();
         tracing::info!(target: "viewer::perf", elapsed_ms = core_ms, "core_ready");
 
         if !cfg.initial_files.is_empty() {
-            let env = Envelope::new(
-                "boot-open-files",
-                ClientKind::Cli,
+            // Single-file launch uses zero-wait `Open` + background sibling folder scan;
+            // explicit multi-file launch uses `OpenFiles` without enumerating parent folders.
+            let boot_cmd = if cfg.initial_files.len() == 1 {
+                ViewerCommand::Open {
+                    path: cfg.initial_files[0].clone(),
+                }
+            } else {
                 ViewerCommand::OpenFiles {
                     paths: cfg.initial_files,
-                },
-            );
+                }
+            };
+            let env = Envelope::new("boot-open-files", ClientKind::Cli, boot_cmd);
             let core_boot = core.clone();
             let journal_boot = journal.clone();
             rt_handle.block_on(async move {
@@ -262,6 +368,7 @@ impl StartedViewerHost {
         let sig_quit = quit_tx.clone();
         let sig_ms = milestones.clone();
         let sig_router = debug_router;
+        let sig_gate = io_gate.clone();
         let signal_task = rt_handle.spawn(async move {
             #[cfg(unix)]
             {
@@ -279,6 +386,7 @@ impl StartedViewerHost {
                 }
                 sig_ms.mark_shutting_down();
                 sig_router.mark_shutting_down();
+                sig_gate.mark_shutting_down();
                 let _ = sig_quit.send(true);
             }
             #[cfg(not(unix))]
@@ -286,6 +394,7 @@ impl StartedViewerHost {
                 if tokio::signal::ctrl_c().await.is_ok() {
                     sig_ms.mark_shutting_down();
                     sig_router.mark_shutting_down();
+                    sig_gate.mark_shutting_down();
                     let _ = sig_quit.send(true);
                 }
             }
@@ -294,6 +403,10 @@ impl StartedViewerHost {
         Ok(Self {
             identity,
             paths,
+            config_file_path,
+            config: viewer_cfg,
+            limits,
+            io_gate,
             core,
             frames,
             milestones,
@@ -310,6 +423,7 @@ impl StartedViewerHost {
     /// Cooperative bounded shutdown shared across CLI `quit`, GUI close, and OS signals.
     pub async fn shutdown(mut self) {
         self.milestones.mark_shutting_down();
+        self.io_gate.mark_shutting_down();
         let _ = self.quit_tx.send(true);
         self.signal_task.abort();
 

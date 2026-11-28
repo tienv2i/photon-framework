@@ -1,30 +1,63 @@
-//! Authoritative `ViewerCore` domain state machine and bounded background decode pipeline.
+//! Authoritative `ViewerCore` domain state machine, zero-wait single-file open,
+//! cooperative background `name-first` sibling scan, adaptive `VolumeIoGate`, and
+//! bounded directional prefetch.
 //!
-//! Shared identically by both `viewer-headless` and `viewer-gui`.
-//! Pixel buffers (`Arc<Vec<u8>>`) live in an in-process `SharedFrameStore` and are never
-//! serialized into JSON snapshots or journals.
+//! Shared identically by both `viewer-headless` and `viewer-gui` (`0%` GUI dependencies).
 
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+pub mod io_admission;
 
-use comp_image::{DecodeLimits, DecodedImage, ImageCodecError, decode_rgba8};
-use fw_protocol::{CommandResponse, ERR_INVALID_REQUEST, Envelope, ProtocolError};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Instant;
+
+use comp_dir_scan::{
+    ScanError, ScanOptions, ScannedFile, compare_natural_paths, scan_default_images,
+};
+use comp_image::{DecodeLimits, DecodedImage, ImageCodecError, decode_rgba8_with_options};
+use fw_protocol::{CommandResponse, ERR_INVALID_REQUEST, ERR_UNSUPPORTED, Envelope, ProtocolError};
 use fw_runtime::{AppCore, RuntimeContext};
-use tokio::sync::{Semaphore, watch};
+use io_admission::{BackgroundWorkKind, VolumeIoGate};
+use tokio::sync::watch;
 use viewer_protocol::{
-    ImageSummary, LoadStatus, ViewerCommand, ViewerEvent, ViewerQuery, ViewerState,
-    protocol_schemas,
+    FilmstripDiagnostics, ImageSummary, LoadStatus, ViewerCommand, ViewerConfig, ViewerEvent,
+    ViewerQuery, ViewerState, protocol_schemas,
 };
 
 pub const MIN_ZOOM: f32 = 0.05;
 pub const MAX_ZOOM: f32 = 64.0;
-pub const DEFAULT_DECODE_CONCURRENCY: usize = 2;
+
+/// Pluggable directory scanner so deterministic tests can hold enumeration behind a barrier
+/// while proving that the foreground main image decodes and renders with zero scan wait.
+pub trait DirectoryScanner: Send + Sync {
+    fn scan_siblings(&self, dir: &Path, cancel: &AtomicBool)
+    -> Result<Vec<ScannedFile>, ScanError>;
+}
+
+pub struct RealDirectoryScanner;
+
+impl DirectoryScanner for RealDirectoryScanner {
+    fn scan_siblings(
+        &self,
+        dir: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<ScannedFile>, ScanError> {
+        scan_default_images(dir, ScanOptions::default(), cancel)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlaylistEntry {
+    pub id: u64,
+    pub path: PathBuf,
+    pub display_path: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct ActiveDecodedFrame {
     pub content_generation: u64,
     pub revision: u64,
+    pub item_id: Option<u64>,
     pub path: String,
     pub image: DecodedImage,
 }
@@ -67,22 +100,95 @@ impl Default for SharedFrameStore {
 pub enum ViewerCustomMsg {
     DecodeCompleted {
         job_id: u64,
-        path: String,
+        item_id: u64,
+        path: PathBuf,
+        display_path: String,
+        elapsed_ms: f64,
+        volume_id: u64,
         result: Result<DecodedImage, ImageCodecError>,
+    },
+    DirectoryScanCompleted {
+        collection_epoch: u64,
+        anchor_item_id: u64,
+        anchor_path: PathBuf,
+        anchor_display: String,
+        result: Result<Vec<ScannedFile>, String>,
+    },
+    PrefetchCompleted {
+        collection_epoch: u64,
+        path: PathBuf,
+        image: DecodedImage,
     },
 }
 
 pub type ContentSettledHook = Arc<dyn Fn(u64, Option<&ProtocolError>) + Send + Sync>;
+pub type FilmstripDiagnosticsSlot = Arc<RwLock<FilmstripDiagnostics>>;
+
+pub struct ViewerCoreOptions {
+    pub config: ViewerConfig,
+    pub limits_override: Option<DecodeLimits>,
+    pub io_gate: Arc<VolumeIoGate>,
+    pub scanner: Arc<dyn DirectoryScanner>,
+    pub filmstrip_diag: Option<FilmstripDiagnosticsSlot>,
+}
+
+impl Default for ViewerCoreOptions {
+    fn default() -> Self {
+        let config = ViewerConfig::default();
+        let io_gate = VolumeIoGate::new(config.io.clone());
+        Self {
+            config,
+            limits_override: None,
+            io_gate,
+            scanner: Arc::new(RealDirectoryScanner),
+            filmstrip_diag: None,
+        }
+    }
+}
+
+struct PendingDecodeJob {
+    job_id: u64,
+    item_id: u64,
+    path: PathBuf,
+    display_path: String,
+}
+
+struct PendingScanJob {
+    collection_epoch: u64,
+    anchor_item_id: u64,
+    anchor_path: PathBuf,
+    anchor_display: String,
+    parent_dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+}
 
 pub struct ViewerCore {
     state: ViewerState,
+    entries: Vec<PlaylistEntry>,
+    next_item_id: u64,
+    config: ViewerConfig,
     limits: DecodeLimits,
+    io_gate: Arc<VolumeIoGate>,
+    scanner: Arc<dyn DirectoryScanner>,
+    filmstrip_diag: Option<FilmstripDiagnosticsSlot>,
     frames: SharedFrameStore,
-    decode_sem: Arc<Semaphore>,
     latest_job_id: Arc<AtomicU64>,
-    pending_decode: Option<(u64, String)>,
+    pending_decode: Option<PendingDecodeJob>,
+    pending_scan: Option<PendingScanJob>,
+    active_scan_cancel: Option<Arc<AtomicBool>>,
+    prefetch_cancel: Option<Arc<AtomicBool>>,
+    prefetch_slot: Option<(u64, PathBuf, DecodedImage)>,
+    pending_prefetch_target: Option<(u64, PathBuf)>,
+    nav_step_dir: isize,
     stale_drops: u64,
     on_content_settled: Option<ContentSettledHook>,
+}
+
+impl Drop for ViewerCore {
+    fn drop(&mut self) {
+        self.cancel_background_work();
+        self.io_gate.mark_shutting_down();
+    }
 }
 
 impl ViewerCore {
@@ -91,13 +197,42 @@ impl ViewerCore {
         frames: SharedFrameStore,
         on_content_settled: Option<ContentSettledHook>,
     ) -> Self {
+        let opts = ViewerCoreOptions {
+            limits_override: Some(limits),
+            ..ViewerCoreOptions::default()
+        };
+        Self::with_options(opts, frames, on_content_settled)
+    }
+
+    pub fn with_options(
+        opts: ViewerCoreOptions,
+        frames: SharedFrameStore,
+        on_content_settled: Option<ContentSettledHook>,
+    ) -> Self {
+        let config = opts.config.sanitized();
+        let limits = opts.limits_override.unwrap_or(DecodeLimits {
+            max_file_bytes: config.decode.max_file_bytes,
+            max_dimension: config.decode.max_dimension,
+            max_pixels: config.decode.max_pixels,
+        });
         Self {
             state: ViewerState::default(),
+            entries: Vec::new(),
+            next_item_id: 1,
+            config,
             limits,
+            io_gate: opts.io_gate,
+            scanner: opts.scanner,
+            filmstrip_diag: opts.filmstrip_diag,
             frames,
-            decode_sem: Arc::new(Semaphore::new(DEFAULT_DECODE_CONCURRENCY)),
             latest_job_id: Arc::new(AtomicU64::new(0)),
             pending_decode: None,
+            pending_scan: None,
+            active_scan_cancel: None,
+            prefetch_cancel: None,
+            prefetch_slot: None,
+            pending_prefetch_target: None,
+            nav_step_dir: 1,
             stale_drops: 0,
             on_content_settled,
         }
@@ -111,23 +246,105 @@ impl ViewerCore {
         &self.state
     }
 
-    fn schedule_decode(&mut self, path: String) -> u64 {
+    pub fn entries(&self) -> &[PlaylistEntry] {
+        &self.entries
+    }
+
+    pub fn io_gate(&self) -> &Arc<VolumeIoGate> {
+        &self.io_gate
+    }
+
+    fn alloc_item_id(&mut self) -> u64 {
+        let id = self.next_item_id;
+        self.next_item_id += 1;
+        id
+    }
+
+    fn cancel_scan(&mut self) {
+        if let Some(c) = self.active_scan_cancel.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.pending_scan = None;
+        self.state.scan_in_progress = false;
+    }
+
+    fn cancel_prefetch(&mut self) {
+        if let Some(c) = self.prefetch_cancel.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.pending_prefetch_target = None;
+    }
+
+    fn cancel_background_work(&mut self) {
+        self.cancel_scan();
+        self.cancel_prefetch();
+    }
+
+    fn sync_playlist_projection(&mut self) {
+        self.state.playlist = self
+            .entries
+            .iter()
+            .map(|e| e.display_path.clone())
+            .collect();
+        self.state.item_ids = self.entries.iter().map(|e| e.id).collect();
+    }
+
+    fn schedule_decode(&mut self, entry: &PlaylistEntry) -> u64 {
         let job_id = self.latest_job_id.fetch_add(1, Ordering::SeqCst) + 1;
+        self.state.active_item_id = Some(entry.id);
+        self.state.current_path = Some(entry.display_path.clone());
         self.state.load_status = LoadStatus::Loading;
         self.state.image_info = None;
         self.state.last_error = None;
-        self.pending_decode = Some((job_id, path));
+        self.pending_decode = Some(PendingDecodeJob {
+            job_id,
+            item_id: entry.id,
+            path: entry.path.clone(),
+            display_path: entry.display_path.clone(),
+        });
         job_id
+    }
+
+    fn schedule_neighbor_prefetch_if_eligible(&mut self) {
+        self.pending_prefetch_target = None;
+        if self.entries.len() <= 1 || self.state.load_status != LoadStatus::Ready {
+            return;
+        }
+        let Some(cur_idx) = self.state.current_index else {
+            return;
+        };
+        let len = self.entries.len();
+        let next_idx = if self.nav_step_dir >= 0 {
+            (cur_idx + 1) % len
+        } else if cur_idx == 0 {
+            len - 1
+        } else {
+            cur_idx - 1
+        };
+        if next_idx == cur_idx {
+            return;
+        }
+        let target_path = self.entries[next_idx].path.clone();
+        if let Some((epoch, cached_path, _)) = &self.prefetch_slot
+            && *epoch == self.state.collection_epoch
+            && cached_path == &target_path
+        {
+            return;
+        }
+        if self.io_gate.allows_prefetch(&target_path) {
+            self.pending_prefetch_target = Some((self.state.collection_epoch, target_path));
+        }
     }
 
     fn apply_decode_outcome(
         &mut self,
         job_id: u64,
-        path: String,
+        item_id: u64,
+        display_path: String,
         result: Result<DecodedImage, ImageCodecError>,
     ) -> Option<ViewerEvent> {
         let current_job = self.latest_job_id.load(Ordering::SeqCst);
-        if job_id != current_job || self.state.current_path.as_deref() != Some(path.as_str()) {
+        if job_id != current_job || self.state.active_item_id != Some(item_id) {
             self.stale_drops += 1;
             return None;
         }
@@ -147,21 +364,24 @@ impl ViewerCore {
                     height,
                     format: decoded.format.as_str().to_owned(),
                     file_bytes: decoded.file_bytes,
+                    orientation: decoded.orientation,
                 });
                 self.state.last_error = None;
                 self.frames.publish(Some(ActiveDecodedFrame {
                     content_generation: generation,
                     revision: rev,
-                    path: path.clone(),
+                    item_id: Some(item_id),
+                    path: display_path.clone(),
                     image: decoded,
                 }));
                 if let Some(hook) = &self.on_content_settled {
                     hook(generation, None);
                 }
+                self.schedule_neighbor_prefetch_if_eligible();
                 Some(ViewerEvent::ContentReady {
                     revision: rev,
                     content_generation: generation,
-                    path,
+                    path: display_path,
                     width,
                     height,
                 })
@@ -178,20 +398,123 @@ impl ViewerCore {
                 Some(ViewerEvent::ContentFailed {
                     revision: rev,
                     content_generation: generation,
-                    path,
+                    path: display_path,
                     error: proto_err,
                 })
             }
         }
     }
 
+    fn apply_directory_scan(
+        &mut self,
+        collection_epoch: u64,
+        anchor_item_id: u64,
+        anchor_path: PathBuf,
+        anchor_display: String,
+        result: Result<Vec<ScannedFile>, String>,
+    ) -> Option<ViewerEvent> {
+        if collection_epoch != self.state.collection_epoch {
+            return None;
+        }
+        self.state.scan_in_progress = false;
+
+        let Ok(mut scanned) = result else {
+            self.state.revision += 1;
+            return Some(ViewerEvent::DirectoryScanUpdated {
+                revision: self.state.revision,
+                collection_epoch,
+                total_items: self.entries.len(),
+                scan_in_progress: false,
+            });
+        };
+
+        // Match the explicitly opened anchor inside `scanned` without calling `stat()` or
+        // `canonicalize()` on sibling entries: exact path match first, then filename match
+        // inside the same scanned parent directory.
+        let anchor_file_name = anchor_path.file_name();
+        let mut matched_anchor_idx: Option<usize> =
+            scanned.iter().position(|sf| sf.path == anchor_path);
+        if matched_anchor_idx.is_none()
+            && let Some(afn) = anchor_file_name
+        {
+            matched_anchor_idx = scanned
+                .iter()
+                .position(|sf| sf.path.file_name() == Some(afn));
+        }
+
+        if matched_anchor_idx.is_none() {
+            let anchor_name = anchor_file_name
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| anchor_display.clone());
+            scanned.push(ScannedFile {
+                path: anchor_path.clone(),
+                display_name: anchor_name,
+            });
+            scanned.sort_unstable_by(compare_natural_paths);
+            matched_anchor_idx = scanned.iter().position(|sf| sf.path == anchor_path);
+        }
+
+        let mut merged = Vec::with_capacity(scanned.len());
+        for (idx, sf) in scanned.into_iter().enumerate() {
+            let is_anchor = matched_anchor_idx == Some(idx);
+            let id = if is_anchor {
+                anchor_item_id
+            } else {
+                self.alloc_item_id()
+            };
+            let display_path = if is_anchor {
+                anchor_display.clone()
+            } else {
+                sf.path.to_string_lossy().into_owned()
+            };
+            merged.push(PlaylistEntry {
+                id,
+                path: sf.path,
+                display_path,
+            });
+        }
+
+        let active_id = self.state.active_item_id.unwrap_or(anchor_item_id);
+        let new_idx = merged.iter().position(|e| e.id == active_id).unwrap_or(0);
+        self.entries = merged;
+        self.sync_playlist_projection();
+        self.state.current_index = Some(new_idx);
+        self.state.revision += 1;
+        self.schedule_neighbor_prefetch_if_eligible();
+
+        Some(ViewerEvent::DirectoryScanUpdated {
+            revision: self.state.revision,
+            collection_epoch,
+            total_items: self.entries.len(),
+            scan_in_progress: false,
+        })
+    }
+
     /// Synchronous deterministic execution path used strictly for isolated sandbox journal replay.
     pub fn apply_sync_for_replay(&mut self, envelope: Envelope<ViewerCommand>) -> CommandResponse {
         let resp = self.dispatch(envelope);
-        if let Some((job_id, path)) = self.pending_decode.take() {
-            let decoded = decode_rgba8(Path::new(&path), &self.limits);
-            let _ = self.apply_decode_outcome(job_id, path, decoded);
+        if let Some(job) = self.pending_decode.take() {
+            let decoded = decode_rgba8_with_options(
+                &job.path,
+                &self.limits,
+                self.config.decode.auto_orient_exif,
+            );
+            let _ = self.apply_decode_outcome(job.job_id, job.item_id, job.display_path, decoded);
         }
+        if let Some(scan_job) = self.pending_scan.take() {
+            let scanned = self
+                .scanner
+                .scan_siblings(&scan_job.parent_dir, &scan_job.cancel)
+                .map_err(|e| e.to_string());
+            let _ = self.apply_directory_scan(
+                scan_job.collection_epoch,
+                scan_job.anchor_item_id,
+                scan_job.anchor_path,
+                scan_job.anchor_display,
+                scanned,
+            );
+        }
+        self.pending_prefetch_target = None;
         resp
     }
 }
@@ -226,16 +549,33 @@ impl AppCore for ViewerCore {
                         ProtocolError::new(ERR_INVALID_REQUEST, "paths list cannot be empty"),
                     );
                 }
-                let first = cleaned[0].clone();
-                self.state.playlist = cleaned;
+
+                // Explicit multi-file list: cancel any folder scan and do NOT enumerate parents.
+                self.cancel_background_work();
+                self.prefetch_slot = None;
+                self.state.collection_epoch += 1;
+                self.nav_step_dir = 1;
+
+                self.entries = cleaned
+                    .into_iter()
+                    .map(|s| {
+                        let id = self.alloc_item_id();
+                        PlaylistEntry {
+                            id,
+                            path: PathBuf::from(&s),
+                            display_path: s,
+                        }
+                    })
+                    .collect();
+                self.sync_playlist_projection();
                 self.state.current_index = Some(0);
-                self.state.current_path = Some(first.clone());
                 self.state.fit_to_window = true;
                 self.state.zoom = 1.0;
                 self.state.pan_x = 0.0;
                 self.state.pan_y = 0.0;
                 self.state.revision += 1;
-                let job_id = self.schedule_decode(first);
+                let first = self.entries[0].clone();
+                let job_id = self.schedule_decode(&first);
                 CommandResponse::accepted(
                     envelope.id,
                     self.state.revision,
@@ -251,21 +591,54 @@ impl AppCore for ViewerCore {
                         ProtocolError::new(ERR_INVALID_REQUEST, "path cannot be empty"),
                     );
                 }
-                let idx = if let Some(pos) = self.state.playlist.iter().position(|p| p == &trimmed)
-                {
-                    pos
-                } else {
-                    self.state.playlist.push(trimmed.clone());
-                    self.state.playlist.len() - 1
+
+                // Zero-wait single-file critical path:
+                // 1. Immediately decode the requested file as item 0 with a stable ItemId.
+                // 2. Enumerate sibling images in its parent folder asynchronously in the background.
+                self.cancel_background_work();
+                self.prefetch_slot = None;
+                self.state.collection_epoch += 1;
+                let epoch = self.state.collection_epoch;
+                self.nav_step_dir = 1;
+
+                let anchor_id = self.alloc_item_id();
+                let pb = PathBuf::from(&trimmed);
+                let anchor_entry = PlaylistEntry {
+                    id: anchor_id,
+                    path: pb.clone(),
+                    display_path: trimmed.clone(),
                 };
-                self.state.current_index = Some(idx);
-                self.state.current_path = Some(trimmed.clone());
+                self.entries = vec![anchor_entry.clone()];
+                self.sync_playlist_projection();
+                self.state.current_index = Some(0);
                 self.state.fit_to_window = true;
                 self.state.zoom = 1.0;
                 self.state.pan_x = 0.0;
                 self.state.pan_y = 0.0;
+
+                if let Some(parent) = pb.parent() {
+                    let parent_dir = if parent.as_os_str().is_empty() {
+                        PathBuf::from(".")
+                    } else {
+                        parent.to_path_buf()
+                    };
+                    if parent_dir.is_dir() {
+                        let cancel = Arc::new(AtomicBool::new(false));
+                        self.active_scan_cancel = Some(cancel.clone());
+                        self.state.scan_in_progress = true;
+                        self.pending_scan = Some(PendingScanJob {
+                            collection_epoch: epoch,
+                            anchor_item_id: anchor_id,
+                            anchor_path: pb,
+                            anchor_display: trimmed,
+                            parent_dir,
+                            cancel,
+                        });
+                    }
+                }
+
                 self.state.revision += 1;
-                let job_id = self.schedule_decode(trimmed);
+                let job_id = self.schedule_decode(&anchor_entry);
                 CommandResponse::accepted(
                     envelope.id,
                     self.state.revision,
@@ -273,7 +646,7 @@ impl AppCore for ViewerCore {
                 )
             }
             ViewerCommand::SelectIndex { index } => {
-                let Some(path) = self.state.playlist.get(index).cloned() else {
+                let Some(entry) = self.entries.get(index).cloned() else {
                     return CommandResponse::failed(
                         envelope.id,
                         self.state.revision,
@@ -281,17 +654,20 @@ impl AppCore for ViewerCore {
                             ERR_INVALID_REQUEST,
                             format!(
                                 "index {index} out of bounds (playlist length {})",
-                                self.state.playlist.len()
+                                self.entries.len()
                             ),
                         ),
                     );
                 };
+                if let Some(prev) = self.state.current_index {
+                    self.nav_step_dir = if index >= prev { 1 } else { -1 };
+                }
+                self.cancel_prefetch();
                 self.state.current_index = Some(index);
-                self.state.current_path = Some(path.clone());
                 self.state.pan_x = 0.0;
                 self.state.pan_y = 0.0;
                 self.state.revision += 1;
-                let job_id = self.schedule_decode(path);
+                let job_id = self.schedule_decode(&entry);
                 CommandResponse::accepted(
                     envelope.id,
                     self.state.revision,
@@ -299,22 +675,23 @@ impl AppCore for ViewerCore {
                 )
             }
             ViewerCommand::Next => {
-                if self.state.playlist.is_empty() {
+                if self.entries.is_empty() {
                     return CommandResponse::failed(
                         envelope.id,
                         self.state.revision,
                         ProtocolError::new(ERR_INVALID_REQUEST, "playlist is empty"),
                     );
                 }
-                let len = self.state.playlist.len();
+                let len = self.entries.len();
                 let next_idx = self.state.current_index.map(|i| (i + 1) % len).unwrap_or(0);
-                let path = self.state.playlist[next_idx].clone();
+                let entry = self.entries[next_idx].clone();
+                self.nav_step_dir = 1;
+                self.cancel_prefetch();
                 self.state.current_index = Some(next_idx);
-                self.state.current_path = Some(path.clone());
                 self.state.pan_x = 0.0;
                 self.state.pan_y = 0.0;
                 self.state.revision += 1;
-                let job_id = self.schedule_decode(path);
+                let job_id = self.schedule_decode(&entry);
                 CommandResponse::accepted(
                     envelope.id,
                     self.state.revision,
@@ -322,26 +699,27 @@ impl AppCore for ViewerCore {
                 )
             }
             ViewerCommand::Previous => {
-                if self.state.playlist.is_empty() {
+                if self.entries.is_empty() {
                     return CommandResponse::failed(
                         envelope.id,
                         self.state.revision,
                         ProtocolError::new(ERR_INVALID_REQUEST, "playlist is empty"),
                     );
                 }
-                let len = self.state.playlist.len();
+                let len = self.entries.len();
                 let prev_idx = self
                     .state
                     .current_index
                     .map(|i| if i == 0 { len - 1 } else { i - 1 })
                     .unwrap_or(0);
-                let path = self.state.playlist[prev_idx].clone();
+                let entry = self.entries[prev_idx].clone();
+                self.nav_step_dir = -1;
+                self.cancel_prefetch();
                 self.state.current_index = Some(prev_idx);
-                self.state.current_path = Some(path.clone());
                 self.state.pan_x = 0.0;
                 self.state.pan_y = 0.0;
                 self.state.revision += 1;
-                let job_id = self.schedule_decode(path);
+                let job_id = self.schedule_decode(&entry);
                 CommandResponse::accepted(
                     envelope.id,
                     self.state.revision,
@@ -399,6 +777,12 @@ impl AppCore for ViewerCore {
                 self.state.revision += 1;
                 CommandResponse::completed(envelope.id, self.state.revision)
             }
+            ViewerCommand::SetIoMode { mode } => {
+                self.config.io.mode = mode;
+                self.io_gate.set_mode(mode);
+                self.state.revision += 1;
+                CommandResponse::completed(envelope.id, self.state.revision)
+            }
         }
     }
 
@@ -409,6 +793,20 @@ impl AppCore for ViewerCore {
                 Ok(serde_json::to_value(self.state.normalized()).unwrap_or_default())
             }
             ViewerQuery::Schema => Ok(protocol_schemas()),
+            ViewerQuery::IoDiagnostics => {
+                Ok(serde_json::to_value(self.io_gate.diagnostics()).unwrap_or_default())
+            }
+            ViewerQuery::Config => Ok(serde_json::to_value(&self.config).unwrap_or_default()),
+            ViewerQuery::FilmstripStatus => {
+                let Some(slot) = &self.filmstrip_diag else {
+                    return Err(ProtocolError::new(
+                        ERR_UNSUPPORTED,
+                        "filmstrip diagnostics are unavailable in headless mode",
+                    ));
+                };
+                let diag = slot.read().map(|g| g.clone()).unwrap_or_default();
+                Ok(serde_json::to_value(diag).unwrap_or_default())
+            }
         }
     }
 
@@ -425,45 +823,149 @@ impl AppCore for ViewerCore {
             });
         }
 
-        if let Some((job_id, path)) = self.pending_decode.take() {
-            let sender = ctx.custom_sender();
-            let sem = self.decode_sem.clone();
-            let latest = self.latest_job_id.clone();
-            let limits = self.limits;
-
-            tokio::spawn(async move {
-                let Ok(_permit) = sem.acquire_owned().await else {
-                    return;
-                };
-                // Cooperative cancellation BEFORE expensive blocking decode if already superseded!
-                if latest.load(Ordering::SeqCst) != job_id {
+        // 1. Always launch Foreground main-image decode FIRST so it claims the reserved
+        //    VolumeIoGate foreground slot BEFORE any background directory scan task runs!
+        if let Some(job) = self.pending_decode.take() {
+            // Check directional prefetch cache first!
+            if let Some((epoch, cached_path, cached_img)) = self.prefetch_slot.take()
+                && epoch == self.state.collection_epoch
+                && cached_path == job.path
+            {
+                self.io_gate.record_prefetch_hit();
+                let sender = ctx.custom_sender();
+                tokio::spawn(async move {
                     let _ = sender
                         .send(ViewerCustomMsg::DecodeCompleted {
-                            job_id,
-                            path,
-                            result: Err(ImageCodecError::Io {
-                                path: String::new(),
-                                reason: "superseded".to_owned(),
-                            }),
+                            job_id: job.job_id,
+                            item_id: job.item_id,
+                            path: job.path,
+                            display_path: job.display_path,
+                            elapsed_ms: 0.0,
+                            volume_id: 0,
+                            result: Ok(cached_img),
                         })
                         .await;
-                    return;
-                }
-                let p = path.clone();
-                let res = tokio::task::spawn_blocking(move || decode_rgba8(Path::new(&p), &limits))
+                });
+            } else {
+                let sender = ctx.custom_sender();
+                let gate = self.io_gate.clone();
+                let latest = self.latest_job_id.clone();
+                let limits = self.limits;
+                let auto_orient = self.config.decode.auto_orient_exif;
+
+                tokio::spawn(async move {
+                    let vol = gate.resolve_volume(&job.path);
+                    let Some(_fg_permit) = gate.acquire_foreground_for_volume(vol.volume_id).await
+                    else {
+                        return;
+                    };
+                    if latest.load(Ordering::SeqCst) != job.job_id {
+                        let _ = sender
+                            .send(ViewerCustomMsg::DecodeCompleted {
+                                job_id: job.job_id,
+                                item_id: job.item_id,
+                                path: job.path,
+                                display_path: job.display_path,
+                                elapsed_ms: 0.0,
+                                volume_id: vol.volume_id,
+                                result: Err(ImageCodecError::Io {
+                                    path: String::new(),
+                                    reason: "superseded".to_owned(),
+                                }),
+                            })
+                            .await;
+                        return;
+                    }
+                    let t0 = Instant::now();
+                    let p = job.path.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        decode_rgba8_with_options(&p, &limits, auto_orient)
+                    })
                     .await
                     .unwrap_or_else(|e| {
                         Err(ImageCodecError::CorruptImage(format!(
                             "decode worker panicked: {e}"
                         )))
                     });
-                let _ = sender
-                    .send(ViewerCustomMsg::DecodeCompleted {
-                        job_id,
-                        path,
-                        result: res,
-                    })
-                    .await;
+                    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    let _ = sender
+                        .send(ViewerCustomMsg::DecodeCompleted {
+                            job_id: job.job_id,
+                            item_id: job.item_id,
+                            path: job.path,
+                            display_path: job.display_path,
+                            elapsed_ms,
+                            volume_id: vol.volume_id,
+                            result: res,
+                        })
+                        .await;
+                });
+            }
+        }
+
+        // 2. Launch cooperative background sibling directory scan (automatically deferred on
+        //    Conservative HDD/FUSE volumes by VolumeIoGate until Foreground read finishes!).
+        if let Some(scan_job) = self.pending_scan.take() {
+            let sender = ctx.custom_sender();
+            let gate = self.io_gate.clone();
+            let scanner = self.scanner.clone();
+
+            tokio::spawn(async move {
+                let Some(_bg_permit) = gate
+                    .acquire_background(
+                        &scan_job.parent_dir,
+                        BackgroundWorkKind::Scan,
+                        &scan_job.cancel,
+                    )
+                    .await
+                else {
+                    return;
+                };
+                if scan_job.cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let dir = scan_job.parent_dir.clone();
+                let cancel_tok = scan_job.cancel.clone();
+                let res =
+                    tokio::task::spawn_blocking(move || scanner.scan_siblings(&dir, &cancel_tok))
+                        .await;
+
+                match res {
+                    Ok(Ok(files)) => {
+                        let _ = sender
+                            .send(ViewerCustomMsg::DirectoryScanCompleted {
+                                collection_epoch: scan_job.collection_epoch,
+                                anchor_item_id: scan_job.anchor_item_id,
+                                anchor_path: scan_job.anchor_path,
+                                anchor_display: scan_job.anchor_display,
+                                result: Ok(files),
+                            })
+                            .await;
+                    }
+                    Ok(Err(ScanError::Cancelled)) => {}
+                    Ok(Err(ScanError::Io(e))) => {
+                        let _ = sender
+                            .send(ViewerCustomMsg::DirectoryScanCompleted {
+                                collection_epoch: scan_job.collection_epoch,
+                                anchor_item_id: scan_job.anchor_item_id,
+                                anchor_path: scan_job.anchor_path,
+                                anchor_display: scan_job.anchor_display,
+                                result: Err(e.to_string()),
+                            })
+                            .await;
+                    }
+                    Err(e) => {
+                        let _ = sender
+                            .send(ViewerCustomMsg::DirectoryScanCompleted {
+                                collection_epoch: scan_job.collection_epoch,
+                                anchor_item_id: scan_job.anchor_item_id,
+                                anchor_path: scan_job.anchor_path,
+                                anchor_display: scan_job.anchor_display,
+                                result: Err(format!("scan worker panicked: {e}")),
+                            })
+                            .await;
+                    }
+                }
             });
         }
     }
@@ -472,14 +974,94 @@ impl AppCore for ViewerCore {
         match msg {
             ViewerCustomMsg::DecodeCompleted {
                 job_id,
-                path,
+                item_id,
+                path: _,
+                display_path,
+                elapsed_ms,
+                volume_id,
                 result,
             } => {
-                if let Some(ev) = self.apply_decode_outcome(job_id, path, result) {
+                if elapsed_ms > 0.0 && result.is_ok() {
+                    self.io_gate.observe_io_latency(volume_id, elapsed_ms);
+                }
+                if let Some(ev) = self.apply_decode_outcome(job_id, item_id, display_path, result) {
                     ctx.emit_event(ev);
+                }
+                self.spawn_pending_prefetch(ctx);
+            }
+            ViewerCustomMsg::DirectoryScanCompleted {
+                collection_epoch,
+                anchor_item_id,
+                anchor_path,
+                anchor_display,
+                result,
+            } => {
+                if let Some(ev) = self.apply_directory_scan(
+                    collection_epoch,
+                    anchor_item_id,
+                    anchor_path,
+                    anchor_display,
+                    result,
+                ) {
+                    ctx.emit_event(ev);
+                }
+                self.spawn_pending_prefetch(ctx);
+            }
+            ViewerCustomMsg::PrefetchCompleted {
+                collection_epoch,
+                path,
+                image,
+            } => {
+                if collection_epoch == self.state.collection_epoch {
+                    self.prefetch_slot = Some((collection_epoch, path, image));
                 }
             }
         }
+    }
+}
+
+impl ViewerCore {
+    fn spawn_pending_prefetch(&mut self, ctx: &RuntimeContext<Self>) {
+        let Some((epoch, path)) = self.pending_prefetch_target.take() else {
+            return;
+        };
+        if let Some(prev) = self.prefetch_cancel.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.prefetch_cancel = Some(cancel.clone());
+        let gate = self.io_gate.clone();
+        let limits = self.limits;
+        let auto_orient = self.config.decode.auto_orient_exif;
+        let sender = ctx.custom_sender();
+
+        tokio::spawn(async move {
+            let Some(_bg) = gate
+                .acquire_background(&path, BackgroundWorkKind::Prefetch, &cancel)
+                .await
+            else {
+                return;
+            };
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let p = path.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                decode_rgba8_with_options(&p, &limits, auto_orient)
+            })
+            .await;
+            if let Ok(Ok(img)) = res
+                && !cancel.load(Ordering::Relaxed)
+            {
+                let _ = sender
+                    .send(ViewerCustomMsg::PrefetchCompleted {
+                        collection_epoch: epoch,
+                        path,
+                        image: img,
+                    })
+                    .await;
+            }
+        });
     }
 }
 
@@ -489,6 +1071,22 @@ mod tests {
     use comp_image::encode_png_rgba8;
     use fw_protocol::ClientKind;
     use fw_runtime::CoreRuntime;
+    use std::sync::Barrier;
+
+    struct BarrierDelayedScanner {
+        release: Arc<Barrier>,
+    }
+
+    impl DirectoryScanner for BarrierDelayedScanner {
+        fn scan_siblings(
+            &self,
+            dir: &Path,
+            cancel: &AtomicBool,
+        ) -> Result<Vec<ScannedFile>, ScanError> {
+            self.release.wait();
+            scan_default_images(dir, ScanOptions::default(), cancel)
+        }
+    }
 
     #[test]
     fn stale_decode_results_are_dropped_by_generation_guard() {
@@ -503,30 +1101,34 @@ mod tests {
             },
         ));
         assert!(r1.ok);
-        let (job1, _) = core.pending_decode.take().unwrap();
+        let job1 = core.pending_decode.take().unwrap();
 
         let r2 = core.dispatch(Envelope::new("2", ClientKind::Cli, ViewerCommand::Next));
         assert!(r2.ok);
-        let (job2, _) = core.pending_decode.take().unwrap();
+        let job2 = core.pending_decode.take().unwrap();
 
-        // Late arrival of job1 must be ignored!
         let fake_img = DecodedImage {
             width: 2,
             height: 2,
+            orientation: 1,
             format: comp_image::ImageFormatKind::Png,
             file_bytes: 32,
             rgba8: Arc::new(vec![255; 16]),
         };
         assert!(
-            core.apply_decode_outcome(job1, "a.png".to_owned(), Ok(fake_img.clone()))
-                .is_none()
+            core.apply_decode_outcome(
+                job1.job_id,
+                job1.item_id,
+                "a.png".to_owned(),
+                Ok(fake_img.clone())
+            )
+            .is_none()
         );
         assert_eq!(core.stale_drops(), 1);
         assert_eq!(core.state().content_generation, 0);
 
-        // Current job2 succeeds and advances content_generation to 1
         let ev = core
-            .apply_decode_outcome(job2, "b.png".to_owned(), Ok(fake_img))
+            .apply_decode_outcome(job2.job_id, job2.item_id, "b.png".to_owned(), Ok(fake_img))
             .unwrap();
         assert!(matches!(
             ev,
@@ -537,6 +1139,95 @@ mod tests {
         ));
         assert_eq!(core.state().load_status, LoadStatus::Ready);
         assert_eq!(frames.latest().unwrap().path, "b.png");
+    }
+
+    #[tokio::test]
+    async fn single_file_open_publishes_main_image_before_blocked_directory_scanner_releases() {
+        let dir = std::env::temp_dir().join(format!("viewer-zero-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let png = encode_png_rgba8(6, 4, &[20u8, 200, 120, 255].repeat(24)).unwrap();
+        let img1 = dir.join("01_first.png");
+        let img2 = dir.join("02_target.png");
+        let img3 = dir.join("03_last.png");
+        std::fs::write(&img1, &png).unwrap();
+        std::fs::write(&img2, &png).unwrap();
+        std::fs::write(&img3, &png).unwrap();
+
+        let scan_barrier = Arc::new(Barrier::new(2));
+        let opts = ViewerCoreOptions {
+            scanner: Arc::new(BarrierDelayedScanner {
+                release: scan_barrier.clone(),
+            }),
+            ..ViewerCoreOptions::default()
+        };
+
+        let frames = SharedFrameStore::new();
+        let handle = CoreRuntime::spawn(ViewerCore::with_options(opts, frames.clone(), None));
+        let mut events = handle.subscribe_events();
+
+        // Open single file `02_target.png` while directory scanner is completely blocked!
+        let _ = handle
+            .dispatch(Envelope::new(
+                "open-single",
+                ClientKind::Cli,
+                ViewerCommand::Open {
+                    path: img2.to_string_lossy().into_owned(),
+                },
+            ))
+            .await
+            .unwrap();
+
+        // Main image MUST reach ContentReady BEFORE we release scan_barrier!
+        loop {
+            if let ViewerEvent::ContentReady {
+                content_generation,
+                width,
+                height,
+                ..
+            } = events.recv().await.unwrap()
+            {
+                assert_eq!(content_generation, 1);
+                assert_eq!((width, height), (6, 4));
+                break;
+            }
+        }
+        let snap_before_scan = handle.latest_snapshot();
+        assert_eq!(snap_before_scan.load_status, LoadStatus::Ready);
+        assert!(snap_before_scan.scan_in_progress);
+        assert_eq!(snap_before_scan.playlist.len(), 1);
+        let initial_item_id = snap_before_scan.active_item_id.unwrap();
+
+        // Now unblock the delayed directory scanner and verify seamless merge with stable ItemId!
+        tokio::task::spawn_blocking(move || {
+            scan_barrier.wait();
+        })
+        .await
+        .unwrap();
+
+        loop {
+            if let ViewerEvent::DirectoryScanUpdated {
+                total_items,
+                scan_in_progress,
+                ..
+            } = events.recv().await.unwrap()
+            {
+                assert_eq!(total_items, 3);
+                assert!(!scan_in_progress);
+                break;
+            }
+        }
+
+        let snap_after_scan = handle.latest_snapshot();
+        assert_eq!(snap_after_scan.playlist.len(), 3);
+        assert_eq!(snap_after_scan.current_index, Some(1)); // `02_target.png` is at index 1!
+        assert_eq!(snap_after_scan.active_item_id, Some(initial_item_id));
+        // Main image was NOT re-decoded (`content_generation` stayed 1)!
+        assert_eq!(snap_after_scan.content_generation, 1);
+
+        handle.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -571,7 +1262,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Wait for ContentReady event
         loop {
             if let ViewerEvent::ContentReady { width, height, .. } = events.recv().await.unwrap() {
                 assert_eq!((width, height), (4, 3));
@@ -580,7 +1270,6 @@ mod tests {
         }
         assert_eq!(handle.latest_snapshot().load_status, LoadStatus::Ready);
 
-        // Next -> missing.png -> ContentFailed without panic
         let _ = handle
             .dispatch(Envelope::new(
                 "next-1",

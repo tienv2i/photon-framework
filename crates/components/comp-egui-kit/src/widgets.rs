@@ -49,7 +49,7 @@ pub fn button(
     } else {
         Some(
             ui.painter()
-                .layout_no_wrap(label.to_owned(), font_id.clone(), Color32::WHITE),
+                .layout_no_wrap(label.to_owned(), font_id.clone(), Color32::PLACEHOLDER),
         )
     };
 

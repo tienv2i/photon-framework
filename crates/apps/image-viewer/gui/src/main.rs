@@ -2,29 +2,35 @@
 //! composing:
 //! - L1 (`fw-*` via `viewer-host` / `viewer-core`)
 //! - L2 Shared Components (`comp-egui-kit`, `comp-egui-viewport`, `comp-image`)
-//! - L3 App-local Components (`src/components/*`)
+//! - L3 App-local Components (`src/components/*`, `thumbnail_coordinator`, `thumbnail_textures`)
 
 mod components;
+mod thumbnail_coordinator;
+mod thumbnail_textures;
 mod ui_prefs;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use comp_egui_kit::{
     ActiveFontInfo, DpiController, FileFilterSpec, FontManager, PendingDialog, ThemeController,
 };
 use comp_egui_viewport::{
     GenerationTextureCache, SemanticCollector, ViewportSemanticNode, request_viewport_screenshot,
 };
-use comp_image::{DecodeLimits, encode_png_rgba8};
+use comp_image::encode_png_rgba8;
 use components::{
-    ViewerUiIntent, appearance_popover::render_appearance_popover,
-    canvas_stage::render_canvas_stage, inspector_panel::render_inspector_panel,
-    status_bar::render_status_bar, top_bar::render_top_bar,
+    ViewerUiIntent,
+    appearance_popover::render_appearance_popover,
+    canvas_stage::render_canvas_stage,
+    filmstrip::{FilmstripRenderCtx, FilmstripViewState, render_filmstrip_panel},
+    inspector_panel::render_inspector_panel,
+    status_bar::render_status_bar,
+    top_bar::render_top_bar,
 };
 use egui::{Key, PointerButton};
 use fw_observe::{
@@ -37,19 +43,44 @@ use fw_protocol::{
 };
 use fw_runtime::CoreHandle;
 use fw_storage::{AppPaths, Journal, now_ms, sanitize_instance_id, write_bytes_atomically};
+use thumbnail_coordinator::ThumbnailCoordinator;
+use thumbnail_textures::ThumbnailTextureCache;
 use tokio::sync::{oneshot, watch};
 use ui_prefs::ViewerUiPrefs;
-use viewer_core::{ActiveDecodedFrame, ViewerCore};
+use viewer_core::io_admission::VolumeIoGate;
+use viewer_core::{ActiveDecodedFrame, FilmstripDiagnosticsSlot, ViewerCore};
 use viewer_host::{HostLaunchConfig, StartedViewerHost};
-use viewer_protocol::{LoadStatus, ViewerCommand, ViewerState};
+use viewer_protocol::{
+    FilmstripDiagnostics, IoModeSetting, LoadStatus, ViewerCommand, ViewerConfig, ViewerState,
+};
 
 const MAX_SCREENSHOT_ARTIFACT_BYTES: usize = 32 * 1024 * 1024;
+const SCREENSHOT_WAIT_THUMBS_TAG: &str = "root+filmstrip";
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliIoMode {
+    Auto,
+    Fast,
+    Conservative,
+    Manual,
+}
+
+impl From<CliIoMode> for IoModeSetting {
+    fn from(v: CliIoMode) -> Self {
+        match v {
+            CliIoMode::Auto => Self::Auto,
+            CliIoMode::Fast => Self::Fast,
+            CliIoMode::Conservative => Self::Conservative,
+            CliIoMode::Manual => Self::Manual,
+        }
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
     name = "photon-image-viewer",
     version,
-    about = "Simple verification Image Viewer GUI on egui/eframe (framework stage)"
+    about = "Fast standalone Image Viewer GUI on egui/eframe (framework stage)"
 )]
 struct Cli {
     #[arg(long)]
@@ -62,7 +93,13 @@ struct Cli {
     instance: String,
 
     #[arg(long)]
+    config: Option<PathBuf>,
+
+    #[arg(long)]
     max_dimension: Option<u32>,
+
+    #[arg(long, value_enum)]
+    io_mode: Option<CliIoMode>,
 
     #[arg(long)]
     quiet_stderr: bool,
@@ -81,6 +118,7 @@ struct PendingScreenshot {
 struct ViewerEguiApp {
     rt_handle: tokio::runtime::Handle,
     core: CoreHandle<ViewerCore>,
+    io_gate: Arc<VolumeIoGate>,
     journal: Arc<Journal>,
     state_rx: watch::Receiver<Arc<ViewerState>>,
     frame_rx: watch::Receiver<Option<ActiveDecodedFrame>>,
@@ -89,6 +127,8 @@ struct ViewerEguiApp {
     debug_rx: GuiDebugReceiver,
     milestones: MilestoneTracker,
     paths: AppPaths,
+    config_file_path: PathBuf,
+    config: ViewerConfig,
     prefs: ViewerUiPrefs,
     dpi_ctl: DpiController,
     font_mgr: FontManager,
@@ -96,6 +136,10 @@ struct ViewerEguiApp {
     theme_ctl: ThemeController,
     open_dialog: PendingDialog<Vec<PathBuf>>,
     tex_cache: GenerationTextureCache,
+    thumb_coord: ThumbnailCoordinator,
+    thumb_textures: ThumbnailTextureCache,
+    filmstrip_view: FilmstripViewState,
+    filmstrip_diag_slot: FilmstripDiagnosticsSlot,
     semantics: SemanticCollector,
     last_nodes: Vec<ViewportSemanticNode>,
     injected_events: Vec<egui::Event>,
@@ -126,6 +170,23 @@ impl ViewerEguiApp {
         });
     }
 
+    fn set_filmstrip_visible(&mut self, ctx: &egui::Context, visible: bool) {
+        self.prefs.show_filmstrip = visible;
+        let changed = self.thumb_coord.set_visible(visible);
+        if !visible {
+            // Reclaim GPU thumbnail textures immediately while preserving bounded RAM LRU cache
+            self.thumb_textures.clear();
+            self.filmstrip_view.last_viewport_range = [0, 0];
+            self.filmstrip_view.last_overscan_range = [0, 0];
+            self.filmstrip_view.last_ready_visible_count = 0;
+            self.filmstrip_view.last_visible_paths.clear();
+        }
+        if changed {
+            self.prefs.save_ui_state(&self.paths.ui_state_file());
+            ctx.request_repaint();
+        }
+    }
+
     fn apply_intents(&mut self, ctx: &egui::Context, intents: Vec<ViewerUiIntent>) {
         for intent in intents {
             match intent {
@@ -148,19 +209,60 @@ impl ViewerEguiApp {
                     );
                 }
                 ViewerUiIntent::Domain(cmd) => self.submit_command(cmd),
+                ViewerUiIntent::ToggleFilmstrip => {
+                    let next = !self.prefs.show_filmstrip;
+                    self.set_filmstrip_visible(ctx, next);
+                }
                 ViewerUiIntent::ToggleAppearance => {
                     self.prefs.show_appearance_popover = !self.prefs.show_appearance_popover;
                 }
                 ViewerUiIntent::ToggleInspector => {
                     self.prefs.show_inspector = !self.prefs.show_inspector;
-                    self.prefs.save(&self.paths.ui_state_file());
+                    self.prefs.save_ui_state(&self.paths.ui_state_file());
                 }
                 ViewerUiIntent::QuitRequested => {
+                    self.thumb_coord.shutdown();
                     let _ = self.quit_tx.send(true);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         }
+    }
+
+    fn publish_filmstrip_diagnostics(&self, state: &ViewerState) -> FilmstripDiagnostics {
+        let cs = self.thumb_coord.stats_snapshot();
+        let diag = FilmstripDiagnostics {
+            visible: cs.visible,
+            visibility_epoch: cs.visibility_epoch,
+            collection_epoch: state.collection_epoch,
+            playlist_len: state.playlist.len(),
+            selected_item_id: state.active_item_id,
+            viewport_range: self.filmstrip_view.last_viewport_range,
+            overscan_range: self.filmstrip_view.last_overscan_range,
+            target_bucket_px: cs.target_bucket_px,
+            demanded_count: cs.demanded_count,
+            queued_visible: cs.queued_visible,
+            queued_overscan: cs.queued_overscan,
+            inflight_workers: cs.inflight_workers,
+            ready_visible_count: self.filmstrip_view.last_ready_visible_count,
+            ram_cache_entries: cs.ram_cache_entries,
+            ram_cache_bytes: cs.ram_cache_bytes,
+            ram_cache_budget_bytes: cs.ram_cache_budget_bytes,
+            ram_cache_hits: cs.ram_cache_hits,
+            ram_cache_misses: cs.ram_cache_misses,
+            gpu_cache_entries: self.thumb_textures.entry_count(),
+            gpu_cache_bytes: self.thumb_textures.used_bytes(),
+            gpu_cache_budget_bytes: self.thumb_textures.budget_bytes(),
+            negative_cache_entries: cs.negative_cache_entries,
+            error_count: cs.error_count,
+            stale_or_cancelled_count: cs.stale_or_cancelled_count,
+            last_decode_ms: cs.last_decode_ms,
+            last_frame_uploads: self.thumb_textures.last_frame_uploads(),
+        };
+        if let Ok(mut guard) = self.filmstrip_diag_slot.write() {
+            *guard = diag.clone();
+        }
+        diag
     }
 
     fn drain_debug_channel(&mut self) {
@@ -198,6 +300,34 @@ impl ViewerEguiApp {
         }
         let actions = std::mem::take(&mut self.pending_actions);
         for (req, reply) in actions {
+            // Idempotent Filmstrip visibility bridge (`photon-image-viewerctl filmstrip --visible <bool>`)
+            if req.target_id == "filmstrip" {
+                match req.action.as_str() {
+                    "set_visible:true" => {
+                        self.set_filmstrip_visible(ctx, true);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+                        ctx.request_repaint();
+                        let _ = reply.send(Ok(true));
+                        continue;
+                    }
+                    "set_visible:false" => {
+                        self.set_filmstrip_visible(ctx, false);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+                        ctx.request_repaint();
+                        let _ = reply.send(Ok(true));
+                        continue;
+                    }
+                    "clear_cache" => {
+                        self.thumb_coord.clear_ram_cache();
+                        self.thumb_textures.clear();
+                        ctx.request_repaint();
+                        let _ = reply.send(Ok(true));
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+
             if req.action != "click" {
                 let _ = reply.send(Err(ProtocolError::new(
                     ERR_INVALID_REQUEST,
@@ -276,7 +406,7 @@ impl ViewerEguiApp {
             window_size: self.last_window_size,
             pixels_per_point: self.last_ppp,
             scope_note:
-                "application-declared semantic UI descriptors (not OS native accessibility tree)"
+                "application-declared semantic UI descriptors (visible viewport nodes only)"
                     .to_owned(),
             nodes,
         };
@@ -285,7 +415,12 @@ impl ViewerEguiApp {
         }
     }
 
-    fn process_pending_screenshots(&mut self, ctx: &egui::Context, is_loading: bool) {
+    fn process_pending_screenshots(
+        &mut self,
+        ctx: &egui::Context,
+        is_loading: bool,
+        scan_in_progress: bool,
+    ) {
         if self.pending_screenshots.is_empty() {
             return;
         }
@@ -303,7 +438,22 @@ impl ViewerEguiApp {
                 .is_none_or(|min| self.rendered_generation >= min);
             let settled = !is_loading || item.request.min_generation.is_none();
 
-            if self.frame_id >= 1 && rev_ok && gen_ok && settled {
+            let wait_thumbs =
+                item.request.target_window.as_deref() == Some(SCREENSHOT_WAIT_THUMBS_TAG);
+            let thumbs_ok = if wait_thumbs && self.prefs.show_filmstrip {
+                !scan_in_progress
+                    && self
+                        .thumb_coord
+                        .are_visible_tiles_settled(&self.filmstrip_view.last_visible_paths)
+                    && self.filmstrip_view.last_ready_visible_count
+                        >= self.filmstrip_view.last_visible_paths.len().saturating_sub(
+                            self.thumb_coord.stats_snapshot().negative_cache_entries,
+                        )
+            } else {
+                true
+            };
+
+            if self.frame_id >= 1 && rev_ok && gen_ok && settled && thumbs_ok {
                 let req_id = item.request.request_id.clone();
                 let safe_stem =
                     sanitize_instance_id(&req_id).unwrap_or_else(|_| format!("shot-{}", now_ms()));
@@ -356,7 +506,7 @@ impl ViewerEguiApp {
                 let _ = item.reply.send(Err(ProtocolError::new(
                     ERR_BARRIER_UNMET,
                     format!(
-                        "screenshot consistency barrier unmet before deadline (rendered_revision={}, rendered_generation={}, loading={is_loading})",
+                        "screenshot consistency barrier unmet before deadline (rendered_revision={}, rendered_generation={}, loading={is_loading}, thumbs_ok={thumbs_ok})",
                         self.rendered_revision, self.rendered_generation
                     ),
                 )));
@@ -383,6 +533,7 @@ impl eframe::App for ViewerEguiApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if *self.quit_rx.borrow() && !self.close_sent {
             self.close_sent = true;
+            self.thumb_coord.shutdown();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -396,10 +547,15 @@ impl eframe::App for ViewerEguiApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.viewport().close_requested()) {
+            self.thumb_coord.shutdown();
             let _ = self.quit_tx.send(true);
         }
 
         self.drain_debug_channel();
+        self.thumb_textures.begin_frame();
+        if self.prefs.show_filmstrip {
+            let _ = self.thumb_coord.poll_results();
+        }
 
         // Poll non-blocking native Open Files dialog result
         if let Some(selected_paths) = self.open_dialog.poll()
@@ -452,6 +608,8 @@ impl eframe::App for ViewerEguiApp {
                 }));
             } else if input.key_pressed(Key::Num0) || input.key_pressed(Key::R) {
                 intents.push(ViewerUiIntent::Domain(ViewerCommand::ResetView));
+            } else if input.key_pressed(Key::F) && !input.modifiers.command {
+                intents.push(ViewerUiIntent::ToggleFilmstrip);
             } else if input.key_pressed(Key::I) && !input.modifiers.command {
                 intents.push(ViewerUiIntent::ToggleInspector);
             } else if input.modifiers.command && input.key_pressed(Key::O) {
@@ -478,7 +636,7 @@ impl eframe::App for ViewerEguiApp {
         self.semantics.push(ViewportSemanticNode {
             id: "window-root".to_owned(),
             role: "window".to_owned(),
-            label: "Photon Image Viewer (Framework Verification)".to_owned(),
+            label: "Photon Image Viewer".to_owned(),
             rect: Some(screen_rect),
             enabled: true,
             selected: false,
@@ -486,7 +644,7 @@ impl eframe::App for ViewerEguiApp {
             value: state.current_path.clone(),
         });
 
-        // 1. Top outer panel
+        // 1. Top outer toolbar panel
         render_top_bar(
             ui,
             &state,
@@ -496,21 +654,43 @@ impl eframe::App for ViewerEguiApp {
             &mut intents,
         );
 
-        // 2. Bottom outer panel
+        // 2. Bottommost status strip
         render_status_bar(ui, &state, &scale_state, &mut self.semantics);
 
-        // 3. Optional right outer Inspector panel (before CentralPanel per egui layout order!)
+        // 3. Optional bottom Filmstrip panel (when OFF, canvas reclaims 100% of this height!)
+        if self.prefs.show_filmstrip {
+            render_filmstrip_panel(
+                ui,
+                FilmstripRenderCtx {
+                    state: &state,
+                    scale: &scale_state,
+                    strip_height_pt: self.prefs.tile_height_pt,
+                    coordinator: &mut self.thumb_coord,
+                    tex_cache: &mut self.thumb_textures,
+                    view_state: &mut self.filmstrip_view,
+                },
+                &mut self.semantics,
+                &mut intents,
+            );
+        }
+
+        let strip_diag = self.publish_filmstrip_diagnostics(&state);
+
+        // 4. Optional right outer Inspector panel (before CentralPanel per egui layout order!)
         if self.prefs.show_inspector {
+            let io_diag = self.io_gate.diagnostics();
             render_inspector_panel(
                 ui,
                 &state,
                 &scale_state,
                 &self.active_font,
+                &io_diag,
+                &strip_diag,
                 &mut self.semantics,
             );
         }
 
-        // 4. Central image viewport (always last among panels!)
+        // 5. Central image viewport (always last among panels!)
         let painted_generation = render_canvas_stage(
             ui,
             &state,
@@ -521,9 +701,10 @@ impl eframe::App for ViewerEguiApp {
             self.rendered_generation,
         );
 
-        // 5. Floating Appearance & Scaling popover window
+        // 6. Floating Appearance & Scaling popover window (saved to per-app `config.json`)
         if render_appearance_popover(&ctx, &mut self.prefs) {
-            self.prefs.save(&self.paths.ui_state_file());
+            self.prefs
+                .sync_into_config_and_save(&mut self.config, &self.config_file_path);
         }
 
         if !intents.is_empty() {
@@ -547,16 +728,23 @@ impl eframe::App for ViewerEguiApp {
                 native_ppp = scale_state.native_pixels_per_point,
                 effective_ppp = scale_state.effective_pixels_per_point,
                 font = %self.active_font.resolved_family_label,
+                filmstrip_visible = self.prefs.show_filmstrip,
                 "gui_frame_ready"
             );
         }
 
         self.fulfill_ui_trees();
         self.process_pending_actions(&ctx);
-        self.process_pending_screenshots(&ctx, state.load_status == LoadStatus::Loading);
+        self.process_pending_screenshots(
+            &ctx,
+            state.load_status == LoadStatus::Loading,
+            state.scan_in_progress,
+        );
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.thumb_coord.shutdown();
+        self.thumb_textures.clear();
         for item in self.pending_screenshots.drain(..) {
             let _ = item.reply.send(Err(ProtocolError::new(
                 ERR_TARGET_UNAVAILABLE,
@@ -575,12 +763,6 @@ impl eframe::App for ViewerEguiApp {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-
-    let mut limits = DecodeLimits::default();
-    if let Some(max_dim) = cli.max_dimension {
-        limits.max_dimension = max_dim;
-        limits.max_pixels = u64::from(max_dim) * u64::from(max_dim);
-    }
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -605,6 +787,8 @@ fn main() -> ExitCode {
     });
 
     let (debug_router, debug_rx) = DebugRouter::with_gui_channel(32, Some(wake_fn.clone()));
+    let filmstrip_diag_slot: FilmstripDiagnosticsSlot =
+        Arc::new(RwLock::new(FilmstripDiagnostics::default()));
 
     let host = match StartedViewerHost::start_on(
         rt.handle(),
@@ -613,9 +797,12 @@ fn main() -> ExitCode {
             sandbox_dir: cli.sandbox_dir,
             instance: cli.instance.clone(),
             mode: "gui".to_owned(),
+            config_path: cli.config,
+            max_dimension_override: cli.max_dimension,
+            io_mode_override: cli.io_mode.map(Into::into),
             initial_files: cli.files,
-            limits,
             with_stderr_log: !cli.quiet_stderr,
+            filmstrip_diag: Some(filmstrip_diag_slot.clone()),
         },
         debug_router,
     ) {
@@ -632,7 +819,7 @@ fn main() -> ExitCode {
     let mut state_watch = host.core.subscribe_state();
     let mut frame_watch = host.frames.subscribe();
     let mut quit_watch = host.quit_rx.clone();
-    let wake_on_change = wake_fn;
+    let wake_on_change = wake_fn.clone();
     rt.spawn(async move {
         loop {
             tokio::select! {
@@ -653,6 +840,7 @@ fn main() -> ExitCode {
     });
 
     let app_core = host.core.clone();
+    let app_io_gate = host.io_gate.clone();
     let app_journal = host.journal.clone();
     let app_state_rx = host.core.subscribe_state();
     let app_frame_rx = host.frames.subscribe();
@@ -660,15 +848,36 @@ fn main() -> ExitCode {
     let app_quit_tx = host.quit_tx.clone();
     let app_milestones = host.milestones.clone();
     let app_paths = host.paths.clone();
-    let initial_prefs = ViewerUiPrefs::load(&app_paths.ui_state_file());
+    let app_config_path = host.config_file_path.clone();
+    let app_config = host.config.clone();
+    let app_limits = host.limits;
+
+    let initial_prefs = ViewerUiPrefs::load(&app_paths.ui_state_file(), &app_config);
+    let ram_budget_bytes = usize::from(app_config.cache.thumbnail_ram_mib) * 1024 * 1024;
+    let gpu_budget_bytes = usize::from(app_config.cache.thumbnail_gpu_mib) * 1024 * 1024;
+
+    let mut thumb_coord = ThumbnailCoordinator::new(
+        rt.handle().clone(),
+        app_io_gate.clone(),
+        app_limits,
+        app_config.decode.auto_orient_exif,
+        ram_budget_bytes,
+        wake_fn,
+    );
+    if initial_prefs.show_filmstrip {
+        thumb_coord.set_visible(true);
+    }
+
     let dpi_ctl = DpiController::detect_host();
     let rt_handle = rt.handle().clone();
 
+    let init_w = initial_prefs.window_width as f32;
+    let init_h = initial_prefs.window_height as f32;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("{} [{}]", host.identity.display_name, cli.instance))
             .with_app_id(host.identity.app_id.clone())
-            .with_inner_size([920.0, 620.0]),
+            .with_inner_size([init_w, init_h]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -697,6 +906,7 @@ fn main() -> ExitCode {
             Ok(Box::new(ViewerEguiApp {
                 rt_handle,
                 core: app_core,
+                io_gate: app_io_gate,
                 journal: app_journal,
                 state_rx: app_state_rx,
                 frame_rx: app_frame_rx,
@@ -705,6 +915,8 @@ fn main() -> ExitCode {
                 debug_rx,
                 milestones: app_milestones,
                 paths: app_paths,
+                config_file_path: app_config_path,
+                config: app_config,
                 prefs: initial_prefs,
                 dpi_ctl,
                 font_mgr,
@@ -712,6 +924,10 @@ fn main() -> ExitCode {
                 theme_ctl,
                 open_dialog: PendingDialog::new(),
                 tex_cache: GenerationTextureCache::new(),
+                thumb_coord,
+                thumb_textures: ThumbnailTextureCache::new(gpu_budget_bytes),
+                filmstrip_view: FilmstripViewState::default(),
+                filmstrip_diag_slot,
                 semantics: SemanticCollector::new(),
                 last_nodes: Vec::new(),
                 injected_events: Vec::new(),
@@ -721,7 +937,7 @@ fn main() -> ExitCode {
                 frame_id: 0,
                 rendered_revision: 0,
                 rendered_generation: 0,
-                last_window_size: [920, 620],
+                last_window_size: [init_w as u32, init_h as u32],
                 last_ppp: 1.0,
                 close_sent: false,
             }))

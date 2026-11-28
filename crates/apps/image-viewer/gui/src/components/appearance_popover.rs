@@ -76,8 +76,16 @@ pub fn render_appearance_popover(ctx: &Context, prefs: &mut ViewerUiPrefs) -> bo
             ui.horizontal(|ui| {
                 if button(ui, "Reset Defaults", None, ButtonVariant::Secondary, true).clicked() {
                     let keep_inspector = prefs.show_inspector;
+                    let keep_filmstrip = prefs.show_filmstrip;
+                    let keep_w = prefs.window_width;
+                    let keep_h = prefs.window_height;
+                    let keep_tile = prefs.tile_height_pt;
                     *prefs = ViewerUiPrefs {
+                        window_width: keep_w,
+                        window_height: keep_h,
                         show_inspector: keep_inspector,
+                        show_filmstrip: keep_filmstrip,
+                        tile_height_pt: keep_tile,
                         show_appearance_popover: true,
                         ..ViewerUiPrefs::default()
                     };

@@ -1,17 +1,20 @@
-//! App-local collapsible right-side Inspector displaying image metadata & live DPI diagnostics.
+//! App-local collapsible right-side Inspector displaying image metadata, Adaptive I/O
+//! admission telemetry, Filmstrip cache stats, and live DPI diagnostics.
 
 use std::path::Path;
 
 use comp_egui_kit::{ActiveFontInfo, ScaleState, active_palette, key_value_row, section_heading};
 use comp_egui_viewport::SemanticCollector;
 use egui::{Frame, Margin, ScrollArea, Stroke, Ui};
-use viewer_protocol::ViewerState;
+use viewer_protocol::{FilmstripDiagnostics, IoDiagnostics, ViewerState};
 
 pub fn render_inspector_panel(
     ui: &mut Ui,
     state: &ViewerState,
     scale: &ScaleState,
     font_info: &ActiveFontInfo,
+    io_diag: &IoDiagnostics,
+    strip_diag: &FilmstripDiagnostics,
     semantics: &mut SemanticCollector,
 ) {
     let pal = active_palette(ui.ctx());
@@ -21,8 +24,8 @@ pub fn render_inspector_panel(
         .stroke(Stroke::new(1.0, pal.border));
 
     let resp = egui::Panel::right("viewer_inspector")
-        .default_size(250.0)
-        .size_range(210.0..=380.0)
+        .default_size(255.0)
+        .size_range(210.0..=390.0)
         .frame(frame)
         .show(ui, |ui| {
             ScrollArea::vertical().show(ui, |ui| {
@@ -40,9 +43,14 @@ pub fn render_inspector_panel(
                     ui,
                     "Playlist",
                     &format!(
-                        "{} / {}",
+                        "{} / {}{}",
                         state.current_index.map_or(0, |i| i + 1),
-                        state.playlist.len()
+                        state.playlist.len(),
+                        if state.scan_in_progress {
+                            " (scanning…)"
+                        } else {
+                            ""
+                        }
                     ),
                 );
                 if let Some(info) = &state.image_info {
@@ -52,6 +60,7 @@ pub fn render_inspector_panel(
                         &format!("{} × {}", info.width, info.height),
                     );
                     key_value_row(ui, "Format", &info.format.to_ascii_uppercase());
+                    key_value_row(ui, "EXIF Orient", &info.orientation.to_string());
                     key_value_row(ui, "File Size", &format_bytes(info.file_bytes));
                 } else {
                     key_value_row(ui, "Status", &format!("{:?}", state.load_status));
@@ -59,7 +68,47 @@ pub fn render_inspector_panel(
                 key_value_row(ui, "Generation", &state.content_generation.to_string());
                 key_value_row(ui, "Revision", &state.revision.to_string());
 
-                ui.add_space(12.0);
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                section_heading(ui, "Adaptive I/O & Filmstrip");
+                ui.add_space(4.0);
+                key_value_row(
+                    ui,
+                    "Storage",
+                    &format!("{} ({})", io_diag.detected_medium, io_diag.fs_type),
+                );
+                key_value_row(
+                    ui,
+                    "I/O Profile",
+                    &format!(
+                        "{} (cfg: {})",
+                        io_diag.effective_profile,
+                        io_diag.configured_mode.as_str()
+                    ),
+                );
+                key_value_row(ui, "Prefetch Hits", &io_diag.prefetch_hits.to_string());
+                key_value_row(
+                    ui,
+                    "Thumb RAM",
+                    &format!(
+                        "{} ({} items)",
+                        format_bytes(strip_diag.ram_cache_bytes as u64),
+                        strip_diag.ram_cache_entries
+                    ),
+                );
+                key_value_row(
+                    ui,
+                    "Thumb GPU",
+                    &format!(
+                        "{} ({} tex)",
+                        format_bytes(strip_diag.gpu_cache_bytes as u64),
+                        strip_diag.gpu_cache_entries
+                    ),
+                );
+
+                ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(6.0);
 

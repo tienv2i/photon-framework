@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+comp-dir-scan = { workspace = true }
 comp-image = { workspace = true }
 fw-protocol = { workspace = true }
 fw-runtime = { workspace = true }

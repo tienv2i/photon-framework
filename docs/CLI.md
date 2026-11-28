@@ -1,71 +1,87 @@
-# Đặc tả CLI & MCP Contract (`CLI.md`)
+# Đặc tả CLI, Per-App Config & MCP Contract (`CLI.md`)
 
-> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho bộ ba thực thi kiểm chứng framework (`0.1-dev`): `photon-image-viewer` (GUI), `photon-image-viewer-headless` (Headless service) và `photon-image-viewerctl` (CLI & MCP bridge).
+> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho bộ thực thi của Image Viewer (`0.1-dev`): `photon-image-viewer` (GUI), `photon-image-viewer-headless` (Headless service) và `photon-image-viewerctl` (CLI, Offline Config Manager & MCP bridge). Khi cài kênh Dev qua `just install-dev viewer`, các lệnh tương ứng có hậu tố `-dev` (`photon-image-viewer-dev`, `photon-image-viewerctl-dev`) và mặc định dùng `profile = dev`.
 
-## 1. Khởi chạy Instance
+## 1. Khởi chạy Instance (`GUI` & `Headless`)
 
 ```bash
-# Chạy bản GUI (mặc định dùng backend OpenGL glow trên Wayland/X11)
+# Mở 1 ảnh đơn (tự động hiển thị zero-wait + quét nền các ảnh anh em trong cùng thư mục)
+photon-image-viewer /path/to/photo.jpg
+
+# Mở danh sách nhiều tệp tường minh (giữ đúng danh sách truyền vào, không tự quét thư mục cha)
 photon-image-viewer --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo fixtures/a.png fixtures/b.jpg
 
-# Chạy bản Headless thuần (không phụ thuộc thư viện GUI hay biến môi trường DISPLAY)
-photon-image-viewer-headless --profile sandbox --sandbox-dir /tmp/photon-sb --instance headless fixtures/a.png fixtures/b.jpg
+# Tuỳ chọn cấu hình riêng và chế độ điều tiết I/O ngay từ dòng lệnh
+photon-image-viewer --config /path/to/custom_config.json --io-mode conservative /mnt/hdd-data/photo.jpg
+
+# Chạy bản Headless thuần (0% dependency GUI, chạy sạch khi gỡ DISPLAY / WAYLAND_DISPLAY)
+photon-image-viewer-headless --profile sandbox --sandbox-dir /tmp/photon-sb --instance headless fixtures/a.png
 ```
 
-Tham số định danh dùng chung cho mọi runner và controller:
-- `--profile <dev|prod|sandbox>` (hoặc biến môi trường `PHOTON_VIEWER_PROFILE` / `PHOTON_VIEWER_SANDBOX_DIR`)
-- `--sandbox-dir <PATH>` (thư mục gốc cô lập khi dùng `--profile sandbox`)
-- `--instance <ID>` (mặc định: `default`; tách biệt hoàn toàn socket, lock, log, journal, screenshot theo từng instance)
+Tham số dùng chung:
+- `--profile <dev|prod|sandbox>` (hoặc `PHOTON_VIEWER_PROFILE` / `PHOTON_VIEWER_SANDBOX_DIR`)
+- `--sandbox-dir <PATH>`
+- `--instance <ID>` (mặc định: `default`)
+- `--config <PATH>` (hoặc `PHOTON_VIEWER_CONFIG`; mặc định nạp `~/.config/photon-image-viewer[-dev]/config.json`)
+- `--io-mode <auto|fast|conservative|manual>`
 
 ## 2. Lệnh điều khiển `photon-image-viewerctl`
 
-Mọi lệnh đều xuất JSON chuẩn ra `stdout`, trả mã thoát `0` khi thành công và `!= 0` khi có lỗi hoặc hết thời gian chờ (`--timeout-ms`, mặc định `5000`). Thêm `--pretty` để in đẹp JSON nhiều dòng.
+Mọi lệnh đều xuất JSON chuẩn ra `stdout`, trả mã thoát `0` khi thành công và `!= 0` khi có lỗi. Thêm `--pretty` để in đẹp JSON nhiều dòng.
 
 ```bash
-# Trạng thái sống, cột mốc readiness và thông tin phiên bản
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo status
+# 1. Quản lý cấu hình độc lập của Viewer (chạy offline tức thì, không cần mở instance)
+photon-image-viewerctl --pretty config path
+photon-image-viewerctl --pretty config show
+photon-image-viewerctl --pretty config init
+photon-image-viewerctl --pretty config validate
 
-# Khả năng hỗ trợ thực tế của instance (headless vs GUI: screenshot, ui_tree, gui_input, ...)
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo capabilities
+# 2. Trạng thái, khả năng hỗ trợ & truy vấn chẩn đoán
+photon-image-viewerctl status
+photon-image-viewerctl capabilities
+photon-image-viewerctl query state
+photon-image-viewerctl query normalized-state
+photon-image-viewerctl query io-diagnostics
+photon-image-viewerctl query filmstrip-status
+photon-image-viewerctl query config
 
-# Truy vấn domain state hoặc lịch sử/metadata
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo query state
+# 3. Điều hướng ảnh, chế độ I/O & điều khiển Filmstrip (idempotent)
+photon-image-viewerctl open /path/to/photo.jpg
+photon-image-viewerctl select 2
+photon-image-viewerctl next
+photon-image-viewerctl previous
+photon-image-viewerctl zoom 1.5
+photon-image-viewerctl pan --dx 24.0 --dy -12.0
+photon-image-viewerctl reset-view
+photon-image-viewerctl io-mode conservative
+photon-image-viewerctl filmstrip                        # Xem thống kê cache/viewport (trả unsupported trên Headless)
+photon-image-viewerctl filmstrip --visible true         # Hiện Filmstrip idempotent
+photon-image-viewerctl filmstrip --visible false        # Ẩn Filmstrip & giải phóng ngay GPU textures
+photon-image-viewerctl filmstrip --clear-cache          # Xoá RAM + GPU thumbnail cache
 
-# Điều khiển hiển thị ảnh đơn giản (cùng contract giữa GUI và Headless)
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo open fixtures/a.png
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo next
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo previous
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo zoom 1.5
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo pan --dx 24.0 --dy -12.0
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo reset-view
+# 4. Gỡ lỗi, chụp Screenshot OpenGL (hỗ trợ chờ visible thumbnails ổn định) & thao tác UI
+photon-image-viewerctl debug screenshot --min-generation 1 --wait-thumbnails --output shot.png
+photon-image-viewerctl debug ui-tree
+photon-image-viewerctl debug inspect
+photon-image-viewerctl debug action --target-id filmstrip-tile-2 --action click
 
-# Gỡ lỗi & Quan sát (trên Headless, screenshot và ui-tree trả lỗi có cấu trúc `unsupported`)
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo debug screenshot --output shot.png
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo debug ui-tree
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo debug inspect
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo debug action --target-id btn-next --action click
-
-# Nhật ký, dấu vết khởi động, xuất/phát lại journal và kịch bản tự động
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo logs --last 50
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo trace startup
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo journal export --output session.jsonl
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo journal replay --input session.jsonl
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo automation run scenarios/smoke.json
-
-# Khởi chạy cầu nối MCP JSON-RPC 2.0 qua stdio tới instance đang chạy
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo mcp
-
-# Yêu cầu dừng ứng dụng an toàn và dọn dẹp socket/registry
-photon-image-viewerctl --profile sandbox --sandbox-dir /tmp/photon-sb --instance demo quit
+# 5. Nhật ký, dấu vết khởi động, xuất/phát lại journal, automation, MCP & thoát sạch
+photon-image-viewerctl logs --last 50
+photon-image-viewerctl trace startup
+photon-image-viewerctl journal export --output session.jsonl
+photon-image-viewerctl journal replay --input session.jsonl
+photon-image-viewerctl automation run scenarios/smoke.json
+photon-image-viewerctl mcp
+photon-image-viewerctl quit
 ```
 
-## 3. Công cụ MCP (`stdio` JSON-RPC 2.0 — Protocol `2024-11-05`)
+## 3. Công cụ MCP (`stdio` JSON-RPC 2.0 — Protocol `2024-11-05`, 8 Tools)
 
-Khi chạy `photon-image-viewerctl ... mcp`, tiến trình đóng vai trò cầu nối tới cùng instance qua IPC (không tạo `AppCore` thứ hai, không ghi log ra `stdout`):
 - `viewer_status`: Trả về readiness, instance metadata và revision hiện tại.
 - `viewer_capabilities`: Trả về `CapabilitySet` thực tế của instance.
-- `viewer_query`: Truy vấn `state` của `ViewerCore`.
-- `viewer_dispatch`: Gửi lệnh nghiệp vụ có kiểu (`open`, `next`, `previous`, `set_zoom`, `pan`, `reset_view`) kèm `expected_revision` / `idempotency_key` tùy chọn.
-- `viewer_screenshot`: Chụp khung hình GUI thật (với `min_revision` / `min_generation` tùy chọn); trả về đường dẫn artifact trong sandbox cùng kích thước/metadata, hoặc lỗi `unsupported` nếu nối vào instance headless.
-- `viewer_ui_tree`: Trả về cây ngữ nghĩa (`SemanticNode`) của cửa sổ hiện tại (hoặc `unsupported` khi headless).
+- `viewer_query`: Truy vấn `state`, `normalized_state`, `io_diagnostics`, `filmstrip_status`, `config` hoặc `schema`.
+- `viewer_dispatch`: Gửi lệnh nghiệp vụ có kiểu (`open`, `open_files`, `select_index`, `next`, `previous`, `set_zoom`, `zoom_by`, `pan_by`, `reset_view`, `set_io_mode`).
+- `viewer_filmstrip`: Xem `FilmstripDiagnostics` hoặc bật/tắt idempotent `visible: true|false` (trả `unsupported` khi nối vào instance headless).
+- `viewer_screenshot`: Chụp khung hình OpenGL thật (hỗ trợ `min_revision`, `min_generation`, `wait_thumbnails`).
+- `viewer_ui_tree`: Trả về cây ngữ nghĩa (`SemanticNode`) của các phần tử đang hiển thị trong viewport.
 - `viewer_diagnostics`: Tổng hợp trạng thái runtime, IPC, readiness milestones và lỗi gần nhất.

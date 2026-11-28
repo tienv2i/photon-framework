@@ -386,6 +386,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "comp-dir-scan"
+version = "0.1.0-dev"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "comp-egui-kit"
 version = "0.1.0-dev"
 dependencies = [
@@ -3012,6 +3019,7 @@ dependencies = [
 name = "viewer-core"
 version = "0.1.0-dev"
 dependencies = [
+ "comp-dir-scan",
  "comp-image",
  "fw-protocol",
  "fw-runtime",

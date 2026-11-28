@@ -1,10 +1,13 @@
-//! Pure non-GUI image codec & metadata component (`PNG` / `JPEG`).
+//! Pure non-GUI image codec, EXIF orientation, and thumbnail component (`PNG` / `JPEG`).
 //!
 //! Enforces explicit file-size, dimension, and pixel-count limits *before* allocating
 //! full decoded buffers, and provides in-memory PNG/JPEG encoding helpers for
 //! off-GUI-thread screenshot artifacts and deterministic test fixtures.
 //!
 //! Zero framework (`fw-*`), app (`viewer-*`), or GUI (`egui`/`eframe`) dependencies.
+
+pub mod orientation;
+pub mod thumbnail;
 
 use std::fs;
 use std::io::Cursor;
@@ -15,6 +18,14 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder, ImageFormat, ImageReader, Limits};
 use thiserror::Error;
+
+pub use orientation::{
+    apply_exif_orientation, apply_exif_orientation_rgba, oriented_dimensions,
+    parse_exif_orientation_bytes, probe_file_orientation,
+};
+pub use thumbnail::{
+    DecodedThumbnail, THUMBNAIL_BUCKETS_PX, decode_thumbnail, quantize_thumbnail_bucket,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodeLimits {
@@ -68,6 +79,7 @@ pub struct ImageMetadata {
 pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
+    pub orientation: u8,
     pub format: ImageFormatKind,
     pub file_bytes: u64,
     pub rgba8: Arc<Vec<u8>>,
@@ -192,9 +204,23 @@ pub fn probe_image(path: &Path, limits: &DecodeLimits) -> Result<ImageMetadata, 
     })
 }
 
-/// Decode a PNG or JPEG image into tightly-packed RGBA8 bytes after enforcing `limits`.
+/// Decode a PNG or JPEG image into tightly-packed RGBA8 bytes (with EXIF auto-orient enabled).
 pub fn decode_rgba8(path: &Path, limits: &DecodeLimits) -> Result<DecodedImage, ImageCodecError> {
+    decode_rgba8_with_options(path, limits, true)
+}
+
+/// Decode a PNG or JPEG image into tightly-packed RGBA8 bytes with configurable EXIF orientation.
+pub fn decode_rgba8_with_options(
+    path: &Path,
+    limits: &DecodeLimits,
+    auto_orient: bool,
+) -> Result<DecodedImage, ImageCodecError> {
     let probed = probe_image(path, limits)?;
+    let orientation = if auto_orient {
+        probe_file_orientation(path)
+    } else {
+        1
+    };
 
     let mut img_limits = Limits::default();
     img_limits.max_image_width = Some(limits.max_dimension);
@@ -221,13 +247,14 @@ pub fn decode_rgba8(path: &Path, limits: &DecodeLimits) -> Result<DecodedImage, 
     let decoded = reader
         .decode()
         .map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
-    let rgba = decoded.to_rgba8();
+    let rgba = apply_exif_orientation(decoded, orientation);
     let (width, height) = rgba.dimensions();
     check_dimensions(width, height, limits)?;
 
     Ok(DecodedImage {
         width,
         height,
+        orientation,
         format: probed.format,
         file_bytes: probed.file_bytes,
         rgba8: Arc::new(rgba.into_raw()),
@@ -307,6 +334,7 @@ mod tests {
         let decoded_png = decode_rgba8(&png_path, &DecodeLimits::default()).unwrap();
         assert_eq!(decoded_png.width, 16);
         assert_eq!(decoded_png.height, 12);
+        assert_eq!(decoded_png.orientation, 1);
         assert_eq!(decoded_png.format, ImageFormatKind::Png);
         assert_eq!(&decoded_png.rgba8[0..4], &[255, 0, 0, 255]);
 

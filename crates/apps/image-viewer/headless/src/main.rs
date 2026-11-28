@@ -1,21 +1,41 @@
 //! Pure headless verification runner (`photon-image-viewer-headless`).
 //!
-//! Compiles and runs with zero GUI, windowing, or OpenGL/Vulkan dependencies
+//! Compiles and runs with zero GUI, windowing, thumbnail, or OpenGL/Vulkan dependencies
 //! (verified with `DISPLAY` and `WAYLAND_DISPLAY` unset).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use comp_image::DecodeLimits;
 use fw_observe::DebugRouter;
 use viewer_host::{HostLaunchConfig, StartedViewerHost, replay_journal_file};
+use viewer_protocol::IoModeSetting;
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliIoMode {
+    Auto,
+    Fast,
+    Conservative,
+    Manual,
+}
+
+impl From<CliIoMode> for IoModeSetting {
+    fn from(v: CliIoMode) -> Self {
+        match v {
+            CliIoMode::Auto => Self::Auto,
+            CliIoMode::Fast => Self::Fast,
+            CliIoMode::Conservative => Self::Conservative,
+            CliIoMode::Manual => Self::Manual,
+        }
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
     name = "photon-image-viewer-headless",
     version,
-    about = "Headless service & sandbox replay runner for Photon Image Viewer (framework stage)"
+    about = "Headless service & sandbox replay runner for Photon Image Viewer"
 )]
 struct Cli {
     #[arg(long)]
@@ -28,7 +48,13 @@ struct Cli {
     instance: String,
 
     #[arg(long)]
+    config: Option<PathBuf>,
+
+    #[arg(long)]
     max_dimension: Option<u32>,
+
+    #[arg(long, value_enum)]
+    io_mode: Option<CliIoMode>,
 
     /// Run one-shot deterministic journal replay and print JSON report instead of starting IPC.
     #[arg(long)]
@@ -47,13 +73,12 @@ struct Cli {
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    let mut limits = DecodeLimits::default();
-    if let Some(max_dim) = cli.max_dimension {
-        limits.max_dimension = max_dim;
-        limits.max_pixels = u64::from(max_dim) * u64::from(max_dim);
-    }
-
     if let Some(replay_path) = cli.replay.as_deref() {
+        let mut limits = DecodeLimits::default();
+        if let Some(max_dim) = cli.max_dimension {
+            limits.max_dimension = max_dim;
+            limits.max_pixels = u64::from(max_dim) * u64::from(max_dim);
+        }
         return match replay_journal_file(replay_path, limits, cli.stop_on_error) {
             Ok(val) => {
                 let divergences = val["report"]["divergences"].as_u64().unwrap_or(0);
@@ -96,9 +121,12 @@ fn main() -> ExitCode {
             sandbox_dir: cli.sandbox_dir,
             instance: cli.instance,
             mode: "headless".to_owned(),
+            config_path: cli.config,
+            max_dimension_override: cli.max_dimension,
+            io_mode_override: cli.io_mode.map(Into::into),
             initial_files: cli.files,
-            limits,
             with_stderr_log: !cli.quiet_stderr,
+            filmstrip_diag: None,
         },
         DebugRouter::headless(),
     ) {

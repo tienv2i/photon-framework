@@ -1,4 +1,5 @@
-//! Persisted local presentation preferences (`ui_state.json`) for `viewer-gui`.
+//! Runtime GUI presentation state bridging durable per-app `ViewerConfig` (`config.json`)
+//! and per-instance `ViewerUiState` (`ui_state.json`).
 
 use std::path::Path;
 
@@ -6,66 +7,117 @@ use comp_egui_kit::{
     FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, FontChoice, ThemeMode, UI_SCALE_PCT_MAX,
     UI_SCALE_PCT_MIN,
 };
-use fw_storage::{load_json_or_recover, write_json_atomically};
-use serde::{Deserialize, Serialize};
+use viewer_host::{load_viewer_ui_state, save_viewer_config, save_viewer_ui_state};
+use viewer_protocol::{
+    AppearanceConfig, ConfigFontChoice, ConfigThemeMode, ViewerConfig, ViewerUiState,
+};
 
-fn default_pct_100() -> u16 {
-    100
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewerUiPrefs {
-    #[serde(default)]
     pub theme_mode: ThemeMode,
-    #[serde(default = "default_pct_100")]
     pub ui_scale_pct: u16,
-    #[serde(default = "default_pct_100")]
     pub font_scale_pct: u16,
-    #[serde(default)]
     pub font_choice: FontChoice,
-    #[serde(default)]
+    pub window_width: u32,
+    pub window_height: u32,
     pub show_inspector: bool,
-    #[serde(skip)]
+    pub show_filmstrip: bool,
+    pub tile_height_pt: u16,
     pub show_appearance_popover: bool,
 }
 
 impl Default for ViewerUiPrefs {
     fn default() -> Self {
-        Self {
-            theme_mode: ThemeMode::Dark,
-            ui_scale_pct: 100,
-            font_scale_pct: 100,
-            font_choice: FontChoice::SystemUi,
-            show_inspector: false,
-            show_appearance_popover: false,
-        }
+        Self::from_config_and_state(&ViewerConfig::default(), &ViewerUiState::default())
     }
 }
 
 impl ViewerUiPrefs {
-    pub fn sanitized(mut self) -> Self {
-        self.ui_scale_pct = self.ui_scale_pct.clamp(UI_SCALE_PCT_MIN, UI_SCALE_PCT_MAX);
-        self.font_scale_pct = self
-            .font_scale_pct
-            .clamp(FONT_SCALE_PCT_MIN, FONT_SCALE_PCT_MAX);
-        self
+    pub fn from_config_and_state(cfg: &ViewerConfig, ui_state: &ViewerUiState) -> Self {
+        Self {
+            theme_mode: to_kit_theme(cfg.appearance.theme_mode),
+            ui_scale_pct: cfg
+                .appearance
+                .ui_scale_pct
+                .clamp(UI_SCALE_PCT_MIN, UI_SCALE_PCT_MAX),
+            font_scale_pct: cfg
+                .appearance
+                .font_scale_pct
+                .clamp(FONT_SCALE_PCT_MIN, FONT_SCALE_PCT_MAX),
+            font_choice: to_kit_font(cfg.appearance.font_choice),
+            window_width: ui_state.window_width.clamp(480, 7680),
+            window_height: ui_state.window_height.clamp(360, 4320),
+            show_inspector: ui_state.show_inspector,
+            show_filmstrip: ui_state.show_filmstrip,
+            tile_height_pt: cfg.filmstrip.tile_height_pt.clamp(64, 180),
+            show_appearance_popover: false,
+        }
     }
 
-    pub fn load(path: &Path) -> Self {
-        let (prefs, _) = load_json_or_recover(
-            path,
-            "viewer_ui_state",
-            |loaded: Self| {
-                let clean = loaded.clone().sanitized();
-                let changed = clean != loaded;
-                (clean, changed)
-            },
-            Self::default,
-        );
-        prefs
+    pub fn load(ui_state_path: &Path, cfg: &ViewerConfig) -> Self {
+        let ui_state = load_viewer_ui_state(ui_state_path, cfg);
+        Self::from_config_and_state(cfg, &ui_state)
     }
 
-    pub fn save(&self, path: &Path) {
-        let _ = write_json_atomically(&self.clone().sanitized(), path);
+    pub fn save_ui_state(&self, ui_state_path: &Path) {
+        let state = ViewerUiState {
+            window_width: self.window_width,
+            window_height: self.window_height,
+            show_inspector: self.show_inspector,
+            show_filmstrip: self.show_filmstrip,
+        };
+        save_viewer_ui_state(&state, ui_state_path);
+    }
+
+    pub fn sync_into_config_and_save(&self, cfg: &mut ViewerConfig, config_path: &Path) {
+        cfg.appearance = AppearanceConfig {
+            theme_mode: from_kit_theme(self.theme_mode),
+            ui_scale_pct: self.ui_scale_pct.clamp(UI_SCALE_PCT_MIN, UI_SCALE_PCT_MAX),
+            font_scale_pct: self
+                .font_scale_pct
+                .clamp(FONT_SCALE_PCT_MIN, FONT_SCALE_PCT_MAX),
+            font_choice: from_kit_font(self.font_choice),
+        };
+        let _ = save_viewer_config(cfg, config_path);
+    }
+}
+
+fn to_kit_theme(m: ConfigThemeMode) -> ThemeMode {
+    match m {
+        ConfigThemeMode::Dark => ThemeMode::Dark,
+        ConfigThemeMode::Light => ThemeMode::Light,
+        ConfigThemeMode::System => ThemeMode::System,
+    }
+}
+
+fn from_kit_theme(m: ThemeMode) -> ConfigThemeMode {
+    match m {
+        ThemeMode::Dark => ConfigThemeMode::Dark,
+        ThemeMode::Light => ConfigThemeMode::Light,
+        ThemeMode::System => ConfigThemeMode::System,
+    }
+}
+
+fn to_kit_font(f: ConfigFontChoice) -> FontChoice {
+    match f {
+        ConfigFontChoice::SystemUi => FontChoice::SystemUi,
+        ConfigFontChoice::BuiltinSans => FontChoice::BuiltinSans,
+        ConfigFontChoice::Cantarell => FontChoice::Cantarell,
+        ConfigFontChoice::NotoSans => FontChoice::NotoSans,
+        ConfigFontChoice::SegoeUi => FontChoice::SegoeUi,
+        ConfigFontChoice::DejaVuSans => FontChoice::DejaVuSans,
+        ConfigFontChoice::Monospace => FontChoice::Monospace,
+    }
+}
+
+fn from_kit_font(f: FontChoice) -> ConfigFontChoice {
+    match f {
+        FontChoice::SystemUi => ConfigFontChoice::SystemUi,
+        FontChoice::BuiltinSans => ConfigFontChoice::BuiltinSans,
+        FontChoice::Cantarell => ConfigFontChoice::Cantarell,
+        FontChoice::NotoSans => ConfigFontChoice::NotoSans,
+        FontChoice::SegoeUi => ConfigFontChoice::SegoeUi,
+        FontChoice::DejaVuSans => ConfigFontChoice::DejaVuSans,
+        FontChoice::Monospace => ConfigFontChoice::Monospace,
     }
 }

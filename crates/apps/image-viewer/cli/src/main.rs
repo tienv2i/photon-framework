@@ -1,5 +1,6 @@
 //! Lightweight CLI & MCP stdio controller (`photon-image-viewerctl`) for
-//! controlling either `photon-image-viewer` (GUI) or `photon-image-viewer-headless`.
+//! controlling either `photon-image-viewer` (GUI) or `photon-image-viewer-headless`,
+//! plus offline management of Viewer's independent `config.json`.
 //!
 //! Zero GUI, image decoder, or actor runtime dependencies.
 
@@ -18,20 +19,24 @@ use fw_cli::{
 use fw_ipc::{IpcRequest, IpcResponse, send_once_timeout};
 use fw_observe::{DebugRequest, DebugResponse, GuiActionRequest, ScreenshotRequest};
 use fw_protocol::{ClientKind, Envelope, PROTOCOL_VERSION, ProtocolError};
-use fw_storage::{AppBranding, AppIdentity, AppPaths, Profile, write_bytes_atomically};
+use fw_storage::{
+    AppBranding, AppIdentity, AppPaths, Profile, load_json_or_recover, write_bytes_atomically,
+    write_json_atomically,
+};
 use serde_json::{Value, json};
 use viewer_protocol::{
-    VIEWER_APP_ID_BASE, VIEWER_APP_SLUG, VIEWER_DISPLAY_NAME, VIEWER_ENV_PREFIX, ViewerCommand,
-    ViewerEvent, ViewerQuery,
+    IoModeSetting, VIEWER_APP_ID_BASE, VIEWER_APP_SLUG, VIEWER_DISPLAY_NAME, VIEWER_ENV_PREFIX,
+    ViewerCommand, ViewerConfig, ViewerEvent, ViewerQuery,
 };
 
 const VIEWER_LOG_PREFIX: &str = "viewer.jsonl";
+const SCREENSHOT_WAIT_THUMBS_TAG: &str = "root+filmstrip";
 
 #[derive(Debug, Parser)]
 #[command(
     name = "photon-image-viewerctl",
     version,
-    about = "CLI & MCP controller for Photon Image Viewer (framework stage)"
+    about = "CLI & MCP controller for Photon Image Viewer"
 )]
 struct Cli {
     #[arg(long)]
@@ -64,6 +69,28 @@ enum QueryTarget {
     State,
     NormalizedState,
     Schema,
+    IoDiagnostics,
+    FilmstripStatus,
+    Config,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliIoMode {
+    Auto,
+    Fast,
+    Conservative,
+    Manual,
+}
+
+impl From<CliIoMode> for IoModeSetting {
+    fn from(v: CliIoMode) -> Self {
+        match v {
+            CliIoMode::Auto => Self::Auto,
+            CliIoMode::Fast => Self::Fast,
+            CliIoMode::Conservative => Self::Conservative,
+            CliIoMode::Manual => Self::Manual,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -72,7 +99,7 @@ enum SubCmd {
     Status,
     /// Query instance capability flags
     Capabilities,
-    /// Query domain state or protocol schemas
+    /// Query domain state, I/O diagnostics, filmstrip status, or protocol schemas
     Query {
         #[arg(default_value = "state")]
         target: QueryTarget,
@@ -82,6 +109,8 @@ enum SubCmd {
         #[arg(required = true)]
         paths: Vec<String>,
     },
+    /// Select a specific playlist index (`0..len`)
+    Select { index: usize },
     /// Advance to next image in playlist
     Next,
     /// Move to previous image in playlist
@@ -97,6 +126,20 @@ enum SubCmd {
     },
     /// Reset fit/zoom/pan to defaults
     ResetView,
+    /// Set live adaptive I/O mode (`auto`, `fast`, `conservative`, `manual`)
+    IoMode { mode: CliIoMode },
+    /// Inspect or idempotently set GUI Filmstrip visibility (`--visible true|false`)
+    Filmstrip {
+        #[arg(long)]
+        visible: Option<bool>,
+        #[arg(long)]
+        clear_cache: bool,
+    },
+    /// Offline management for Viewer's independent `config.json`
+    Config {
+        #[command(subcommand)]
+        sub: ConfigSub,
+    },
     /// Debug & inspection operations (screenshot, ui-tree, inspect, action)
     Debug {
         #[command(subcommand)]
@@ -131,6 +174,29 @@ enum SubCmd {
 }
 
 #[derive(Debug, Subcommand)]
+enum ConfigSub {
+    /// Print resolved per-app `config.json` and per-instance `ui_state.json` paths
+    Path,
+    /// Print effective sanitized `ViewerConfig` JSON
+    Show {
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Write a clean default `config.json` for this app/profile
+    Init {
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Validate a `config.json` file against `ViewerConfig` bounds
+    Validate {
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum DebugSub {
     Screenshot {
         #[arg(long)]
@@ -139,6 +205,9 @@ enum DebugSub {
         min_revision: Option<u64>,
         #[arg(long)]
         min_generation: Option<u64>,
+        /// Wait until visible Filmstrip thumbnails settle before capturing the framebuffer
+        #[arg(long)]
+        wait_thumbnails: bool,
         #[arg(long)]
         timeout_ms: Option<u64>,
     },
@@ -188,7 +257,7 @@ enum AutomationSub {
 type Req = IpcRequest<ViewerCommand, ViewerQuery>;
 type Resp = IpcResponse<ViewerEvent>;
 
-fn resolve_paths(cli: &Cli) -> Result<AppPaths, String> {
+fn resolve_paths(cli: &Cli) -> Result<(AppIdentity, AppPaths), String> {
     let branding = AppBranding::simple(
         VIEWER_APP_SLUG,
         VIEWER_APP_ID_BASE,
@@ -207,15 +276,32 @@ fn resolve_paths(cli: &Cli) -> Result<AppPaths, String> {
         env!("CARGO_PKG_VERSION"),
         PROTOCOL_VERSION,
     )?;
-    Ok(AppPaths::for_identity(&identity))
+    let paths = AppPaths::for_identity(&identity);
+    Ok((identity, paths))
+}
+
+fn active_config_path(paths: &AppPaths, explicit: Option<&Path>) -> PathBuf {
+    if let Some(p) = explicit {
+        return p.to_path_buf();
+    }
+    if let Ok(env_cfg) = std::env::var(format!("{VIEWER_ENV_PREFIX}_CONFIG"))
+        && !env_cfg.trim().is_empty()
+    {
+        return PathBuf::from(env_cfg);
+    }
+    let inst_cfg = paths.config_file();
+    if inst_cfg.is_file() {
+        return inst_cfg;
+    }
+    paths.shared_app_config_file()
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     let compact = !cli.pretty;
-    let paths = match resolve_paths(&cli) {
-        Ok(p) => p,
+    let (identity, paths) = match resolve_paths(&cli) {
+        Ok(pair) => pair,
         Err(err) => {
             print_json(
                 &serde_json::to_value(ProtocolError::new("invalid_identity", err))
@@ -226,7 +312,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    if let Err(err) = run(&cli, &paths, compact).await {
+    if let Err(err) = run(&cli, &identity, &paths, compact).await {
         let _ = err;
         return ExitCode::FAILURE;
     }
@@ -262,7 +348,12 @@ async fn dispatch_cmd(
     print_ipc_response(&resp, compact)
 }
 
-async fn run(cli: &Cli, paths: &AppPaths, compact: bool) -> Result<(), String> {
+async fn run(
+    cli: &Cli,
+    identity: &AppIdentity,
+    paths: &AppPaths,
+    compact: bool,
+) -> Result<(), String> {
     let socket = &paths.socket_path;
     match &cli.command {
         SubCmd::Status => {
@@ -282,6 +373,9 @@ async fn run(cli: &Cli, paths: &AppPaths, compact: bool) -> Result<(), String> {
                 QueryTarget::State => ViewerQuery::State,
                 QueryTarget::NormalizedState => ViewerQuery::NormalizedState,
                 QueryTarget::Schema => ViewerQuery::Schema,
+                QueryTarget::IoDiagnostics => ViewerQuery::IoDiagnostics,
+                QueryTarget::FilmstripStatus => ViewerQuery::FilmstripStatus,
+                QueryTarget::Config => ViewerQuery::Config,
             };
             let resp = send_req(socket, &Req::Query { query }, cli.timeout_ms)
                 .await
@@ -300,6 +394,15 @@ async fn run(cli: &Cli, paths: &AppPaths, compact: bool) -> Result<(), String> {
             };
             dispatch_cmd(cli, socket, cmd, compact).await
         }
+        SubCmd::Select { index } => {
+            dispatch_cmd(
+                cli,
+                socket,
+                ViewerCommand::SelectIndex { index: *index },
+                compact,
+            )
+            .await
+        }
         SubCmd::Next => dispatch_cmd(cli, socket, ViewerCommand::Next, compact).await,
         SubCmd::Previous => dispatch_cmd(cli, socket, ViewerCommand::Previous, compact).await,
         SubCmd::Zoom { zoom } => {
@@ -315,17 +418,182 @@ async fn run(cli: &Cli, paths: &AppPaths, compact: bool) -> Result<(), String> {
             .await
         }
         SubCmd::ResetView => dispatch_cmd(cli, socket, ViewerCommand::ResetView, compact).await,
+        SubCmd::IoMode { mode } => {
+            dispatch_cmd(
+                cli,
+                socket,
+                ViewerCommand::SetIoMode {
+                    mode: (*mode).into(),
+                },
+                compact,
+            )
+            .await
+        }
+        SubCmd::Filmstrip {
+            visible,
+            clear_cache,
+        } => {
+            if *clear_cache {
+                let resp = send_req(
+                    socket,
+                    &Req::Debug {
+                        request: DebugRequest::GuiAction(GuiActionRequest {
+                            request_id: next_req_id("strip-clear"),
+                            target_id: "filmstrip".to_owned(),
+                            action: "clear_cache".to_owned(),
+                            timeout_ms: cli.timeout_ms,
+                        }),
+                    },
+                    cli.timeout_ms.saturating_add(1_000),
+                )
+                .await
+                .map_err(|e| emit_client_err("ipc_error", e, compact))?;
+                return print_ipc_response(&resp, compact);
+            }
+            if let Some(vis) = visible {
+                let action = if *vis {
+                    "set_visible:true"
+                } else {
+                    "set_visible:false"
+                };
+                let resp = send_req(
+                    socket,
+                    &Req::Debug {
+                        request: DebugRequest::GuiAction(GuiActionRequest {
+                            request_id: next_req_id("strip-vis"),
+                            target_id: "filmstrip".to_owned(),
+                            action: action.to_owned(),
+                            timeout_ms: cli.timeout_ms,
+                        }),
+                    },
+                    cli.timeout_ms.saturating_add(1_000),
+                )
+                .await
+                .map_err(|e| emit_client_err("ipc_error", e, compact))?;
+                print_ipc_response(&resp, compact)
+            } else {
+                let resp = send_req(
+                    socket,
+                    &Req::Query {
+                        query: ViewerQuery::FilmstripStatus,
+                    },
+                    cli.timeout_ms,
+                )
+                .await
+                .map_err(|e| emit_client_err("ipc_error", e, compact))?;
+                print_ipc_response(&resp, compact)
+            }
+        }
+        SubCmd::Config { sub } => match sub {
+            ConfigSub::Path => {
+                let resolved = active_config_path(paths, None);
+                print_json(
+                    &json!({
+                        "app_id": identity.app_id,
+                        "profile": identity.profile.as_str(),
+                        "instance_id": identity.instance_id,
+                        "active_config_file": resolved.to_string_lossy(),
+                        "shared_app_config_file": paths.shared_app_config_file().to_string_lossy(),
+                        "instance_config_file": paths.config_file().to_string_lossy(),
+                        "ui_state_file": paths.ui_state_file().to_string_lossy(),
+                    }),
+                    compact,
+                );
+                Ok(())
+            }
+            ConfigSub::Show { file } => {
+                let target = active_config_path(paths, file.as_deref());
+                let exists = target.is_file();
+                let (cfg, _) = load_json_or_recover(
+                    &target,
+                    "viewer_config",
+                    |loaded: ViewerConfig| {
+                        let clean = loaded.clone().sanitized();
+                        let changed = clean != loaded;
+                        (clean, changed)
+                    },
+                    ViewerConfig::default,
+                );
+                print_json(
+                    &json!({
+                        "config_file": target.to_string_lossy(),
+                        "exists_on_disk": exists,
+                        "config": cfg,
+                    }),
+                    compact,
+                );
+                Ok(())
+            }
+            ConfigSub::Init { file, force } => {
+                let target = file
+                    .clone()
+                    .unwrap_or_else(|| paths.shared_app_config_file());
+                if target.exists() && !*force {
+                    return Err(emit_client_err(
+                        "already_exists",
+                        format!(
+                            "config file {} already exists (pass --force to overwrite)",
+                            target.display()
+                        ),
+                        compact,
+                    ));
+                }
+                let default_cfg = ViewerConfig::default();
+                write_json_atomically(&default_cfg, &target)
+                    .map_err(|e| emit_client_err("config_write_error", e.to_string(), compact))?;
+                print_json(
+                    &json!({
+                        "ok": true,
+                        "config_file": target.to_string_lossy(),
+                        "config": default_cfg,
+                    }),
+                    compact,
+                );
+                Ok(())
+            }
+            ConfigSub::Validate { file } => {
+                let target = active_config_path(paths, file.as_deref());
+                if !target.is_file() {
+                    return Err(emit_client_err(
+                        "file_not_found",
+                        format!("config file not found: {}", target.display()),
+                        compact,
+                    ));
+                }
+                let raw = fs::read_to_string(&target)
+                    .map_err(|e| emit_client_err("config_read_error", e.to_string(), compact))?;
+                let parsed: ViewerConfig = serde_json::from_str(&raw)
+                    .map_err(|e| emit_client_err("invalid_config_json", e.to_string(), compact))?;
+                let sanitized = parsed.clone().sanitized();
+                let clamped = sanitized != parsed;
+                print_json(
+                    &json!({
+                        "ok": true,
+                        "config_file": target.to_string_lossy(),
+                        "clamped_out_of_range_values": clamped,
+                        "effective_config": sanitized,
+                    }),
+                    compact,
+                );
+                Ok(())
+            }
+        },
         SubCmd::Debug { sub } => match sub {
             DebugSub::Screenshot {
                 output,
                 min_revision,
                 min_generation,
+                wait_thumbnails,
                 timeout_ms,
             } => {
                 let req_timeout = timeout_ms.unwrap_or(cli.timeout_ms);
                 let req = ScreenshotRequest {
                     request_id: next_req_id("shot"),
-                    target_window: None,
+                    target_window: if *wait_thumbnails {
+                        Some(SCREENSHOT_WAIT_THUMBS_TAG.to_owned())
+                    } else {
+                        None
+                    },
                     min_revision: *min_revision,
                     min_generation: *min_generation,
                     timeout_ms: req_timeout,
@@ -456,7 +724,6 @@ async fn run(cli: &Cli, paths: &AppPaths, compact: bool) -> Result<(), String> {
         },
         SubCmd::Journal { sub } => match sub {
             JournalSub::Export { output } => {
-                // Export either from live IPC instance or directly from instance journal file if stopped.
                 let lines: Vec<String> =
                     match send_req(socket, &Req::JournalExport, cli.timeout_ms).await {
                         Ok(IpcResponse::JournalRecords { records }) => records
@@ -558,9 +825,14 @@ fn find_headless_binary() -> PathBuf {
     if let Ok(cur) = std::env::current_exe()
         && let Some(dir) = cur.parent()
     {
-        let sibling = dir.join("photon-image-viewer-headless");
-        if sibling.is_file() {
-            return sibling;
+        for candidate in [
+            "photon-image-viewer-headless",
+            "photon-image-viewer-headless-dev",
+        ] {
+            let sibling = dir.join(candidate);
+            if sibling.is_file() {
+                return sibling;
+            }
         }
     }
     PathBuf::from("photon-image-viewer-headless")
@@ -625,11 +897,14 @@ async fn run_mcp_bridge(socket: PathBuf, timeout_ms: u64) -> Result<(), String> 
         },
         McpToolDef {
             name: "viewer_query".to_owned(),
-            description: "Query domain state or normalized state".to_owned(),
+            description: "Query domain state, normalized_state, io_diagnostics, filmstrip_status, config, or schema".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "target": { "type": "string", "enum": ["state", "normalized_state", "schema"] }
+                    "target": {
+                        "type": "string",
+                        "enum": ["state", "normalized_state", "io_diagnostics", "filmstrip_status", "config", "schema"]
+                    }
                 }
             }),
         },
@@ -647,6 +922,16 @@ async fn run_mcp_bridge(socket: PathBuf, timeout_ms: u64) -> Result<(), String> 
             }),
         },
         McpToolDef {
+            name: "viewer_filmstrip".to_owned(),
+            description: "Inspect or idempotently set GUI filmstrip visibility (returns Unsupported on headless)".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "visible": { "type": "boolean" }
+                }
+            }),
+        },
+        McpToolDef {
             name: "viewer_screenshot".to_owned(),
             description: "Capture real GUI viewport screenshot (returns Unsupported on headless)"
                 .to_owned(),
@@ -655,6 +940,7 @@ async fn run_mcp_bridge(socket: PathBuf, timeout_ms: u64) -> Result<(), String> 
                 "properties": {
                     "min_revision": { "type": "integer" },
                     "min_generation": { "type": "integer" },
+                    "wait_thumbnails": { "type": "boolean" },
                     "timeout_ms": { "type": "integer" }
                 }
             }),
@@ -693,6 +979,9 @@ async fn run_mcp_bridge(socket: PathBuf, timeout_ms: u64) -> Result<(), String> 
                         .unwrap_or("state")
                     {
                         "normalized_state" => ViewerQuery::NormalizedState,
+                        "io_diagnostics" => ViewerQuery::IoDiagnostics,
+                        "filmstrip_status" => ViewerQuery::FilmstripStatus,
+                        "config" => ViewerQuery::Config,
                         "schema" => ViewerQuery::Schema,
                         _ => ViewerQuery::State,
                     };
@@ -718,14 +1007,57 @@ async fn run_mcp_bridge(socket: PathBuf, timeout_ms: u64) -> Result<(), String> 
                         send_req(&sock, &Req::Dispatch { envelope: env }, timeout_ms).await,
                     )
                 }
+                "viewer_filmstrip" => {
+                    if let Some(vis) = args.get("visible").and_then(Value::as_bool) {
+                        let action = if vis {
+                            "set_visible:true"
+                        } else {
+                            "set_visible:false"
+                        };
+                        mcp_ipc_result(
+                            send_req(
+                                &sock,
+                                &Req::Debug {
+                                    request: DebugRequest::GuiAction(GuiActionRequest {
+                                        request_id: next_req_id("mcp-strip"),
+                                        target_id: "filmstrip".to_owned(),
+                                        action: action.to_owned(),
+                                        timeout_ms,
+                                    }),
+                                },
+                                timeout_ms.saturating_add(1_000),
+                            )
+                            .await,
+                        )
+                    } else {
+                        mcp_ipc_result(
+                            send_req(
+                                &sock,
+                                &Req::Query {
+                                    query: ViewerQuery::FilmstripStatus,
+                                },
+                                timeout_ms,
+                            )
+                            .await,
+                        )
+                    }
+                }
                 "viewer_screenshot" => {
                     let shot_timeout = args
                         .get("timeout_ms")
                         .and_then(Value::as_u64)
                         .unwrap_or(timeout_ms);
+                    let wait_thumbs = args
+                        .get("wait_thumbnails")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     let req = ScreenshotRequest {
                         request_id: next_req_id("mcp-shot"),
-                        target_window: None,
+                        target_window: if wait_thumbs {
+                            Some(SCREENSHOT_WAIT_THUMBS_TAG.to_owned())
+                        } else {
+                            None
+                        },
                         min_revision: args.get("min_revision").and_then(Value::as_u64),
                         min_generation: args.get("min_generation").and_then(Value::as_u64),
                         timeout_ms: shot_timeout,

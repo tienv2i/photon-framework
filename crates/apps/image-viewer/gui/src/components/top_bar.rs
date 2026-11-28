@@ -186,6 +186,29 @@ pub fn render_top_bar(
                     if app_btn.clicked() {
                         intents.push(ViewerUiIntent::ToggleAppearance);
                     }
+
+                    let strip_btn = icon_button(
+                        ui,
+                        Icon::Filmstrip,
+                        prefs.show_filmstrip,
+                        true,
+                        "Show / Hide Thumbnail Filmstrip (F)",
+                    );
+                    semantics.record_response(
+                        "btn-filmstrip",
+                        "button",
+                        "Toggle Filmstrip",
+                        &strip_btn,
+                        prefs.show_filmstrip,
+                        Some(if prefs.show_filmstrip {
+                            "visible".to_owned()
+                        } else {
+                            "hidden".to_owned()
+                        }),
+                    );
+                    if strip_btn.clicked() {
+                        intents.push(ViewerUiIntent::ToggleFilmstrip);
+                    }
                 });
             });
         });

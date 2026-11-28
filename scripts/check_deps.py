@@ -122,10 +122,14 @@ def main() -> int:
             errors.append(f"[L2] {pkg} depends on L3 app crates: {sorted(bad_l3)}")
         if bad_l1:
             errors.append(f"[L2] {pkg} unexpectedly depends on L1 crates: {sorted(bad_l1)}")
-        if pkg == "comp-image":
+        if pkg in ("comp-image", "comp-dir-scan"):
             bad_gui = closure & FORBIDDEN_GUI_CRATES
             if bad_gui:
                 errors.append(f"[L2 pure] {pkg} depends on GUI crates: {sorted(bad_gui)}")
+        if pkg == "comp-dir-scan":
+            bad_img = closure & FORBIDDEN_IMAGE_CRATES
+            if bad_img:
+                errors.append(f"[L2 pure] {pkg} depends on image crates: {sorted(bad_img)}")
 
     # 4. L3 isolation: viewer-headless & viewer-core & viewer-protocol must have ZERO GUI deps
     for non_gui_app_pkg in ("viewer-protocol", "viewer-core", "viewer-host", "viewer-headless"):

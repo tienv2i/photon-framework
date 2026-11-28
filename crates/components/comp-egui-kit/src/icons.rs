@@ -12,6 +12,7 @@ pub enum Icon {
     ZoomIn,
     ZoomOut,
     FitView,
+    Filmstrip,
     Sliders,
     Info,
     Close,
@@ -114,6 +115,21 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 stroke,
             );
             painter.rect_stroke(box_r, 2.0, stroke, egui::StrokeKind::Middle);
+        }
+        Icon::Filmstrip => {
+            let box_r = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.12, r.top() + side * 0.24),
+                Pos2::new(r.right() - side * 0.12, r.bottom() - side * 0.24),
+            );
+            painter.rect_stroke(box_r, 2.0, stroke, egui::StrokeKind::Middle);
+            let w = box_r.width();
+            for frac in [0.33_f32, 0.67] {
+                let x = box_r.left() + w * frac;
+                painter.line_segment(
+                    [Pos2::new(x, box_r.top()), Pos2::new(x, box_r.bottom())],
+                    stroke,
+                );
+            }
         }
         Icon::Sliders => {
             for (i, knob_t) in [0.30_f32, 0.70, 0.45].into_iter().enumerate() {
