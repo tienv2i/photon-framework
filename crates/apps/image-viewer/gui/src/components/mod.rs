@@ -4,10 +4,10 @@
 //! because these components bind directly to Viewer domain concepts (`ViewerCommand`,
 //! `ViewerState`, playlist navigation, filmstrip thumbnails, and Viewer preferences).
 
-pub mod appearance_popover;
 pub mod canvas_stage;
 pub mod filmstrip;
 pub mod inspector_panel;
+pub mod settings_dialog;
 pub mod status_bar;
 pub mod top_bar;
 

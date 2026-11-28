@@ -80,6 +80,23 @@ pub fn compute_startup_window_fit(input: StartupWindowFitInput) -> StartupWindow
     }
 }
 
+pub const EDGE_NAV_ZONE_WIDTH: f32 = 56.0;
+
+/// Returns `(left_overlaps, right_overlaps)` indicating whether the rendered image rect
+/// intersects the left (`[left, left + zone_w]`) or right (`[right - zone_w, right]`)
+/// edge navigation button zones of `canvas_rect`.
+///
+/// When `false`, the corresponding edge button stays always visible; when `true`, it hides
+/// by default so artwork stays unobstructed and reveals on hover.
+pub fn compute_edge_nav_overlap(canvas_rect: Rect, image_rect: Rect, zone_w: f32) -> (bool, bool) {
+    let zw = zone_w.max(0.0);
+    let left_overlaps =
+        image_rect.left() < canvas_rect.left() + zw && image_rect.right() > canvas_rect.left();
+    let right_overlaps =
+        image_rect.right() > canvas_rect.right() - zw && image_rect.left() < canvas_rect.right();
+    (left_overlaps, right_overlaps)
+}
+
 /// Computed placement of an image inside an `egui` canvas rect.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportTransform {
@@ -384,5 +401,28 @@ mod tests {
         });
         assert_eq!(tiny.target_window_pt, [660.0, 440.0]);
         assert!((tiny.image_fit_scale - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn edge_nav_overlap_detects_margins_vs_overflow() {
+        let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0));
+        // Centered portrait image with large left/right margins -> neither edge overlaps
+        let portrait = Rect::from_min_size(Pos2::new(300.0, 0.0), Vec2::new(400.0, 600.0));
+        assert_eq!(
+            compute_edge_nav_overlap(canvas, portrait, EDGE_NAV_ZONE_WIDTH),
+            (false, false)
+        );
+        // Full-width landscape image -> both edges overlap -> auto-hide until hover
+        let wide = Rect::from_min_size(Pos2::new(0.0, 100.0), Vec2::new(1000.0, 400.0));
+        assert_eq!(
+            compute_edge_nav_overlap(canvas, wide, EDGE_NAV_ZONE_WIDTH),
+            (true, true)
+        );
+        // Panned far left so right margin opens up -> left overlaps only
+        let panned_left = Rect::from_min_size(Pos2::new(-200.0, 50.0), Vec2::new(800.0, 500.0));
+        assert_eq!(
+            compute_edge_nav_overlap(canvas, panned_left, EDGE_NAV_ZONE_WIDTH),
+            (true, false)
+        );
     }
 }

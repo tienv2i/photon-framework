@@ -1,10 +1,12 @@
 //! App-local central image canvas stage integrating `comp-egui-viewport` and `comp-egui-kit`.
 
-use comp_egui_kit::{BannerKind, active_palette, paint_drop_overlay, status_banner};
+use comp_egui_kit::{
+    BannerKind, active_palette, edge_nav_button, paint_drop_overlay, status_banner,
+};
 use comp_egui_viewport::{
-    GenerationTextureCache, PaddedTileUpload, SemanticCollector, TiledPaintCtx, TiledViewportPool,
-    VIEWPORT_TILE_SIZE_PX, ViewportSemanticNode, compute_viewport_transform,
-    paint_image_in_canvas_with_bg,
+    EDGE_NAV_ZONE_WIDTH, GenerationTextureCache, PaddedTileUpload, SemanticCollector,
+    TiledPaintCtx, TiledViewportPool, VIEWPORT_TILE_SIZE_PX, ViewportSemanticNode,
+    compute_edge_nav_overlap, compute_viewport_transform, paint_image_in_canvas_with_bg,
 };
 use comp_image::extract_padded_tile_rgba8;
 use egui::{Color32, ColorImage, Frame, Pos2, Rect, Sense, Ui};
@@ -91,6 +93,8 @@ pub fn render_canvas_stage(
                 }
             }
 
+            let mut active_image_rect: Option<Rect> = None;
+
             match state.load_status {
                 LoadStatus::Ready => {
                     if let Some(frame_data) = active_frame
@@ -112,6 +116,7 @@ pub fn render_canvas_stage(
                                 [state.pan_x, state.pan_y],
                                 state.fit_to_window,
                             );
+                            active_image_rect = Some(tf.image_rect);
                             let effective_pixel_scale =
                                 tf.effective_scale * ctx.pixels_per_point();
                             let level_dims: Vec<[u32; 2]> =
@@ -170,6 +175,7 @@ pub fn render_canvas_stage(
                                 [state.pan_x, state.pan_y],
                                 state.fit_to_window,
                             );
+                            active_image_rect = Some(tf.image_rect);
                             let tex = tex_cache.get_or_upload(
                                 &ctx,
                                 "active-viewer-overview",
@@ -198,7 +204,7 @@ pub fn render_canvas_stage(
                                 full_size,
                                 &frame_data.image.rgba8,
                             );
-                            let _tf = paint_image_in_canvas_with_bg(
+                            let tf = paint_image_in_canvas_with_bg(
                                 ui.painter(),
                                 canvas_rect,
                                 tex,
@@ -208,6 +214,7 @@ pub fn render_canvas_stage(
                                 state.fit_to_window,
                                 pal.bg_canvas,
                             );
+                            active_image_rect = Some(tf.image_rect);
                             diagnostics.render_tier = "single_texture".to_owned();
                             diagnostics.single_tex_uploads = tex_cache.upload_count();
                             diagnostics.tiles_cached_gpu = tiled_pool.cached_count();
@@ -248,6 +255,72 @@ pub fn render_canvas_stage(
                         state.current_path.as_deref(),
                         BannerKind::Loading,
                     );
+                }
+            }
+
+            if state.playlist.len() > 1 && canvas_rect.width() >= EDGE_NAV_ZONE_WIDTH * 2.5 {
+                let (left_overlaps, right_overlaps) = active_image_rect
+                    .map_or((false, false), |img_r| {
+                        compute_edge_nav_overlap(canvas_rect, img_r, EDGE_NAV_ZONE_WIDTH)
+                    });
+                let left_zone = Rect::from_min_max(
+                    canvas_rect.left_top(),
+                    Pos2::new(
+                        (canvas_rect.left() + EDGE_NAV_ZONE_WIDTH).min(canvas_rect.right()),
+                        canvas_rect.bottom(),
+                    ),
+                );
+                let right_zone = Rect::from_min_max(
+                    Pos2::new(
+                        (canvas_rect.right() - EDGE_NAV_ZONE_WIDTH).max(canvas_rect.left()),
+                        canvas_rect.top(),
+                    ),
+                    canvas_rect.right_bottom(),
+                );
+                let (left_resp, left_vis) = edge_nav_button(
+                    ui,
+                    "canvas-prev",
+                    left_zone,
+                    false,
+                    left_overlaps,
+                    true,
+                    "Previous Image (Left)",
+                );
+                semantics.push(ViewportSemanticNode {
+                    id: "btn-canvas-prev".to_owned(),
+                    role: "button".to_owned(),
+                    label: "Previous Image (Edge)".to_owned(),
+                    rect: Some(left_zone),
+                    enabled: ui.is_enabled(),
+                    selected: false,
+                    visible: left_vis,
+                    value: None,
+                });
+                if left_resp.clicked() {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::Previous));
+                }
+
+                let (right_resp, right_vis) = edge_nav_button(
+                    ui,
+                    "canvas-next",
+                    right_zone,
+                    true,
+                    right_overlaps,
+                    true,
+                    "Next Image (Right)",
+                );
+                semantics.push(ViewportSemanticNode {
+                    id: "btn-canvas-next".to_owned(),
+                    role: "button".to_owned(),
+                    label: "Next Image (Edge)".to_owned(),
+                    rect: Some(right_zone),
+                    enabled: ui.is_enabled(),
+                    selected: false,
+                    visible: right_vis,
+                    value: None,
+                });
+                if right_resp.clicked() {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::Next));
                 }
             }
 

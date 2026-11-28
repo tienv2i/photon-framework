@@ -15,7 +15,7 @@ Photon Workspace (0.1.2-dev)
 │   │   ├── host / headless   [IPC server, MultiWindow pooled slots / IPC handoff, recent.json, replay — 0% GUI]
 │   │   ├── cli               [bin: photon-image-viewerctl — CLI, formats/recent, offline config, viewport-diagnostics & MCP]
 │   │   └── gui               [bin: photon-image-viewer — egui/eframe glow + TiledViewportPool, AutoFit, Modal UI Lock & Filmstrip]
-│   │       ├── src/components/*             [top_bar, canvas_stage (3-tier Glow/Tiled/Streamed), filmstrip, inspector_panel, appearance_popover, status_bar]
+│   │       ├── src/components/*             [top_bar (icon-only), canvas_stage (3-tier Glow + Edge Back/Next), filmstrip, inspector_panel, settings_dialog, status_bar]
 │   │       └── src/thumbnail_{coordinator,textures}.rs
 │   ├── image-browser/        [Roadmap — chưa tạo crate]
 │   └── image-editor/         [Roadmap — chưa tạo crate]

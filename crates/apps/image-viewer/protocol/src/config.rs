@@ -51,7 +51,7 @@ fn default_window_h() -> u32 {
     640
 }
 fn default_min_window_w() -> u32 {
-    760
+    560
 }
 fn default_min_window_h() -> u32 {
     440

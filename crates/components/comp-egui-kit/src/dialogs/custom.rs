@@ -2,7 +2,7 @@
 //! [`DesignTokens`] for Settings, confirmations, export options, and tool popovers across
 //! all Photon applications (`Viewer`, `Browser`, `Editor`).
 
-use egui::{Align2, Color32, Context, CornerRadius, Frame, Margin, Stroke, Ui, Window};
+use egui::{Align2, Color32, Context, CornerRadius, Frame, Margin, ScrollArea, Stroke, Ui, Window};
 
 use crate::theme::{DesignTokens, active_palette};
 use crate::widgets::{ButtonVariant, button};
@@ -53,6 +53,101 @@ pub fn modal_dialog<R>(
 
     *open = is_open;
     inner
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SettingsDialogResponse {
+    pub is_open: bool,
+    pub reset_clicked: bool,
+    pub close_clicked: bool,
+}
+
+/// Reusable tabbed modal Settings dialog shell with dimmed backdrop scrim, Esc-to-close,
+/// segmented tab bar, bounded scrollable body, and standardized footer (`Reset` / `Close`).
+#[allow(clippy::too_many_arguments)]
+pub fn settings_dialog(
+    ctx: &Context,
+    title: &str,
+    default_width: f32,
+    tabs: &[(&str, &str)],
+    active_tab: &mut usize,
+    open: &mut bool,
+    reset_label: Option<&str>,
+    close_label: &str,
+    add_tab_body: impl FnOnce(&mut Ui, usize),
+) -> SettingsDialogResponse {
+    if !*open {
+        return SettingsDialogResponse::default();
+    }
+
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *open = false;
+        return SettingsDialogResponse::default();
+    }
+
+    let mut reset_clicked = false;
+    let mut close_clicked = false;
+    let mut next_tab = *active_tab;
+
+    modal_dialog(ctx, title, default_width, open, |ui| {
+        if !tabs.is_empty() {
+            next_tab = next_tab.min(tabs.len() - 1);
+            ui.horizontal_wrapped(|ui| {
+                for (idx, (_, label)) in tabs.iter().enumerate() {
+                    if button(
+                        ui,
+                        label,
+                        None,
+                        ButtonVariant::Toggle {
+                            active: idx == next_tab,
+                        },
+                        true,
+                    )
+                    .clicked()
+                    {
+                        next_tab = idx;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+        }
+
+        ScrollArea::vertical()
+            .id_salt(("photon_settings_body", title))
+            .max_height(360.0)
+            .show(ui, |ui| {
+                add_tab_body(ui, next_tab);
+            });
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if let Some(rl) = reset_label
+                && button(ui, rl, None, ButtonVariant::Secondary, true).clicked()
+            {
+                reset_clicked = true;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if button(ui, close_label, None, ButtonVariant::Primary, true).clicked() {
+                    close_clicked = true;
+                }
+            });
+        });
+    });
+
+    *active_tab = next_tab;
+    if close_clicked {
+        *open = false;
+    }
+
+    SettingsDialogResponse {
+        is_open: *open,
+        reset_clicked,
+        close_clicked,
+    }
 }
 
 /// Ready-to-use confirmation modal returning `Some(true)` on confirm, `Some(false)` on cancel,
@@ -127,6 +222,8 @@ mod tests {
         install_builtin_noto(&ctx);
         let mut open_modal = true;
         let mut open_pop = true;
+        let mut open_settings = true;
+        let mut tab = 0usize;
 
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let _ = confirm_dialog(
@@ -140,9 +237,23 @@ mod tests {
             let _ = popover_window(ui.ctx(), "Quick Tool", 240.0, &mut open_pop, |ui| {
                 ui.label("Inside popover");
             });
+            let _ = settings_dialog(
+                ui.ctx(),
+                "Settings",
+                420.0,
+                &[("appearance", "Appearance"), ("window", "Window")],
+                &mut tab,
+                &mut open_settings,
+                Some("Reset"),
+                "Close",
+                |ui, active| {
+                    ui.label(format!("Tab {active}"));
+                },
+            );
         });
         out.textures_delta.clear();
         assert!(open_modal);
         assert!(open_pop);
+        assert!(open_settings);
     }
 }

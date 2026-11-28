@@ -1,8 +1,6 @@
-//! App-local Viewer top navigation & view-control toolbar.
+//! App-local Viewer top navigation & view-control toolbar using uniform icon buttons.
 
-use comp_egui_kit::{
-    ButtonVariant, DesignTokens, Icon, active_palette, button, icon_button, toolbar_separator,
-};
+use comp_egui_kit::{DesignTokens, Icon, active_palette, icon_button, toolbar_separator};
 use comp_egui_viewport::SemanticCollector;
 use egui::{Align, Frame, Layout, Margin, Stroke, Ui};
 use viewer_protocol::{ViewerCommand, ViewerState};
@@ -29,12 +27,12 @@ pub fn render_top_bar(
         .frame(frame)
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                let open_btn = button(
+                let open_btn = icon_button(
                     ui,
-                    "Open",
-                    Some(Icon::FolderOpen),
-                    ButtonVariant::Secondary,
+                    Icon::ImageFile,
+                    false,
                     !dialog_open,
+                    "Open Images (Ctrl+O)",
                 );
                 semantics.record_response(
                     "btn-open",
@@ -48,12 +46,12 @@ pub fn render_top_bar(
                     intents.push(ViewerUiIntent::OpenDialogRequested);
                 }
 
-                let folder_btn = button(
+                let folder_btn = icon_button(
                     ui,
-                    "Folder",
-                    Some(Icon::FolderOpen),
-                    ButtonVariant::Secondary,
+                    Icon::FolderOpen,
+                    false,
                     !dialog_open,
+                    "Open Folder (Ctrl+Shift+O)",
                 );
                 semantics.record_response(
                     "btn-open-folder",
@@ -70,12 +68,12 @@ pub fn render_top_bar(
                 toolbar_separator(ui);
 
                 let has_playlist = !state.playlist.is_empty();
-                let prev_btn = button(
+                let prev_btn = icon_button(
                     ui,
-                    "Prev",
-                    Some(Icon::ChevronLeft),
-                    ButtonVariant::Secondary,
+                    Icon::ChevronLeft,
+                    false,
                     has_playlist,
+                    "Previous Image (Left)",
                 );
                 semantics.record_response(
                     "btn-prev",
@@ -89,12 +87,12 @@ pub fn render_top_bar(
                     intents.push(ViewerUiIntent::Domain(ViewerCommand::Previous));
                 }
 
-                let next_btn = button(
+                let next_btn = icon_button(
                     ui,
-                    "Next",
-                    Some(Icon::ChevronRight),
-                    ButtonVariant::Secondary,
+                    Icon::ChevronRight,
+                    false,
                     has_playlist,
+                    "Next Image (Right)",
                 );
                 semantics.record_response(
                     "btn-next",
@@ -137,14 +135,12 @@ pub fn render_top_bar(
                     && (state.zoom - 1.0).abs() < 1e-3
                     && state.pan_x.abs() < 1e-3
                     && state.pan_y.abs() < 1e-3;
-                let reset = button(
+                let reset = icon_button(
                     ui,
-                    "Fit / Reset",
-                    Some(Icon::FitView),
-                    ButtonVariant::Toggle {
-                        active: is_default_fit,
-                    },
+                    Icon::FitView,
+                    is_default_fit,
                     true,
+                    "Fit to Window / Reset View (0 / R)",
                 );
                 semantics.record_response(
                     "btn-reset-view",
@@ -159,8 +155,7 @@ pub fn render_top_bar(
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let quit_btn =
-                        button(ui, "Quit", Some(Icon::Close), ButtonVariant::Ghost, true);
+                    let quit_btn = icon_button(ui, Icon::Close, false, true, "Quit (Ctrl+Q)");
                     semantics.record_response("btn-quit", "button", "Quit", &quit_btn, false, None);
                     if quit_btn.clicked() {
                         intents.push(ViewerUiIntent::QuitRequested);
@@ -187,22 +182,22 @@ pub fn render_top_bar(
                         intents.push(ViewerUiIntent::ToggleInspector);
                     }
 
-                    let app_btn = icon_button(
+                    let settings_btn = icon_button(
                         ui,
-                        Icon::Sliders,
-                        prefs.show_appearance_popover,
+                        Icon::Settings,
+                        prefs.show_settings_dialog,
                         true,
-                        "Appearance, Theme & DPI Scaling",
+                        "Settings",
                     );
                     semantics.record_response(
                         "btn-appearance",
                         "button",
-                        "Toggle Appearance Popover",
-                        &app_btn,
-                        prefs.show_appearance_popover,
+                        "Settings",
+                        &settings_btn,
+                        prefs.show_settings_dialog,
                         None,
                     );
-                    if app_btn.clicked() {
+                    if settings_btn.clicked() {
                         intents.push(ViewerUiIntent::ToggleAppearance);
                     }
 

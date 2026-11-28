@@ -256,6 +256,105 @@ pub fn paint_modal_lock_scrim(ctx: &egui::Context, message: &str) {
         });
 }
 
+/// Overlay Prev/Next button along the left or right edge of an image canvas.
+///
+/// - When `auto_hide` is `false` (canvas has empty margin outside the image), the button stays
+///   visibly docked along the edge.
+/// - When `auto_hide` is `true` (image overflows into the edge zone), the pill hides transparently
+///   to avoid occluding pixels and reveals on pointer hover.
+pub fn edge_nav_button(
+    ui: &mut Ui,
+    id_source: &str,
+    zone_rect: Rect,
+    is_next: bool,
+    auto_hide: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> (Response, bool) {
+    let interactive = enabled && ui.is_enabled();
+    let pal = active_palette(ui.ctx());
+
+    let area_resp = egui::Area::new(egui::Id::unique(("photon_edge_nav", id_source)))
+        .order(if interactive {
+            egui::Order::Middle
+        } else {
+            egui::Order::Background
+        })
+        .fixed_pos(zone_rect.min)
+        .interactable(interactive)
+        .show(ui.ctx(), |ui| {
+            ui.set_clip_rect(zone_rect);
+            let sense = if interactive {
+                Sense::click()
+            } else {
+                Sense::hover()
+            };
+            let (rect, resp) = ui.allocate_exact_size(zone_rect.size(), sense);
+            let hovered = interactive
+                && (resp.hovered()
+                    || resp.is_pointer_button_down_on()
+                    || ui.rect_contains_pointer(rect));
+            let visible = interactive && (!auto_hide || hovered);
+
+            if visible && ui.is_rect_visible(rect) {
+                let pressed = resp.is_pointer_button_down_on();
+                if hovered || pressed {
+                    let strip_bg = if pressed {
+                        pal.bg_elevated.gamma_multiply(0.45)
+                    } else {
+                        pal.bg_elevated.gamma_multiply(0.24)
+                    };
+                    ui.painter().rect_filled(rect, 0.0, strip_bg);
+                }
+
+                let pill_w = 36.0_f32.min((rect.width() - 8.0).max(20.0));
+                let pill_h = 52.0_f32.min((rect.height() - 16.0).max(28.0));
+                let pill_rect = Rect::from_center_size(rect.center(), Vec2::new(pill_w, pill_h));
+                let cr = CornerRadius::same(10);
+                let pill_bg = if pressed {
+                    pal.bg_pressed.gamma_multiply(0.94)
+                } else if hovered {
+                    pal.bg_elevated.gamma_multiply(0.92)
+                } else {
+                    pal.bg_elevated.gamma_multiply(0.72)
+                };
+                let pill_border = if hovered || pressed {
+                    pal.border_strong
+                } else {
+                    pal.border
+                };
+                let fg = if hovered || pressed {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                };
+
+                ui.painter().rect_filled(pill_rect, cr, pill_bg);
+                ui.painter().rect_stroke(
+                    pill_rect,
+                    cr,
+                    Stroke::new(1.0, pill_border),
+                    StrokeKind::Inside,
+                );
+                let ic_rect = Rect::from_center_size(pill_rect.center(), Vec2::splat(18.0));
+                let icon = if is_next {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronLeft
+                };
+                paint_icon(ui.painter(), ic_rect, icon, fg);
+            }
+
+            if visible && !tooltip.is_empty() {
+                (resp.on_hover_text(tooltip), true)
+            } else {
+                (resp, visible)
+            }
+        });
+
+    area_resp.inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

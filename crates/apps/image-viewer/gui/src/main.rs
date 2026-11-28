@@ -29,10 +29,10 @@ use comp_image::encode_png_rgba8;
 use comp_open::viewer_dialog_filter_groups;
 use components::{
     ViewerUiIntent,
-    appearance_popover::render_appearance_popover,
     canvas_stage::{CanvasStageCtx, render_canvas_stage},
     filmstrip::{FilmstripRenderCtx, FilmstripViewState, render_filmstrip_panel},
     inspector_panel::{InspectorPanelCtx, render_inspector_panel},
+    settings_dialog::render_settings_dialog,
     status_bar::render_status_bar,
     top_bar::render_top_bar,
 };
@@ -251,7 +251,7 @@ impl ViewerEguiApp {
                     self.set_filmstrip_visible(ctx, next);
                 }
                 ViewerUiIntent::ToggleAppearance => {
-                    self.prefs.show_appearance_popover = !self.prefs.show_appearance_popover;
+                    self.prefs.show_settings_dialog = !self.prefs.show_settings_dialog;
                 }
                 ViewerUiIntent::ToggleInspector => {
                     self.prefs.show_inspector = !self.prefs.show_inspector;
@@ -620,7 +620,8 @@ impl eframe::App for ViewerEguiApp {
         }
 
         let drop_poll = poll_file_drop(&ctx);
-        let ui_locked = self.open_dialog.is_open() || self.open_folder_dialog.is_open();
+        let system_dialog_open = self.open_dialog.is_open() || self.open_folder_dialog.is_open();
+        let ui_locked = system_dialog_open || self.prefs.show_settings_dialog;
 
         if !ui_locked && !drop_poll.dropped_paths.is_empty() {
             let paths: Vec<String> = drop_poll
@@ -850,12 +851,6 @@ impl eframe::App for ViewerEguiApp {
                 &mut intents,
             );
 
-            // 6. Floating Appearance & Scaling popover window (saved to per-app `config.json`)
-            if !ui_locked && render_appearance_popover(&ctx, &mut self.prefs) {
-                self.prefs
-                    .sync_into_config_and_save(&mut self.config, &self.config_file_path);
-            }
-
             self.rendered_generation = stage_out.painted_generation;
             self.last_pending_more_tiles = stage_out.pending_more_tiles;
             let mut vp_diag = stage_out.diagnostics;
@@ -865,7 +860,7 @@ impl eframe::App for ViewerEguiApp {
             }
         });
 
-        if ui_locked {
+        if system_dialog_open {
             let msg = if self.open_folder_dialog.is_open() {
                 "Waiting for system folder dialog..."
             } else {
@@ -882,6 +877,23 @@ impl eframe::App for ViewerEguiApp {
                 visible: true,
                 value: Some("locked".to_owned()),
             });
+        } else if self.prefs.show_settings_dialog {
+            let outcome = render_settings_dialog(
+                &ctx,
+                &mut self.prefs,
+                &mut self.config,
+                &mut self.semantics,
+            );
+            if outcome.config_changed {
+                self.prefs
+                    .sync_into_config_and_save(&mut self.config, &self.config_file_path);
+            }
+            if outcome.io_mode_changed {
+                self.io_gate.set_mode(self.config.io.mode);
+                self.submit_command(ViewerCommand::SetIoMode {
+                    mode: self.config.io.mode,
+                });
+            }
         }
 
         if !intents.is_empty() && !ui_locked {

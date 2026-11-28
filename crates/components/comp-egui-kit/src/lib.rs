@@ -17,7 +17,10 @@ pub mod icons;
 pub mod theme;
 pub mod widgets;
 
-pub use dialogs::{FileFilterSpec, PendingDialog, confirm_dialog, modal_dialog, popover_window};
+pub use dialogs::{
+    FileFilterSpec, PendingDialog, SettingsDialogResponse, confirm_dialog, modal_dialog,
+    popover_window, settings_dialog,
+};
 pub use dpi::{
     DesktopEnvironment, DpiController, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, PlatformDpiProbe,
     ScaleState, UI_SCALE_PCT_MAX, UI_SCALE_PCT_MIN, WindowBackend, resolve_scale_state,
@@ -30,6 +33,6 @@ pub use fonts::{
 pub use icons::{Icon, paint_icon};
 pub use theme::{DesignTokens, PaletteTokens, ThemeController, ThemeMode, active_palette};
 pub use widgets::{
-    BannerKind, ButtonVariant, button, icon_button, key_value_row, paint_modal_lock_scrim,
-    section_heading, status_banner, toolbar_separator,
+    BannerKind, ButtonVariant, button, edge_nav_button, icon_button, key_value_row,
+    paint_modal_lock_scrim, section_heading, status_banner, toolbar_separator,
 };

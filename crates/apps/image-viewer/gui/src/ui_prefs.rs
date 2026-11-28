@@ -25,7 +25,8 @@ pub struct ViewerUiPrefs {
     pub show_inspector: bool,
     pub show_filmstrip: bool,
     pub tile_height_pt: u16,
-    pub show_appearance_popover: bool,
+    pub show_settings_dialog: bool,
+    pub settings_tab: usize,
 }
 
 impl Default for ViewerUiPrefs {
@@ -54,7 +55,8 @@ impl ViewerUiPrefs {
             show_inspector: ui_state.show_inspector,
             show_filmstrip: ui_state.show_filmstrip,
             tile_height_pt: cfg.filmstrip.tile_height_pt.clamp(64, 180),
-            show_appearance_popover: false,
+            show_settings_dialog: false,
+            settings_tab: 0,
         }
     }
 

@@ -8,5 +8,7 @@
 pub mod custom;
 pub mod system;
 
-pub use custom::{confirm_dialog, modal_dialog, popover_window};
+pub use custom::{
+    SettingsDialogResponse, confirm_dialog, modal_dialog, popover_window, settings_dialog,
+};
 pub use system::{FileFilterSpec, PendingDialog};

@@ -6,6 +6,7 @@ use egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
+    ImageFile,
     FolderOpen,
     ChevronLeft,
     ChevronRight,
@@ -14,6 +15,7 @@ pub enum Icon {
     FitView,
     Filmstrip,
     Sliders,
+    Settings,
     Info,
     Close,
 }
@@ -26,6 +28,40 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let c = r.center();
 
     match icon {
+        Icon::ImageFile => {
+            let box_r = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.14, r.top() + side * 0.16),
+                Pos2::new(r.right() - side * 0.14, r.bottom() - side * 0.16),
+            );
+            painter.rect_stroke(box_r, 2.0, stroke, egui::StrokeKind::Middle);
+            painter.circle_filled(
+                Pos2::new(
+                    box_r.left() + box_r.width() * 0.30,
+                    box_r.top() + box_r.height() * 0.32,
+                ),
+                side * 0.075,
+                color,
+            );
+            let y_base = box_r.bottom() - box_r.height() * 0.18;
+            let p1 = Pos2::new(box_r.left() + box_r.width() * 0.14, y_base);
+            let p2 = Pos2::new(
+                box_r.left() + box_r.width() * 0.44,
+                box_r.top() + box_r.height() * 0.48,
+            );
+            let p3 = Pos2::new(
+                box_r.left() + box_r.width() * 0.62,
+                box_r.top() + box_r.height() * 0.68,
+            );
+            let p4 = Pos2::new(
+                box_r.left() + box_r.width() * 0.76,
+                box_r.top() + box_r.height() * 0.54,
+            );
+            let p5 = Pos2::new(box_r.right() - box_r.width() * 0.12, y_base);
+            painter.line_segment([p1, p2], stroke);
+            painter.line_segment([p2, p3], stroke);
+            painter.line_segment([p3, p4], stroke);
+            painter.line_segment([p4, p5], stroke);
+        }
         Icon::ChevronLeft => {
             let dx = side * 0.18;
             let dy = side * 0.30;
@@ -139,6 +175,18 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], stroke);
                 let kx = x0 + (x1 - x0) * knob_t;
                 painter.circle_filled(Pos2::new(kx, y), side * 0.09, color);
+            }
+        }
+        Icon::Settings => {
+            let inner_r = side * 0.14;
+            let ring_r = side * 0.27;
+            let tooth_r = side * 0.38;
+            painter.circle_stroke(c, inner_r, stroke);
+            painter.circle_stroke(c, ring_r, stroke);
+            for k in 0..8 {
+                let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
+                let dir = Vec2::new(ang.cos(), ang.sin());
+                painter.line_segment([c + dir * ring_r, c + dir * tooth_r], stroke);
             }
         }
         Icon::Info => {
