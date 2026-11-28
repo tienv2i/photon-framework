@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end verification (Scenarios A, B, C, D) and 10-run release benchmark suite."""
+"""End-to-end verification (Scenarios A, B, C, D) and 10-run benchmark suite (dev default; pass --release when requested)."""
 
 import json
 import math
@@ -16,7 +16,8 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN_DIR = ROOT / "target" / "release"
+BUILD_PROFILE = "release" if ("--release" in sys.argv[1:] or os.environ.get("PHOTON_BUILD_PROFILE") == "release") else "debug"
+BIN_DIR = ROOT / "target" / BUILD_PROFILE
 BIN_GUI = BIN_DIR / "photon-image-viewer"
 BIN_HEADLESS = BIN_DIR / "photon-image-viewer-headless"
 BIN_CTL = BIN_DIR / "photon-image-viewerctl"

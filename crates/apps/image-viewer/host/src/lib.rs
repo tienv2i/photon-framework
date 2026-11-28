@@ -33,7 +33,8 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use viewer_core::io_admission::VolumeIoGate;
 use viewer_core::{
-    FilmstripDiagnosticsSlot, RealDirectoryScanner, SharedFrameStore, ViewerCore, ViewerCoreOptions,
+    FilmstripDiagnosticsSlot, GpuMaxTextureSideSlot, RealDirectoryScanner, SharedFrameStore,
+    ViewerCore, ViewerCoreOptions, ViewportDiagnosticsSlot,
 };
 use viewer_protocol::{
     IoModeSetting, VIEWER_APP_ID_BASE, VIEWER_APP_SLUG, VIEWER_DISPLAY_NAME, VIEWER_ENV_PREFIX,
@@ -291,6 +292,8 @@ pub struct HostLaunchConfig {
     pub initial_files: Vec<String>,
     pub with_stderr_log: bool,
     pub filmstrip_diag: Option<FilmstripDiagnosticsSlot>,
+    pub viewport_diag: Option<ViewportDiagnosticsSlot>,
+    pub gpu_max_texture_side: Option<GpuMaxTextureSideSlot>,
 }
 
 pub struct StartedViewerHost {
@@ -416,6 +419,8 @@ impl StartedViewerHost {
                 io_gate: io_gate.clone(),
                 scanner: Arc::new(RealDirectoryScanner),
                 filmstrip_diag: cfg.filmstrip_diag,
+                viewport_diag: cfg.viewport_diag,
+                gpu_max_texture_side: cfg.gpu_max_texture_side,
             },
             frames.clone(),
             Some(settled_hook),

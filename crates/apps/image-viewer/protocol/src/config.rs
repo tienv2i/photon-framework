@@ -12,13 +12,16 @@ fn default_config_version() -> u32 {
     VIEWER_CONFIG_VERSION
 }
 fn default_max_file_bytes() -> u64 {
-    64 * 1024 * 1024
+    256 * 1024 * 1024
 }
 fn default_max_dimension() -> u32 {
-    16_384
+    32_768
 }
 fn default_max_pixels() -> u64 {
-    64_000_000
+    300_000_000
+}
+fn default_ram_budget_mib() -> u32 {
+    512
 }
 fn default_true() -> bool {
     true
@@ -28,6 +31,12 @@ fn default_manual_bg() -> u8 {
 }
 fn default_cache_mib() -> u16 {
     32
+}
+fn default_gpu_single_tex_max_edge() -> u32 {
+    4096
+}
+fn default_gpu_tile_budget_mib() -> u16 {
+    96
 }
 fn default_tile_height_pt() -> u16 {
     96
@@ -42,7 +51,7 @@ fn default_window_h() -> u32 {
     640
 }
 fn default_min_window_w() -> u32 {
-    660
+    760
 }
 fn default_min_window_h() -> u32 {
     440
@@ -159,6 +168,8 @@ pub struct DecodeConfig {
     pub max_dimension: u32,
     #[serde(default = "default_max_pixels")]
     pub max_pixels: u64,
+    #[serde(default = "default_ram_budget_mib")]
+    pub ram_budget_mib: u32,
     #[serde(default = "default_true")]
     pub auto_orient_exif: bool,
 }
@@ -169,6 +180,7 @@ impl Default for DecodeConfig {
             max_file_bytes: default_max_file_bytes(),
             max_dimension: default_max_dimension(),
             max_pixels: default_max_pixels(),
+            ram_budget_mib: default_ram_budget_mib(),
             auto_orient_exif: true,
         }
     }
@@ -200,6 +212,10 @@ pub struct CacheConfig {
     pub thumbnail_ram_mib: u16,
     #[serde(default = "default_cache_mib")]
     pub thumbnail_gpu_mib: u16,
+    #[serde(default = "default_gpu_single_tex_max_edge")]
+    pub gpu_single_tex_max_edge: u32,
+    #[serde(default = "default_gpu_tile_budget_mib")]
+    pub gpu_tile_budget_mib: u16,
 }
 
 impl Default for CacheConfig {
@@ -207,6 +223,8 @@ impl Default for CacheConfig {
         Self {
             thumbnail_ram_mib: 32,
             thumbnail_gpu_mib: 32,
+            gpu_single_tex_max_edge: default_gpu_single_tex_max_edge(),
+            gpu_tile_budget_mib: default_gpu_tile_budget_mib(),
         }
     }
 }
@@ -300,9 +318,12 @@ impl ViewerConfig {
             .clamp(64 * 1024, 1024 * 1024 * 1024);
         self.decode.max_dimension = self.decode.max_dimension.clamp(16, 65_536);
         self.decode.max_pixels = self.decode.max_pixels.clamp(256, 536_870_912);
+        self.decode.ram_budget_mib = self.decode.ram_budget_mib.clamp(32, 4096);
         self.io.manual_bg_concurrency = self.io.manual_bg_concurrency.clamp(1, 4);
         self.cache.thumbnail_ram_mib = self.cache.thumbnail_ram_mib.clamp(4, 512);
         self.cache.thumbnail_gpu_mib = self.cache.thumbnail_gpu_mib.clamp(4, 512);
+        self.cache.gpu_single_tex_max_edge = self.cache.gpu_single_tex_max_edge.clamp(1024, 16_384);
+        self.cache.gpu_tile_budget_mib = self.cache.gpu_tile_budget_mib.clamp(16, 512);
         self.filmstrip.tile_height_pt = self.filmstrip.tile_height_pt.clamp(64, 180);
         self.appearance.ui_scale_pct = self.appearance.ui_scale_pct.clamp(75, 200);
         self.appearance.font_scale_pct = self.appearance.font_scale_pct.clamp(75, 200);
@@ -410,4 +431,26 @@ pub struct FilmstripDiagnostics {
     pub stale_or_cancelled_count: u64,
     pub last_decode_ms: f64,
     pub last_frame_uploads: usize,
+}
+
+/// Sanitized Glow canvas & tiled/LOD viewport diagnostics (zero pixel buffers).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ViewportDiagnostics {
+    pub render_tier: String,
+    pub gl_max_texture_size: u32,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub overview_width: u32,
+    pub overview_height: u32,
+    pub active_lod: u8,
+    pub pyramid_levels: usize,
+    pub tiles_cached_gpu: usize,
+    pub tiles_gpu_bytes: usize,
+    pub tiles_gpu_budget_bytes: usize,
+    pub tiles_uploaded_total: u64,
+    pub tiles_evicted_total: u64,
+    pub gl_sub_image_reuses: u64,
+    pub single_tex_uploads: u64,
+    pub ui_frames_rendered: u64,
+    pub last_decode_ms: f64,
 }

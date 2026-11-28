@@ -15,13 +15,13 @@ build app="viewer" *args:
 build-release app="viewer" *args:
     python3 scripts/app.py build {{app}} --release {{args}}
 
-# Build headless + CLI only for an app (0% GUI crates compiled!)
-build-headless app="viewer":
-    python3 scripts/app.py build {{app}} --release --role headless
+# Build headless + CLI only for an app (0% GUI crates compiled! Add `--release` only when requested)
+build-headless app="viewer" *args:
+    python3 scripts/app.py build {{app}} --role headless {{args}}
 
 # Build lightweight CLI controller only for an app
-build-cli app="viewer":
-    python3 scripts/app.py build {{app}} --release --role cli
+build-cli app="viewer" *args:
+    python3 scripts/app.py build {{app}} --role cli {{args}}
 
 # Build release and install Prod channel for <app> into PREFIX (default: /usr/local)
 install app="viewer" *args:

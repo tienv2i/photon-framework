@@ -12,6 +12,7 @@ mod ui_prefs;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -21,8 +22,8 @@ use comp_egui_kit::{
     ThemeController, paint_modal_lock_scrim, poll_file_drop,
 };
 use comp_egui_viewport::{
-    GenerationTextureCache, SemanticCollector, StartupWindowFitInput, ViewportSemanticNode,
-    compute_startup_window_fit, request_viewport_screenshot,
+    GenerationTextureCache, SemanticCollector, StartupWindowFitInput, TiledViewportPool,
+    ViewportSemanticNode, compute_startup_window_fit, request_viewport_screenshot,
 };
 use comp_image::encode_png_rgba8;
 use comp_open::viewer_dialog_filter_groups;
@@ -31,7 +32,7 @@ use components::{
     appearance_popover::render_appearance_popover,
     canvas_stage::{CanvasStageCtx, render_canvas_stage},
     filmstrip::{FilmstripRenderCtx, FilmstripViewState, render_filmstrip_panel},
-    inspector_panel::render_inspector_panel,
+    inspector_panel::{InspectorPanelCtx, render_inspector_panel},
     status_bar::render_status_bar,
     top_bar::render_top_bar,
 };
@@ -51,14 +52,17 @@ use thumbnail_textures::ThumbnailTextureCache;
 use tokio::sync::{oneshot, watch};
 use ui_prefs::ViewerUiPrefs;
 use viewer_core::io_admission::VolumeIoGate;
-use viewer_core::{ActiveDecodedFrame, FilmstripDiagnosticsSlot, ViewerCore};
+use viewer_core::{
+    ActiveDecodedFrame, FilmstripDiagnosticsSlot, GpuMaxTextureSideSlot, ViewerCore,
+    ViewportDiagnosticsSlot,
+};
 use viewer_host::{
     GuiLaunchDecision, GuiLaunchPolicyRequest, HostLaunchConfig, StartedViewerHost,
     resolve_gui_launch_decision,
 };
 use viewer_protocol::{
     FilmstripDiagnostics, IoModeSetting, LoadStatus, StartupWindowFitMode, ViewerCommand,
-    ViewerConfig, ViewerState,
+    ViewerConfig, ViewerState, ViewportDiagnostics,
 };
 
 const MAX_SCREENSHOT_ARTIFACT_BYTES: usize = 32 * 1024 * 1024;
@@ -153,10 +157,13 @@ struct ViewerEguiApp {
     open_dialog: PendingDialog<Vec<PathBuf>>,
     open_folder_dialog: PendingDialog<Option<PathBuf>>,
     tex_cache: GenerationTextureCache,
+    tiled_pool: TiledViewportPool,
     thumb_coord: ThumbnailCoordinator,
     thumb_textures: ThumbnailTextureCache,
     filmstrip_view: FilmstripViewState,
     filmstrip_diag_slot: FilmstripDiagnosticsSlot,
+    viewport_diag_slot: ViewportDiagnosticsSlot,
+    gpu_max_texture_side_slot: GpuMaxTextureSideSlot,
     semantics: SemanticCollector,
     last_nodes: Vec<ViewportSemanticNode>,
     injected_events: Vec<egui::Event>,
@@ -169,9 +176,11 @@ struct ViewerEguiApp {
     frame_id: u64,
     rendered_revision: u64,
     rendered_generation: u64,
+    last_pending_more_tiles: bool,
     last_window_size: [u32; 2],
     last_ppp: f32,
-    startup_fit_applied: bool,
+    startup_fit_attempts: u8,
+    startup_fit_done: bool,
     close_sent: bool,
 }
 
@@ -464,7 +473,8 @@ impl ViewerEguiApp {
                 .request
                 .min_generation
                 .is_none_or(|min| self.rendered_generation >= min);
-            let settled = !is_loading || item.request.min_generation.is_none();
+            let settled = (!is_loading && !self.last_pending_more_tiles)
+                || item.request.min_generation.is_none();
 
             let wait_thumbs =
                 item.request.target_window.as_deref() == Some(SCREENSHOT_WAIT_THUMBS_TAG);
@@ -685,49 +695,58 @@ impl eframe::App for ViewerEguiApp {
         let state = self.state_rx.borrow().clone();
         let active_frame = self.frame_rx.borrow().clone();
 
-        // Smart `AutoFit` startup window sizing: size the initial window cleanly to the first
-        // decoded image & monitor resolution (capped at `config.window.max_screen_pct`).
-        if !self.startup_fit_applied
+        // Smart `AutoFit` startup window sizing: apply after Frame 0 so Wayland/X11/Windows
+        // compositor map + real `monitor_size` and DPI `pixels_per_point` have settled.
+        if !self.startup_fit_done
+            && self.frame_id >= 1
             && self.config.window.startup_fit == StartupWindowFitMode::AutoFit
             && state.load_status == LoadStatus::Ready
             && let Some(info) = &state.image_info
         {
-            self.startup_fit_applied = true;
-            let mon = ctx
-                .input(|i| i.viewport().monitor_size)
-                .unwrap_or(egui::Vec2::new(1280.0, 820.0));
-            let inspector_w = if self.prefs.show_inspector {
-                270.0
+            let reported_mon = ctx.input(|i| i.viewport().monitor_size);
+            if reported_mon.is_none() && self.startup_fit_attempts == 0 {
+                self.startup_fit_attempts = 1;
+                ctx.request_repaint();
             } else {
-                0.0
-            };
-            let filmstrip_h = if self.prefs.show_filmstrip {
-                f32::from(self.prefs.tile_height_pt) + 20.0
-            } else {
-                0.0
-            };
-            let fit = compute_startup_window_fit(StartupWindowFitInput {
-                image_size_px: [info.width, info.height],
-                monitor_size_pt: [mon.x, mon.y],
-                pixels_per_point: scale_state.effective_pixels_per_point,
-                chrome_size_pt: [
-                    inspector_w,
-                    DesignTokens::TOOLBAR_HEIGHT
-                        + DesignTokens::STATUSBAR_HEIGHT
-                        + 4.0
-                        + filmstrip_h,
-                ],
-                max_screen_fraction: f32::from(self.config.window.max_screen_pct) / 100.0,
-                min_window_pt: [
-                    self.config.window.min_width_pt as f32,
-                    self.config.window.min_height_pt as f32,
-                ],
-            });
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::Vec2::new(
-                fit.target_window_pt[0],
-                fit.target_window_pt[1],
-            )));
-            ctx.request_repaint();
+                let mon = reported_mon.unwrap_or(egui::Vec2::new(1280.0, 820.0));
+                let inspector_w = if self.prefs.show_inspector {
+                    260.0
+                } else {
+                    0.0
+                };
+                let filmstrip_h = if self.prefs.show_filmstrip {
+                    f32::from(self.prefs.tile_height_pt) + 20.0
+                } else {
+                    0.0
+                };
+                let fit = compute_startup_window_fit(StartupWindowFitInput {
+                    image_size_px: [info.width, info.height],
+                    monitor_size_pt: [mon.x, mon.y],
+                    pixels_per_point: scale_state.effective_pixels_per_point,
+                    chrome_size_pt: [
+                        inspector_w,
+                        DesignTokens::TOOLBAR_HEIGHT + DesignTokens::STATUSBAR_HEIGHT + filmstrip_h,
+                    ],
+                    max_screen_fraction: f32::from(self.config.window.max_screen_pct) / 100.0,
+                    min_window_pt: [
+                        self.config.window.min_width_pt as f32,
+                        self.config.window.min_height_pt as f32,
+                    ],
+                });
+                let cur_size = ctx.content_rect().size();
+                let diff_w = (cur_size.x - fit.target_window_pt[0]).abs();
+                let diff_h = (cur_size.y - fit.target_window_pt[1]).abs();
+                if (diff_w <= 2.0 && diff_h <= 2.0) || self.startup_fit_attempts >= 4 {
+                    self.startup_fit_done = true;
+                } else {
+                    self.startup_fit_attempts += 1;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::Vec2::new(
+                        fit.target_window_pt[0],
+                        fit.target_window_pt[1],
+                    )));
+                    ctx.request_repaint();
+                }
+            }
         }
 
         self.semantics.clear();
@@ -784,17 +803,25 @@ impl eframe::App for ViewerEguiApp {
             }
 
             let strip_diag = self.publish_filmstrip_diagnostics(&state);
+            let prev_viewport_diag = self
+                .viewport_diag_slot
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_default();
 
             // 4. Optional right outer Inspector panel (before CentralPanel per egui layout order!)
             if self.prefs.show_inspector {
                 let io_diag = self.io_gate.diagnostics();
                 render_inspector_panel(
                     ui,
-                    &state,
-                    &scale_state,
-                    &self.active_font,
-                    &io_diag,
-                    &strip_diag,
+                    InspectorPanelCtx {
+                        state: &state,
+                        scale: &scale_state,
+                        font_info: &self.active_font,
+                        io_diag: &io_diag,
+                        strip_diag: &strip_diag,
+                        viewport_diag: &prev_viewport_diag,
+                    },
                     &mut self.semantics,
                 );
             }
@@ -805,13 +832,18 @@ impl eframe::App for ViewerEguiApp {
             } else {
                 drop_poll.hovering_count
             };
-            let painted_generation = render_canvas_stage(
+            let gl_max_tex = ctx.input(|i| i.max_texture_side).clamp(512, 65_536) as u32;
+            self.gpu_max_texture_side_slot
+                .store(gl_max_tex, Ordering::Relaxed);
+            let stage_out = render_canvas_stage(
                 ui,
                 CanvasStageCtx {
                     state: &state,
                     active_frame: active_frame.as_ref(),
                     hovering_drop_files: hover_count,
                     tex_cache: &mut self.tex_cache,
+                    tiled_pool: &mut self.tiled_pool,
+                    gl_max_texture_side: gl_max_tex,
                     prev_rendered_generation: self.rendered_generation,
                 },
                 &mut self.semantics,
@@ -824,7 +856,13 @@ impl eframe::App for ViewerEguiApp {
                     .sync_into_config_and_save(&mut self.config, &self.config_file_path);
             }
 
-            self.rendered_generation = painted_generation;
+            self.rendered_generation = stage_out.painted_generation;
+            self.last_pending_more_tiles = stage_out.pending_more_tiles;
+            let mut vp_diag = stage_out.diagnostics;
+            vp_diag.ui_frames_rendered = self.frame_id + 1;
+            if let Ok(mut guard) = self.viewport_diag_slot.write() {
+                *guard = vp_diag;
+            }
         });
 
         if ui_locked {
@@ -883,6 +921,8 @@ impl eframe::App for ViewerEguiApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.thumb_coord.shutdown();
         self.thumb_textures.clear();
+        self.tiled_pool.clear();
+        self.tex_cache.clear();
         for item in self.pending_screenshots.drain(..) {
             let _ = item.reply.send(Err(ProtocolError::new(
                 ERR_TARGET_UNAVAILABLE,
@@ -953,6 +993,9 @@ fn main() -> ExitCode {
     let (debug_router, debug_rx) = DebugRouter::with_gui_channel(32, Some(wake_fn.clone()));
     let filmstrip_diag_slot: FilmstripDiagnosticsSlot =
         Arc::new(RwLock::new(FilmstripDiagnostics::default()));
+    let viewport_diag_slot: ViewportDiagnosticsSlot =
+        Arc::new(RwLock::new(ViewportDiagnostics::default()));
+    let gpu_max_texture_side_slot: GpuMaxTextureSideSlot = Arc::new(AtomicU32::new(4096));
 
     let host = match StartedViewerHost::start_on(
         rt.handle(),
@@ -967,6 +1010,8 @@ fn main() -> ExitCode {
             initial_files: cli.files,
             with_stderr_log: !cli.quiet_stderr,
             filmstrip_diag: Some(filmstrip_diag_slot.clone()),
+            viewport_diag: Some(viewport_diag_slot.clone()),
+            gpu_max_texture_side: Some(gpu_max_texture_side_slot.clone()),
         },
         debug_router,
     ) {
@@ -1019,6 +1064,7 @@ fn main() -> ExitCode {
     let initial_prefs = ViewerUiPrefs::load(&app_paths.ui_state_file(), &app_config);
     let ram_budget_bytes = usize::from(app_config.cache.thumbnail_ram_mib) * 1024 * 1024;
     let gpu_budget_bytes = usize::from(app_config.cache.thumbnail_gpu_mib) * 1024 * 1024;
+    let gpu_tile_budget_bytes = usize::from(app_config.cache.gpu_tile_budget_mib) * 1024 * 1024;
 
     let mut thumb_coord = ThumbnailCoordinator::new(
         rt.handle().clone(),
@@ -1129,10 +1175,13 @@ fn main() -> ExitCode {
                 open_dialog: PendingDialog::new(),
                 open_folder_dialog: PendingDialog::new(),
                 tex_cache: GenerationTextureCache::new(),
+                tiled_pool: TiledViewportPool::new(gpu_tile_budget_bytes),
                 thumb_coord,
                 thumb_textures: ThumbnailTextureCache::new(gpu_budget_bytes),
                 filmstrip_view: FilmstripViewState::default(),
                 filmstrip_diag_slot,
+                viewport_diag_slot,
+                gpu_max_texture_side_slot,
                 semantics: SemanticCollector::new(),
                 last_nodes: Vec::new(),
                 injected_events: Vec::new(),
@@ -1142,9 +1191,11 @@ fn main() -> ExitCode {
                 frame_id: 0,
                 rendered_revision: 0,
                 rendered_generation: 0,
+                last_pending_more_tiles: false,
                 last_window_size: [init_w as u32, init_h as u32],
                 last_ppp: 1.0,
-                startup_fit_applied: false,
+                startup_fit_attempts: 0,
+                startup_fit_done: false,
                 close_sent: false,
             }))
         }),

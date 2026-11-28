@@ -35,7 +35,8 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN_DIR = ROOT / "target" / "release"
+BUILD_PROFILE = "release" if ("--release" in sys.argv[1:] or os.environ.get("PHOTON_BUILD_PROFILE") == "release") else "debug"
+BIN_DIR = ROOT / "target" / BUILD_PROFILE
 BIN_GUI = BIN_DIR / "photon-image-viewer"
 BIN_HEADLESS = BIN_DIR / "photon-image-viewer-headless"
 BIN_CTL = BIN_DIR / "photon-image-viewerctl"
@@ -162,19 +163,20 @@ def verify_config_and_per_app_installer() -> dict:
         assert rc_s == 0 and s_info["exists_on_disk"] is True
         assert s_info["config"]["filmstrip"]["default_visible"] is False
 
-        # 2. Per-app `install-dev viewer` into isolated temp prefix (--skip-build --release)
+        # 2. Per-app `install-dev viewer` into isolated temp prefix (--skip-build)
+        inst_cmd = [
+            sys.executable,
+            str(ROOT / "scripts" / "app.py"),
+            "install-dev",
+            "viewer",
+            "--prefix",
+            str(prefix),
+            *(["--release"] if BUILD_PROFILE == "release" else []),
+            "--with-headless",
+            "--skip-build",
+        ]
         inst_res = subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "scripts" / "app.py"),
-                "install-dev",
-                "viewer",
-                "--prefix",
-                str(prefix),
-                "--release",
-                "--with-headless",
-                "--skip-build",
-            ],
+            inst_cmd,
             capture_output=True,
             text=True,
             check=True,
@@ -707,7 +709,7 @@ def benchmark_storage_mount(mount_label: str, base_dir: Path, counts: list[int],
 def main() -> int:
     for b in (BIN_GUI, BIN_HEADLESS, BIN_CTL):
         if not b.is_file():
-            print(f"error: missing release binary {b}", file=sys.stderr)
+            print(f"error: missing {BUILD_PROFILE} binary {b}", file=sys.stderr)
             return 1
 
     cfg_rep = verify_config_and_per_app_installer()

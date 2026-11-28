@@ -1,6 +1,6 @@
 # Báo cáo Kiểm thử, Đồ thị Phụ thuộc & Đối chiếu Benchmark (`TEST-REPORT.md`)
 
-> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy và đối chiếu hiệu năng qua **Phase 1 → Phase 4 (`0.1.1-dev`)** trên cùng máy kiểm chứng KDE Plasma Wayland (`Native PPP = 1.25`).
+> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy và đối chiếu hiệu năng qua **Phase 1 → Phase 5 (`0.1.2-dev`)** trên cùng máy kiểm chứng KDE Plasma Wayland (`Native PPP = 1.25`). Từ Phase 5, quy ước kiểm chứng thường nhật sử dụng **bản `dev` (`target/debug`)**; bản `--release` chỉ build và benchmark khi có yêu cầu phát hành.
 
 ## 1. Môi trường Máy & Phần cứng Lưu trữ Kiểm chứng
 - **Kho nguồn tham chiếu (`/home/huynhat/Projects/photon`)**: commit `8422969dab4ec73d9a2a9b1e618b84dafb8b1d31` *(giữ nguyên vẹn 100%)*.
@@ -14,11 +14,11 @@
 
 ---
 
-## 2. Kết quả Toàn Bộ Cổng Kiểm Tra Hồi Quy Phase 4 (`19` Crates)
+## 2. Kết quả Toàn Bộ Cổng Kiểm Tra Hồi Quy Phase 5 (`19` Crates, Bản `dev`)
 
 | Lệnh kiểm tra | Exit Code | Kết quả |
 |---|---|---|
-| `python3 scripts/check_deps.py` | `0` | **PASS** — 8 crate L1 (0 GUI/decoder/app); 5 crate L2 (`comp-image`, `comp-dir-scan`, `comp-open`, `comp-egui-viewport`, `comp-egui-kit` — 0 L1/L3, `comp-dir-scan` & `comp-open` 0 GUI/decoder); `viewer-headless` 0 GUI; `viewer-cli` 0 GUI/decoder/`fw-runtime` |
+| `python3 scripts/check_deps.py` | `0` | **PASS** — 8 crate L1 (0 GUI/decoder/`png`/app); 5 crate L2 (`comp-image`, `comp-dir-scan`, `comp-open`, `comp-egui-viewport`, `comp-egui-kit` — 0 L1/L3; `comp-egui-viewport` 0 `comp-image`); `viewer-headless` 0 GUI; `viewer-cli` 0 GUI/decoder/`fw-runtime` |
 | `cargo fmt --all -- --check` | `0` | **PASS** |
 | `cargo clippy --workspace --all-targets -- -D warnings` | `0` | **PASS** (0 cảnh báo trên toàn bộ 19 crate) |
 | `cargo test --workspace && cargo test -p fw-ipc --features server` | `0` | **PASS** (đã bổ sung test `NotoSans` Unicode/VN, `paint_modal_lock_scrim`, `compute_startup_window_fit`, `comp-open` URI/magic `ftyp`, `comp-image` multi-format & `dimensions_exceeded`) |
@@ -73,6 +73,25 @@
 | **HDD `ext4`** (`/mnt/hdd-data-2`, `ROTA=1` → `conservative`) | `10,000` | **`3.65 ms`** / `60.39 ms` | **`3.44 ms`** / `64.88 ms` | **`89.5 ms`** | `228.1 ms` | `83.3` / `88.9 MiB` |
 | **HDD `ntfs`** (`/mnt/hdd-data`, `ROTA=1` → `conservative`) | `1` | `3.45 ms` / `63.78 ms` | `3.18 ms` / `61.02 ms` | `75.9 ms` | `130.2 ms` | `76.7` / `80.8 MiB` |
 | **HDD `ntfs`** (`/mnt/hdd-data`, `ROTA=1` → `conservative`) | `1,000` | `3.35 ms` / `59.03 ms` | `4.29 ms` / `62.44 ms` | `75.5 ms` | `233.0 ms` | `77.0` / `82.2 MiB` |
-| **HDD `ntfs`** (`/mnt/hdd-data`, `ROTA=1` → `conservative`) | `10,000` | **`3.62 ms`** / `59.99 ms` | **`3.88 ms`** / `62.77 ms` | **`91.3 ms`** | `214.6 ms` | `83.5` / `88.7 MiB` |
+| **`HDD ntfs`** (`/mnt/hdd-data`, `ROTA=1` → `conservative`) | `10,000` | **`3.62 ms`** / `59.99 ms` | **`3.88 ms`** / `62.77 ms` | **`91.3 ms`** | `214.6 ms` | `83.5` / `88.7 MiB` |
 
 *(Số liệu chi tiết đầy đủ bao gồm cả `N = 100`, `min / median / p95 / max` và `deferred_bg_admissions` được lưu tại `artifacts/phase3_storage_bench.json`.)*
+
+---
+
+## 6. Kết quả Phase 5 (`dev`): Ma trận Ảnh Lớn 3 Tầng, Hardware Mipmap & `AutoFit` Wayland
+
+| Kịch bản Kiểm chứng | Chế độ Render (`render_tier`) | Overview / Pyramid | GPU Tile Pool (`<= 96 MiB`) | RSS hiện tại / Idle 1.0 s |
+|---|---|---|---|---|
+| **`1920 × 1080`** *(Normal HD)* | `single_texture` | `1920×1080` (`0` pyramid) | `0` tiles (`0 B`, hardware mipmap) | `191.5 MiB` (Peak `259.8 MiB`) |
+| **`6000 × 4000`** *(24 MP = `96 MiB` raw)* | `tiled_lod` | `1500×1000` (`3` levels, zoom 300% LOD `0`) | `28` tiles (`28.0 MiB`, `0` seams) | Screenshot `artifacts/verified_phase5_6k_tiled.png` |
+| **`20,000 × 3,000`** *(> `GL_MAX_TEXTURE_SIZE=16384`)* | `tiled_lod` | `1250×188` (`5` levels, pan & zoom 400%) | `15` tiles (`15.0 MiB`, **`15` `glTexSubImage2D` reuse**) | **`idle_frames_over_1s = 0`** (`0%` idle churn) |
+| **`16,384 × 16,384`** *(268 MP = `1.07 GiB` raw)* | `streamed_overview` | `2048×2048` (`O(width)` scanline guard) | `0` tiles (`tex_cache` LRU) | **RSS `156.3 MiB`** (`artifacts/verified_phase5_huge_streamed.png`) |
+
+Kiểm chứng căn chỉnh **`AutoFit` Startup Window Sizing trên KDE Plasma Wayland (`1920×1080`, `Scale 1.25` = `1536×864 pt`)**:
+- `1920×1080` (`ar=1.78`) → `1499×918 px` (`1199.2×734.4 pt`, `canvas_ar = 1.78`)
+- `2400×600` (`ar=4.00`) → `1633×550 px` (`1306.4×440.0 pt`)
+- `4800×3200` (`ar=1.50`) → `1265×918 px` (`1012.0×734.4 pt`, `canvas_ar = 1.50`)
+- `600×1800` (`ar=0.33`) → `950×918 px` (`760.0×734.4 pt`, sàn toolbar `760 pt`)
+- `20000×3000` (`ar=6.67`) → `1633×550 px` (`1306.4×440.0 pt`)
+- Bộ kiểm thử E2E Phase 1–5 (`verify_e2e_and_bench.py`, `verify_phase4_open_and_formats.py`, `verify_phase5_glow_tiled_lod.py`) chạy trên bản **`dev`**: 100% **PASS** (`content_ready 12.83 ms`, `gui_frame_ready 110.23 ms`, `Peak RSS 81.76 MiB`, `--reuse-window 4.43 ms`).

@@ -1,9 +1,9 @@
 # Trạng thái Dự án (`STATE.md`)
 
-- **Phiên bản hiện tại**: `0.1.1-dev`
-- **Giai đoạn hiện tại**: **Hoàn tất Phase 4 (Single Built-in `Noto Sans`, Shared `comp-open`, Multi-Format Image Support + Lazy `libheif`, Full MIME `install-dev`, `AutoFit` Startup Window Sizing, `MultiWindow` & System Modal UI Lock); chuẩn bị triển khai Phase 5 (`Glow` Tiled + Multi-Resolution LOD Large-Image Engine)**
+- **Phiên bản hiện tại**: `0.1.2-dev`
+- **Giai đoạn hiện tại**: **Hoàn tất Phase 5 (`Glow` Tiled + Multi-Resolution LOD Large-Image Engine, Hardware Mipmaps, Streaming Scanline Guard, `dialogs::{system, custom}`, sửa chuẩn `AutoFit` Wayland & chuyển quy ước kiểm chứng mặc định sang bản `dev`)**
 - **Phạm vi ứng dụng hiện tại**:
-  - `image-viewer`: Triển khai và kiểm chứng đầy đủ kiến trúc 3 tầng, mở ảnh tức thì `21` nhóm định dạng (`HEIC/AVIF/WebP/JXL/SVG/RAW`), mở đa cửa sổ (`MultiWindow`), `AutoFit` cửa sổ theo ảnh/màn hình, khóa UI khi mở hộp thoại hệ thống, Filmstrip ảo hóa `O(1)` và cấu hình/cài đặt riêng từng app.
+  - `image-viewer`: Triển khai và kiểm chứng đầy đủ kiến trúc 3 tầng, 3 chế độ decode/hiển thị (`SingleTexture`, `TiledLod` `512×512` `glTexSubImage2D`, `StreamedOverview` `O(width)`), mở ảnh tức thì `21` nhóm định dạng (`HEIC/AVIF/WebP/JXL/SVG/RAW`), mở đa cửa sổ (`MultiWindow`), `AutoFit` cửa sổ chính xác theo tỷ lệ ngang/dọc, khóa UI khi mở hộp thoại hệ thống, Filmstrip ảo hóa `O(1)` và cấu hình/cài đặt riêng từng app.
   - `image-browser`: Chưa triển khai (thuộc Roadmap giai đoạn tiếp theo; đã sẵn sàng agent profile `image-browser-engineer`).
   - `image-editor`: Chưa triển khai (thuộc Roadmap giai đoạn tiếp theo; đã sẵn sàng agent profile `image-editor-engineer`).
 
@@ -17,10 +17,10 @@
 | **Phase 4**: Built-in `NotoSans-Regular.ttf` duy nhất (`0` quét OS font cache) + `FontSourcePolicy` | **Implemented & Verified** | `strace` xác nhận **`0` lượt mở font hệ thống**, `Peak RSS` giảm về **`76.71 MiB`**, screenshot `verified_phase4_noto_multiformat.png` hiển thị chuẩn 100% tiếng Việt |
 | **Phase 4**: Shared `comp-open` + `comp-image` đa định dạng (`HEIC/HEIF` lazy `dlopen`, `AVIF/WebP/JXL/SVG/PSD/RAW`), `recent.json`, Drag-and-Drop, Open Folder & Full `44` MIME + `install-dev` nhanh | **Implemented & Verified** | `strace` chứng minh `libheif_loaded_during_png_open = false`, giải mã + Filmstrip đồng thời `AVIF/HEIC/PNG/SVG/TIFF/WebP`, `install-dev ~2.0s` / `relink-dev 94.3 ms` |
 | **Phase 4**: `StartupWindowFitMode::AutoFit`, `WindowInstanceMode::MultiWindow` (`win-2`.. + `--reuse-window` IPC `< 3.5 ms`), `paint_modal_lock_scrim` & Hệ thống Agents phân cấp | **Implemented & Verified** | Mở `4800×3200` tự thu khít `1258×918 px`, mở song song `default` + `win-2`, handoff `--reuse-window` `3.41 ms`, hoàn thiện `AGENTS.md` con & `.agents/skills/*` |
-| **Phase 5**: `egui + eframe + Glow` Hardware Mipmaps, Zero-Copy `Arc<ColorImage>` & `512×512` Tiled Pyramid / Multi-Resolution LOD Large-Image Engine | **Planned (Next Phase)** | Kế hoạch kiểm toán đã sẵn sàng tại artifact `phase4_glow_tiled_viewport_and_font_plan.md` |
+| **Phase 5**: `comp-egui-kit::dialogs::{system, custom}`, `Glow` Hardware Mipmaps, `512×512` Tiled Pyramid + LOD (`TiledViewportPool` `glTexSubImage2D`), `O(width)` PNG Streaming Guard, `ViewportDiagnostics` & sửa `AutoFit` Wayland + Dev-First Verification | **Implemented & Verified** | Mở & pan `20,000×3,000` panorama (`> GL_MAX_TEXTURE_SIZE=16384`), `6,000×4,000` (24 MP), streaming `16,384×16,384` (`1.07 GiB` raw, RSS `156.3 MiB`), `0` idle frames trong 1.0 s, `AutoFit` khớp chuẩn cả 6 tỷ lệ ảnh |
 | Archive containers (`.cbz`, `.zip`, `.pdf`) | **Deferred** | Tạm hoãn có chủ đích theo chỉ đạo để ưu tiên tốc độ Viewer |
 | `photon-image-browser` & `photon-image-editor` | **Deferred (Roadmap)** | Đã khai báo sẵn cấu trúc mở rộng trong `scripts/app.py` và `.agents/skills/` (chưa tạo crate rỗng) |
 
 ## Giới hạn hiện tại (Ghi nhận trung thực)
 1. **Môi trường OS đã kiểm chứng trực tiếp**: Đã kiểm chứng GUI OpenGL và ma trận lưu trữ vật lý trên Linux **KDE Plasma Wayland (125% fractional scale)**. GNOME Wayland/X11 và Windows 10/11 đã kiểm chứng logic DPI qua unit tests, chưa chạy trực tiếp binary trên máy Windows thật.
-2. **Ảnh vượt `GL_MAX_TEXTURE_SIZE` (`> 16384 px`) & `dialogs::custom` Settings UI**: Hiện ảnh chính vẫn nạp 1 texture đơn trong giới hạn `DecodeLimits`; tách Tiled/LOD cho ảnh siêu lớn và mở rộng `comp-egui-kit::dialogs::{system, custom}` cho hộp thoại Settings thực hiện ở Phase 5+.
+2. **Streaming Guard cho định dạng non-PNG vượt RAM budget (`512 MiB`)**: Hiện `stream_png_overview` hỗ trợ giải mã quét từng dòng `O(width)` cho PNG khổng lồ (`e.g. 16384×16384`), các định dạng non-PNG vượt trần `ram_budget_mib` sẽ trả lỗi có cấu trúc `RamBudgetExceeded` thay vì tự động downscale OOM. Hộp thoại Settings trên nền `dialogs::custom::modal_dialog` sẵn sàng mở rộng ở Phase kế tiếp.

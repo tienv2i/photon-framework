@@ -7,14 +7,16 @@
 pub mod io_admission;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use comp_dir_scan::{
     ScanError, ScanOptions, ScannedFile, compare_natural_paths, scan_image_files_batched,
 };
-use comp_image::{DecodeLimits, DecodedImage, ImageCodecError, decode_rgba8_with_options};
+use comp_image::{
+    DecodeBudget, DecodeLimits, DecodedImage, ImageCodecError, decode_image_with_budget,
+};
 use comp_open::{
     ResolvedOpenPlan, SUPPORTED_IMAGE_SPECS, decode_uri_or_path, is_supported_image_filename,
     resolve_open_paths, viewer_desktop_mime_string,
@@ -25,7 +27,7 @@ use io_admission::{BackgroundWorkKind, VolumeIoGate};
 use tokio::sync::watch;
 use viewer_protocol::{
     FilmstripDiagnostics, ImageSummary, LoadStatus, ViewerCommand, ViewerConfig, ViewerEvent,
-    ViewerQuery, ViewerState, protocol_schemas,
+    ViewerQuery, ViewerState, ViewportDiagnostics, protocol_schemas,
 };
 
 pub const MIN_ZOOM: f32 = 0.05;
@@ -69,6 +71,7 @@ pub struct ActiveDecodedFrame {
     pub revision: u64,
     pub item_id: Option<u64>,
     pub path: String,
+    pub decode_ms: f64,
     pub image: DecodedImage,
 }
 
@@ -133,6 +136,8 @@ pub enum ViewerCustomMsg {
 
 pub type ContentSettledHook = Arc<dyn Fn(u64, Option<&ProtocolError>) + Send + Sync>;
 pub type FilmstripDiagnosticsSlot = Arc<RwLock<FilmstripDiagnostics>>;
+pub type ViewportDiagnosticsSlot = Arc<RwLock<ViewportDiagnostics>>;
+pub type GpuMaxTextureSideSlot = Arc<AtomicU32>;
 
 pub struct ViewerCoreOptions {
     pub config: ViewerConfig,
@@ -140,6 +145,8 @@ pub struct ViewerCoreOptions {
     pub io_gate: Arc<VolumeIoGate>,
     pub scanner: Arc<dyn DirectoryScanner>,
     pub filmstrip_diag: Option<FilmstripDiagnosticsSlot>,
+    pub viewport_diag: Option<ViewportDiagnosticsSlot>,
+    pub gpu_max_texture_side: Option<GpuMaxTextureSideSlot>,
 }
 
 impl Default for ViewerCoreOptions {
@@ -152,6 +159,8 @@ impl Default for ViewerCoreOptions {
             io_gate,
             scanner: Arc::new(RealDirectoryScanner),
             filmstrip_diag: None,
+            viewport_diag: None,
+            gpu_max_texture_side: None,
         }
     }
 }
@@ -181,6 +190,8 @@ pub struct ViewerCore {
     io_gate: Arc<VolumeIoGate>,
     scanner: Arc<dyn DirectoryScanner>,
     filmstrip_diag: Option<FilmstripDiagnosticsSlot>,
+    viewport_diag: Option<ViewportDiagnosticsSlot>,
+    gpu_max_texture_side: Option<GpuMaxTextureSideSlot>,
     frames: SharedFrameStore,
     latest_job_id: Arc<AtomicU64>,
     pending_decode: Option<PendingDecodeJob>,
@@ -234,6 +245,8 @@ impl ViewerCore {
             io_gate: opts.io_gate,
             scanner: opts.scanner,
             filmstrip_diag: opts.filmstrip_diag,
+            viewport_diag: opts.viewport_diag,
+            gpu_max_texture_side: opts.gpu_max_texture_side,
             frames,
             latest_job_id: Arc::new(AtomicU64::new(0)),
             pending_decode: None,
@@ -346,11 +359,29 @@ impl ViewerCore {
         }
     }
 
+    fn decode_budget(&self) -> DecodeBudget {
+        let gl_max = self
+            .gpu_max_texture_side
+            .as_ref()
+            .map(|a| a.load(Ordering::Relaxed))
+            .filter(|&v| v > 0)
+            .unwrap_or(self.config.cache.gpu_single_tex_max_edge);
+        let single_edge = gl_max.min(self.config.cache.gpu_single_tex_max_edge);
+        DecodeBudget {
+            limits: self.limits,
+            ram_budget_bytes: u64::from(self.config.decode.ram_budget_mib) * 1024 * 1024,
+            single_tex_max_edge: single_edge,
+            single_tex_max_bytes: 64 * 1024 * 1024,
+            overview_max_edge: 2048,
+        }
+    }
+
     fn apply_decode_outcome(
         &mut self,
         job_id: u64,
         item_id: u64,
         display_path: String,
+        elapsed_ms: f64,
         result: Result<DecodedImage, ImageCodecError>,
     ) -> Option<ViewerEvent> {
         let current_job = self.latest_job_id.load(Ordering::SeqCst);
@@ -382,6 +413,7 @@ impl ViewerCore {
                     revision: rev,
                     item_id: Some(item_id),
                     path: display_path.clone(),
+                    decode_ms: elapsed_ms,
                     image: decoded,
                 }));
                 if let Some(hook) = &self.on_content_settled {
@@ -504,12 +536,11 @@ impl ViewerCore {
     pub fn apply_sync_for_replay(&mut self, envelope: Envelope<ViewerCommand>) -> CommandResponse {
         let resp = self.dispatch(envelope);
         if let Some(job) = self.pending_decode.take() {
-            let decoded = decode_rgba8_with_options(
-                &job.path,
-                &self.limits,
-                self.config.decode.auto_orient_exif,
-            );
-            let _ = self.apply_decode_outcome(job.job_id, job.item_id, job.display_path, decoded);
+            let budget = self.decode_budget();
+            let decoded =
+                decode_image_with_budget(&job.path, &budget, self.config.decode.auto_orient_exif);
+            let _ =
+                self.apply_decode_outcome(job.job_id, job.item_id, job.display_path, 0.0, decoded);
         }
         if let Some(scan_job) = self.pending_scan.take() {
             let scanned = self
@@ -933,6 +964,16 @@ impl AppCore for ViewerCore {
                 let diag = slot.read().map(|g| g.clone()).unwrap_or_default();
                 Ok(serde_json::to_value(diag).unwrap_or_default())
             }
+            ViewerQuery::ViewportDiagnostics => {
+                let Some(slot) = &self.viewport_diag else {
+                    return Err(ProtocolError::new(
+                        ERR_UNSUPPORTED,
+                        "viewport diagnostics are unavailable in headless mode",
+                    ));
+                };
+                let diag = slot.read().map(|g| g.clone()).unwrap_or_default();
+                Ok(serde_json::to_value(diag).unwrap_or_default())
+            }
         }
     }
 
@@ -976,7 +1017,7 @@ impl AppCore for ViewerCore {
                 let sender = ctx.custom_sender();
                 let gate = self.io_gate.clone();
                 let latest = self.latest_job_id.clone();
-                let limits = self.limits;
+                let budget = self.decode_budget();
                 let auto_orient = self.config.decode.auto_orient_exif;
 
                 tokio::spawn(async move {
@@ -1005,7 +1046,7 @@ impl AppCore for ViewerCore {
                     let t0 = Instant::now();
                     let p = job.path.clone();
                     let res = tokio::task::spawn_blocking(move || {
-                        decode_rgba8_with_options(&p, &limits, auto_orient)
+                        decode_image_with_budget(&p, &budget, auto_orient)
                     })
                     .await
                     .unwrap_or_else(|e| {
@@ -1110,7 +1151,9 @@ impl AppCore for ViewerCore {
                 if elapsed_ms > 0.0 && result.is_ok() {
                     self.io_gate.observe_io_latency(volume_id, elapsed_ms);
                 }
-                if let Some(ev) = self.apply_decode_outcome(job_id, item_id, display_path, result) {
+                if let Some(ev) =
+                    self.apply_decode_outcome(job_id, item_id, display_path, elapsed_ms, result)
+                {
                     ctx.emit_event(ev);
                 }
                 self.spawn_pending_prefetch(ctx);
@@ -1157,7 +1200,7 @@ impl ViewerCore {
         let cancel = Arc::new(AtomicBool::new(false));
         self.prefetch_cancel = Some(cancel.clone());
         let gate = self.io_gate.clone();
-        let limits = self.limits;
+        let budget = self.decode_budget();
         let auto_orient = self.config.decode.auto_orient_exif;
         let sender = ctx.custom_sender();
 
@@ -1173,7 +1216,7 @@ impl ViewerCore {
             }
             let p = path.clone();
             let res = tokio::task::spawn_blocking(move || {
-                decode_rgba8_with_options(&p, &limits, auto_orient)
+                decode_image_with_budget(&p, &budget, auto_orient)
             })
             .await;
             if let Ok(Ok(img)) = res
@@ -1236,16 +1279,21 @@ mod tests {
         let fake_img = DecodedImage {
             width: 2,
             height: 2,
+            overview_width: 2,
+            overview_height: 2,
             orientation: 1,
             format: comp_image::ImageFormatKind::Png,
             file_bytes: 32,
             rgba8: Arc::new(vec![255; 16]),
+            pyramid: None,
+            is_streamed_overview: false,
         };
         assert!(
             core.apply_decode_outcome(
                 job1.job_id,
                 job1.item_id,
                 "a.png".to_owned(),
+                0.0,
                 Ok(fake_img.clone())
             )
             .is_none()
@@ -1254,7 +1302,13 @@ mod tests {
         assert_eq!(core.state().content_generation, 0);
 
         let ev = core
-            .apply_decode_outcome(job2.job_id, job2.item_id, "b.png".to_owned(), Ok(fake_img))
+            .apply_decode_outcome(
+                job2.job_id,
+                job2.item_id,
+                "b.png".to_owned(),
+                0.0,
+                Ok(fake_img),
+            )
             .unwrap();
         assert!(matches!(
             ev,

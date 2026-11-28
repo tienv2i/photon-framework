@@ -127,6 +127,8 @@ fn main() -> ExitCode {
             initial_files: cli.files,
             with_stderr_log: !cli.quiet_stderr,
             filmstrip_diag: None,
+            viewport_diag: None,
+            gpu_max_texture_side: None,
         },
         DebugRouter::headless(),
     ) {

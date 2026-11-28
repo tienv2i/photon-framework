@@ -17,7 +17,7 @@ pub mod icons;
 pub mod theme;
 pub mod widgets;
 
-pub use dialogs::{FileFilterSpec, PendingDialog};
+pub use dialogs::{FileFilterSpec, PendingDialog, confirm_dialog, modal_dialog, popover_window};
 pub use dpi::{
     DesktopEnvironment, DpiController, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, PlatformDpiProbe,
     ScaleState, UI_SCALE_PCT_MAX, UI_SCALE_PCT_MIN, WindowBackend, resolve_scale_state,

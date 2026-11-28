@@ -2,11 +2,14 @@
 
 use comp_egui_kit::{BannerKind, active_palette, paint_drop_overlay, status_banner};
 use comp_egui_viewport::{
-    GenerationTextureCache, SemanticCollector, ViewportSemanticNode, paint_image_in_canvas_with_bg,
+    GenerationTextureCache, PaddedTileUpload, SemanticCollector, TiledPaintCtx, TiledViewportPool,
+    VIEWPORT_TILE_SIZE_PX, ViewportSemanticNode, compute_viewport_transform,
+    paint_image_in_canvas_with_bg,
 };
-use egui::{Frame, Sense, Ui};
+use comp_image::extract_padded_tile_rgba8;
+use egui::{Color32, ColorImage, Frame, Pos2, Rect, Sense, Ui};
 use viewer_core::ActiveDecodedFrame;
-use viewer_protocol::{LoadStatus, ViewerCommand, ViewerState};
+use viewer_protocol::{LoadStatus, ViewerCommand, ViewerState, ViewportDiagnostics};
 
 use super::ViewerUiIntent;
 
@@ -15,7 +18,15 @@ pub struct CanvasStageCtx<'a> {
     pub active_frame: Option<&'a ActiveDecodedFrame>,
     pub hovering_drop_files: usize,
     pub tex_cache: &'a mut GenerationTextureCache,
+    pub tiled_pool: &'a mut TiledViewportPool,
+    pub gl_max_texture_side: u32,
     pub prev_rendered_generation: u64,
+}
+
+pub struct CanvasStageOutcome {
+    pub painted_generation: u64,
+    pub pending_more_tiles: bool,
+    pub diagnostics: ViewportDiagnostics,
 }
 
 pub fn render_canvas_stage(
@@ -23,17 +34,38 @@ pub fn render_canvas_stage(
     stage: CanvasStageCtx<'_>,
     semantics: &mut SemanticCollector,
     intents: &mut Vec<ViewerUiIntent>,
-) -> u64 {
+) -> CanvasStageOutcome {
     let CanvasStageCtx {
         state,
         active_frame,
         hovering_drop_files,
         tex_cache,
+        tiled_pool,
+        gl_max_texture_side,
         prev_rendered_generation,
     } = stage;
     let ctx = ui.ctx().clone();
     let pal = active_palette(&ctx);
     let mut painted_generation = prev_rendered_generation;
+    let mut pending_more_tiles = false;
+    let tile_bytes = (VIEWPORT_TILE_SIZE_PX as usize) * (VIEWPORT_TILE_SIZE_PX as usize) * 4;
+    let mut diagnostics = ViewportDiagnostics {
+        render_tier: match state.load_status {
+            LoadStatus::Idle => "idle",
+            LoadStatus::Loading => "loading",
+            LoadStatus::Ready => "single_texture",
+            LoadStatus::Error => "error",
+        }
+        .to_owned(),
+        gl_max_texture_size: gl_max_texture_side,
+        tiles_cached_gpu: tiled_pool.cached_count(),
+        tiles_gpu_bytes: tiled_pool.cached_count() * tile_bytes,
+        tiles_gpu_budget_bytes: tiled_pool.budget_bytes(),
+        tiles_uploaded_total: tiled_pool.tiles_uploaded_total(),
+        gl_sub_image_reuses: tiled_pool.gl_sub_image_reuses(),
+        single_tex_uploads: tex_cache.upload_count(),
+        ..ViewportDiagnostics::default()
+    };
 
     egui::CentralPanel::default()
         .frame(Frame::NONE.fill(pal.bg_canvas))
@@ -64,28 +96,129 @@ pub fn render_canvas_stage(
                     if let Some(frame_data) = active_frame
                         && frame_data.content_generation == state.content_generation
                     {
-                        let tex = tex_cache.get_or_upload(
-                            &ctx,
-                            "active-viewer-image",
-                            frame_data.content_generation,
-                            [frame_data.image.width, frame_data.image.height],
-                            &frame_data.image.rgba8,
-                        );
-                        let _tf = paint_image_in_canvas_with_bg(
-                            ui.painter(),
-                            canvas_rect,
-                            tex,
-                            [frame_data.image.width, frame_data.image.height],
-                            state.zoom,
-                            [state.pan_x, state.pan_y],
-                            state.fit_to_window,
-                            pal.bg_canvas,
-                        );
+                        let full_size = [frame_data.image.width, frame_data.image.height];
+                        diagnostics.image_width = frame_data.image.width;
+                        diagnostics.image_height = frame_data.image.height;
+                        diagnostics.overview_width = frame_data.image.overview_width;
+                        diagnostics.overview_height = frame_data.image.overview_height;
+                        diagnostics.last_decode_ms = frame_data.decode_ms;
+
+                        if let Some(pyramid) = &frame_data.image.pyramid {
+                            tex_cache.clear();
+                            let tf = compute_viewport_transform(
+                                canvas_rect,
+                                full_size,
+                                state.zoom,
+                                [state.pan_x, state.pan_y],
+                                state.fit_to_window,
+                            );
+                            let effective_pixel_scale =
+                                tf.effective_scale * ctx.pixels_per_point();
+                            let level_dims: Vec<[u32; 2]> =
+                                pyramid.iter().map(|m| [m.width, m.height]).collect();
+                            let report = tiled_pool.paint_tiled_image(
+                                TiledPaintCtx {
+                                    ctx: &ctx,
+                                    painter: ui.painter(),
+                                    canvas_rect,
+                                    image_rect: tf.image_rect,
+                                    backdrop: pal.bg_canvas,
+                                    generation: frame_data.content_generation,
+                                    full_size,
+                                    overview_size: [
+                                        frame_data.image.overview_width,
+                                        frame_data.image.overview_height,
+                                    ],
+                                    overview_rgba8: &frame_data.image.rgba8,
+                                    level_dims: &level_dims,
+                                    effective_pixel_scale,
+                                },
+                                |level, tile_x, tile_y| {
+                                    let mip = pyramid.get(usize::from(level))?;
+                                    let padded = extract_padded_tile_rgba8(mip, tile_x, tile_y)?;
+                                    let image = ColorImage::from_rgba_unmultiplied(
+                                        [
+                                            VIEWPORT_TILE_SIZE_PX as usize,
+                                            VIEWPORT_TILE_SIZE_PX as usize,
+                                        ],
+                                        &padded.rgba8_512,
+                                    );
+                                    Some(PaddedTileUpload {
+                                        content_width: padded.content_width,
+                                        content_height: padded.content_height,
+                                        image,
+                                    })
+                                },
+                            );
+                            pending_more_tiles = report.pending_more_tiles;
+                            diagnostics.render_tier = "tiled_lod".to_owned();
+                            diagnostics.active_lod = report.active_lod;
+                            diagnostics.pyramid_levels = pyramid.len();
+                            diagnostics.tiles_cached_gpu = report.tiles_cached_gpu;
+                            diagnostics.tiles_gpu_bytes = report.tiles_cached_gpu * tile_bytes;
+                            diagnostics.tiles_gpu_budget_bytes = report.tiles_gpu_budget_bytes;
+                            diagnostics.tiles_uploaded_total = report.tiles_uploaded_total;
+                            diagnostics.tiles_evicted_total = report.tiles_evicted_total;
+                            diagnostics.gl_sub_image_reuses = report.gl_sub_image_reuses;
+                            diagnostics.single_tex_uploads = tex_cache.upload_count();
+                        } else if frame_data.image.is_streamed_overview {
+                            tiled_pool.clear();
+                            let tf = compute_viewport_transform(
+                                canvas_rect,
+                                full_size,
+                                state.zoom,
+                                [state.pan_x, state.pan_y],
+                                state.fit_to_window,
+                            );
+                            let tex = tex_cache.get_or_upload(
+                                &ctx,
+                                "active-viewer-overview",
+                                frame_data.content_generation,
+                                [
+                                    frame_data.image.overview_width,
+                                    frame_data.image.overview_height,
+                                ],
+                                &frame_data.image.rgba8,
+                            );
+                            let painter = ui.painter();
+                            painter.rect_filled(canvas_rect, 0.0, pal.bg_canvas);
+                            let clipped = painter.with_clip_rect(canvas_rect);
+                            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                            clipped.image(tex.id(), tf.image_rect, uv, Color32::WHITE);
+                            diagnostics.render_tier = "streamed_overview".to_owned();
+                            diagnostics.single_tex_uploads = tex_cache.upload_count();
+                            diagnostics.tiles_cached_gpu = tiled_pool.cached_count();
+                            diagnostics.tiles_gpu_bytes = 0;
+                        } else {
+                            tiled_pool.clear();
+                            let tex = tex_cache.get_or_upload(
+                                &ctx,
+                                "active-viewer-image",
+                                frame_data.content_generation,
+                                full_size,
+                                &frame_data.image.rgba8,
+                            );
+                            let _tf = paint_image_in_canvas_with_bg(
+                                ui.painter(),
+                                canvas_rect,
+                                tex,
+                                full_size,
+                                state.zoom,
+                                [state.pan_x, state.pan_y],
+                                state.fit_to_window,
+                                pal.bg_canvas,
+                            );
+                            diagnostics.render_tier = "single_texture".to_owned();
+                            diagnostics.single_tex_uploads = tex_cache.upload_count();
+                            diagnostics.tiles_cached_gpu = tiled_pool.cached_count();
+                            diagnostics.tiles_gpu_bytes = 0;
+                        }
                         painted_generation = frame_data.content_generation;
                     }
                 }
                 LoadStatus::Error => {
                     tex_cache.clear();
+                    tiled_pool.clear();
                     painted_generation = state.content_generation;
                     let detail = state.last_error.as_ref().map(|e| e.message.as_str());
                     let title = state
@@ -97,6 +230,7 @@ pub fn render_canvas_stage(
                 }
                 LoadStatus::Idle => {
                     tex_cache.clear();
+                    tiled_pool.clear();
                     painted_generation = state.content_generation;
                     status_banner(
                         ui,
@@ -136,5 +270,9 @@ pub fn render_canvas_stage(
             });
         });
 
-    painted_generation
+    CanvasStageOutcome {
+        painted_generation,
+        pending_more_tiles,
+        diagnostics,
+    }
 }

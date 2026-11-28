@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 pub use config::{
     AppearanceConfig, CacheConfig, ConfigFontChoice, ConfigThemeMode, DecodeConfig,
     FilmstripConfig, FilmstripDiagnostics, IoDiagnostics, IoModeSetting, IoPolicyConfig,
-    StartupWindowFitMode, VIEWER_CONFIG_VERSION, ViewerConfig, ViewerUiState, WindowConfig,
-    WindowInstanceMode,
+    StartupWindowFitMode, VIEWER_CONFIG_VERSION, ViewerConfig, ViewerUiState, ViewportDiagnostics,
+    WindowConfig, WindowInstanceMode,
 };
 
 pub const VIEWER_APP_SLUG: &str = "photon-image-viewer";
@@ -184,6 +184,7 @@ pub enum ViewerQuery {
     Schema,
     IoDiagnostics,
     FilmstripStatus,
+    ViewportDiagnostics,
     Config,
     SupportedFormats,
 }
@@ -225,5 +226,6 @@ pub fn protocol_schemas() -> serde_json::Value {
         "config": schemars::schema_for!(ViewerConfig),
         "io_diagnostics": schemars::schema_for!(IoDiagnostics),
         "filmstrip_diagnostics": schemars::schema_for!(FilmstripDiagnostics),
+        "viewport_diagnostics": schemars::schema_for!(ViewportDiagnostics),
     })
 }

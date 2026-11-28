@@ -20,7 +20,8 @@ import time
 import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BIN_DIR = ROOT / "target" / "release"
+BUILD_PROFILE = "release" if ("--release" in sys.argv[1:] or os.environ.get("PHOTON_BUILD_PROFILE") == "release") else "debug"
+BIN_DIR = ROOT / "target" / BUILD_PROFILE
 GUI_BIN = BIN_DIR / "photon-image-viewer"
 HEADLESS_BIN = BIN_DIR / "photon-image-viewer-headless"
 CLI_BIN = BIN_DIR / "photon-image-viewerctl"
@@ -223,7 +224,8 @@ def verify_strace_zero_font_cache_and_lazy_heif(png_file: pathlib.Path, tmp_root
 def main() -> int:
     for b in (GUI_BIN, HEADLESS_BIN, CLI_BIN):
         if not b.is_file():
-            raise SystemExit(f"Missing release binary {b}; run `just build-release viewer --with-headless` first.")
+            hint = "just build-release viewer --with-headless" if BUILD_PROFILE == "release" else "just build viewer --with-headless"
+            raise SystemExit(f"Missing {BUILD_PROFILE} binary {b}; run `{hint}` first.")
 
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -396,19 +398,19 @@ def main() -> int:
 
         # 4. Ultra-fast `install-dev --skip-build` (`relink-dev`) timing & .desktop MIME validation in sandbox prefix
         sb_prefix = tmp / "local-prefix"
-        # Ensure debug binaries exist or test with --release --skip-build against target/release
         t_inst0 = time.perf_counter()
+        inst_cmd = [
+            sys.executable,
+            str(ROOT / "scripts" / "app.py"),
+            "install-dev",
+            "viewer",
+            *(["--release"] if BUILD_PROFILE == "release" else []),
+            "--skip-build",
+            "--prefix",
+            str(sb_prefix),
+        ]
         inst_res = subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "scripts" / "app.py"),
-                "install-dev",
-                "viewer",
-                "--release",
-                "--skip-build",
-                "--prefix",
-                str(sb_prefix),
-            ],
+            inst_cmd,
             capture_output=True,
             text=True,
             check=True,

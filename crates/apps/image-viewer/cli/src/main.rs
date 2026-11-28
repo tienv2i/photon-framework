@@ -72,6 +72,7 @@ enum QueryTarget {
     Schema,
     IoDiagnostics,
     FilmstripStatus,
+    ViewportDiagnostics,
     Config,
     SupportedFormats,
 }
@@ -384,6 +385,7 @@ async fn run(
                 QueryTarget::Schema => ViewerQuery::Schema,
                 QueryTarget::IoDiagnostics => ViewerQuery::IoDiagnostics,
                 QueryTarget::FilmstripStatus => ViewerQuery::FilmstripStatus,
+                QueryTarget::ViewportDiagnostics => ViewerQuery::ViewportDiagnostics,
                 QueryTarget::Config => ViewerQuery::Config,
                 QueryTarget::SupportedFormats => ViewerQuery::SupportedFormats,
             };
@@ -961,13 +963,13 @@ async fn run_mcp_bridge(socket: PathBuf, timeout_ms: u64) -> Result<(), String> 
         },
         McpToolDef {
             name: "viewer_query".to_owned(),
-            description: "Query domain state, normalized_state, io_diagnostics, filmstrip_status, config, or schema".to_owned(),
+            description: "Query domain state, normalized_state, io_diagnostics, filmstrip_status, viewport_diagnostics, config, or schema".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "target": {
                         "type": "string",
-                        "enum": ["state", "normalized_state", "io_diagnostics", "filmstrip_status", "config", "supported_formats", "schema"]
+                        "enum": ["state", "normalized_state", "io_diagnostics", "filmstrip_status", "viewport_diagnostics", "config", "supported_formats", "schema"]
                     }
                 }
             }),
@@ -1045,6 +1047,7 @@ async fn run_mcp_bridge(socket: PathBuf, timeout_ms: u64) -> Result<(), String> 
                         "normalized_state" => ViewerQuery::NormalizedState,
                         "io_diagnostics" => ViewerQuery::IoDiagnostics,
                         "filmstrip_status" => ViewerQuery::FilmstripStatus,
+                        "viewport_diagnostics" => ViewerQuery::ViewportDiagnostics,
                         "config" => ViewerQuery::Config,
                         "supported_formats" => ViewerQuery::SupportedFormats,
                         "schema" => ViewerQuery::Schema,

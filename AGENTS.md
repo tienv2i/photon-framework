@@ -45,7 +45,7 @@ Luôn chạy đủ và kiểm tra kết quả thực tế (`just check`):
 2. `cargo fmt --all -- --check`
 3. `cargo clippy --workspace --all-targets -- -D warnings`
 4. `cargo test --workspace && cargo test -p fw-ipc --features server`
-5. Khi thay đổi GUI / runtime / pipeline: build `--release`, chạy `python3 scripts/verify_e2e_and_bench.py` (và `python3 scripts/bench_phase3_storage.py` khi chạm tới scanner/I/O/filmstrip), kiểm tra trực quan tệp screenshot thật và đối chiếu hiệu năng Trước/Sau.
+5. Khi thay đổi GUI / runtime / pipeline: build bản dev (`just build viewer --with-headless` / `just install-dev viewer`), chạy `python3 scripts/verify_e2e_and_bench.py` (và `python3 scripts/bench_phase3_storage.py` khi chạm tới scanner/I/O/filmstrip), kiểm tra trực quan tệp screenshot thật và đối chiếu hiệu năng Trước/Sau. Chỉ build và kiểm tra `--release` (`just build-release viewer --with-headless`, thêm `--release` vào các script kiểm chứng) khi được người dùng yêu cầu.
 
 ## 3. Quy tắc Tăng Phiên bản, Tài liệu, Lưu trữ Walkthrough & Git sau mỗi Phase (Bắt buộc)
 

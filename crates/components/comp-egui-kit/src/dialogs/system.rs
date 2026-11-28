@@ -211,7 +211,6 @@ mod tests {
         assert!(!pending.is_open());
         assert!(pending.spawn_dialog(ctx, || 42));
 
-        // Wait briefly for thread completion
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let mut got = None;
         while std::time::Instant::now() < deadline {

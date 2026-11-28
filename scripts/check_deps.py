@@ -32,6 +32,7 @@ FORBIDDEN_GUI_CRATES = {
 
 FORBIDDEN_IMAGE_CRATES = {
     "image",
+    "png",
     "comp-image",
     "jxl-oxide",
     "resvg",

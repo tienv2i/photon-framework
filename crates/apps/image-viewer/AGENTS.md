@@ -5,7 +5,7 @@
 ## Mục tiêu & KPI Tối cao của Image Viewer
 
 1. **Khởi động Cực nhanh (`Startup Latency & Peak RSS`)**:
-   - Giữ thời gian mở bản `--release` đạt ngưỡng dẫn đầu: `core_ready < 4 ms`, `content_ready < 6 ms`, `gui_frame_ready < 75 ms`, `Peak RSS` tối thiểu.
+   - Đảm bảo kiến trúc khởi động gọn nhẹ để khi build `--release` (khi được yêu cầu phát hành/benchmark tối ưu) đạt ngưỡng dẫn đầu: `core_ready < 4 ms`, `content_ready < 6 ms`, `gui_frame_ready < 75 ms`, `Peak RSS` tối thiểu; trong quá trình phát triển hàng ngày luôn ưu tiên kiểm chứng nhanh trên bản `dev` (`target/debug`).
    - **Không quét OS font cache** khi khởi động (`FontManager::new(false)`, 1 font `Noto Sans` nhúng sẵn).
    - **Không liên kết sớm (`link-time`) thư viện codec nặng** (`libheif`, `ffmpeg`... chỉ load lười `dlopen` khi thực sự mở tệp cần tới).
    - **Single-instance IPC handoff (`open-or-forward`)**: Khi đã có cửa sổ chạy, mở tệp từ File Manager phải chuyển tiếp qua socket trong `< 5 ms` thay vì khởi chạy thêm process OpenGL nặng nề (trừ khi truyền `--new-window`).
@@ -30,8 +30,9 @@
 ## Quy trình Kiểm chứng Bắt buộc cho Image Viewer
 
 1. `just check`
-2. `just build-release viewer --with-headless` + `just install-dev viewer`
-3. Đối chiếu Benchmark Trước/Sau:
+2. `just build viewer --with-headless` + `just install-dev viewer` *(chỉ build/kiểm tra `--release` khi được người dùng yêu cầu)*
+3. Đối chiếu trên bản `dev` (hoặc `--release` nếu được yêu cầu):
    - `python3 scripts/verify_e2e_and_bench.py` (Startup latency, Peak RSS, binary sizes, 8 MCP tools, Replay 0 divergences)
    - `python3 scripts/verify_phase4_open_and_formats.py` (`strace` 0 OS font opens, lazy `libheif`, multi-format `HEIC/WebP/SVG/AVIF/TIFF/PNG`, URI/Folder/Single-Instance Handoff + screenshot thật)
+   - `python3 scripts/verify_phase5_glow_tiled_lod.py` (Single texture / Tiled LOD / 20K panorama / 16K streaming + `0` idle frames)
    - `python3 scripts/bench_phase3_storage.py` (khi sửa scanner, `VolumeIoGate`, cache hoặc filmstrip)

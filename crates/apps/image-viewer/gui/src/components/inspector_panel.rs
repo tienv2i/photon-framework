@@ -6,17 +6,30 @@ use std::path::Path;
 use comp_egui_kit::{ActiveFontInfo, ScaleState, active_palette, key_value_row, section_heading};
 use comp_egui_viewport::SemanticCollector;
 use egui::{Frame, Margin, ScrollArea, Stroke, Ui};
-use viewer_protocol::{FilmstripDiagnostics, IoDiagnostics, ViewerState};
+use viewer_protocol::{FilmstripDiagnostics, IoDiagnostics, ViewerState, ViewportDiagnostics};
+
+pub struct InspectorPanelCtx<'a> {
+    pub state: &'a ViewerState,
+    pub scale: &'a ScaleState,
+    pub font_info: &'a ActiveFontInfo,
+    pub io_diag: &'a IoDiagnostics,
+    pub strip_diag: &'a FilmstripDiagnostics,
+    pub viewport_diag: &'a ViewportDiagnostics,
+}
 
 pub fn render_inspector_panel(
     ui: &mut Ui,
-    state: &ViewerState,
-    scale: &ScaleState,
-    font_info: &ActiveFontInfo,
-    io_diag: &IoDiagnostics,
-    strip_diag: &FilmstripDiagnostics,
+    info: InspectorPanelCtx<'_>,
     semantics: &mut SemanticCollector,
 ) {
+    let InspectorPanelCtx {
+        state,
+        scale,
+        font_info,
+        io_diag,
+        strip_diag,
+        viewport_diag,
+    } = info;
     let pal = active_palette(ui.ctx());
     let frame = Frame::NONE
         .fill(pal.bg_surface)
@@ -106,6 +119,50 @@ pub fn render_inspector_panel(
                         format_bytes(strip_diag.gpu_cache_bytes as u64),
                         strip_diag.gpu_cache_entries
                     ),
+                );
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                section_heading(ui, "Glow Viewport & LOD");
+                ui.add_space(4.0);
+                key_value_row(ui, "Render Tier", &viewport_diag.render_tier);
+                key_value_row(
+                    ui,
+                    "GL Max Texture",
+                    &format!("{} px", viewport_diag.gl_max_texture_size),
+                );
+                key_value_row(
+                    ui,
+                    "Overview",
+                    &format!(
+                        "{} × {}",
+                        viewport_diag.overview_width, viewport_diag.overview_height
+                    ),
+                );
+                key_value_row(
+                    ui,
+                    "LOD / Levels",
+                    &format!(
+                        "L{} ({} levels)",
+                        viewport_diag.active_lod, viewport_diag.pyramid_levels
+                    ),
+                );
+                key_value_row(
+                    ui,
+                    "GPU Tiles",
+                    &format!(
+                        "{} / {} ({} reuse)",
+                        viewport_diag.tiles_cached_gpu,
+                        format_bytes(viewport_diag.tiles_gpu_budget_bytes as u64),
+                        viewport_diag.gl_sub_image_reuses
+                    ),
+                );
+                key_value_row(
+                    ui,
+                    "Last Decode",
+                    &format!("{:.1} ms", viewport_diag.last_decode_ms),
                 );
 
                 ui.add_space(10.0);

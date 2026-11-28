@@ -1,6 +1,6 @@
 # Đặc tả CLI, Per-App Config & MCP Contract (`CLI.md`)
 
-> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho bộ thực thi của Image Viewer (`0.1.1-dev`): `photon-image-viewer` (GUI), `photon-image-viewer-headless` (Headless service) và `photon-image-viewerctl` (CLI, Offline Config Manager & MCP bridge). Khi cài kênh Dev qua `just install-dev viewer`, các lệnh tương ứng có hậu tố `-dev` (`photon-image-viewer-dev`, `photon-image-viewerctl-dev`) và mặc định dùng `profile = dev`.
+> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho bộ thực thi của Image Viewer (`0.1.2-dev`): `photon-image-viewer` (GUI), `photon-image-viewer-headless` (Headless service) và `photon-image-viewerctl` (CLI, Offline Config Manager & MCP bridge). Khi cài kênh Dev qua `just install-dev viewer`, các lệnh tương ứng có hậu tố `-dev` (`photon-image-viewer-dev`, `photon-image-viewerctl-dev`) và mặc định dùng `profile = dev`.
 
 ## 1. Khởi chạy Instance (`GUI` & `Headless`)
 
@@ -53,6 +53,7 @@ photon-image-viewerctl query state
 photon-image-viewerctl query normalized-state
 photon-image-viewerctl query io-diagnostics
 photon-image-viewerctl query filmstrip-status
+photon-image-viewerctl query viewport-diagnostics
 photon-image-viewerctl query config
 photon-image-viewerctl query supported-formats
 
@@ -90,7 +91,7 @@ photon-image-viewerctl quit
 
 - `viewer_status`: Trả về readiness, instance metadata và revision hiện tại.
 - `viewer_capabilities`: Trả về `CapabilitySet` thực tế của instance.
-- `viewer_query`: Truy vấn `state`, `normalized_state`, `io_diagnostics`, `filmstrip_status`, `config` hoặc `schema`.
+- `viewer_query`: Truy vấn `state`, `normalized_state`, `io_diagnostics`, `filmstrip_status`, `viewport_diagnostics`, `config`, `supported_formats` hoặc `schema`.
 - `viewer_dispatch`: Gửi lệnh nghiệp vụ có kiểu (`open`, `open_files`, `select_index`, `next`, `previous`, `set_zoom`, `zoom_by`, `pan_by`, `reset_view`, `set_io_mode`).
 - `viewer_filmstrip`: Xem `FilmstripDiagnostics` hoặc bật/tắt idempotent `visible: true|false` (trả `unsupported` khi nối vào instance headless).
 - `viewer_screenshot`: Chụp khung hình OpenGL thật (hỗ trợ `min_revision`, `min_generation`, `wait_thumbnails`).

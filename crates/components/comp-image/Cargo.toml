@@ -12,6 +12,7 @@ extended-formats = ["dep:flate2", "dep:jxl-oxide", "dep:psd", "dep:resvg", "dep:
 [dependencies]
 flate2 = { workspace = true, optional = true }
 image = { workspace = true }
+png = { workspace = true }
 jxl-oxide = { workspace = true, optional = true }
 psd = { workspace = true, optional = true }
 resvg = { workspace = true, optional = true }

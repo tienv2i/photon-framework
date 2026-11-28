@@ -12,6 +12,7 @@ pub mod extended;
 pub mod lazy_ffi;
 pub mod orientation;
 pub mod thumbnail;
+pub mod tiled;
 
 use std::fs;
 use std::io::{Cursor, Read};
@@ -30,6 +31,10 @@ pub use orientation::{
 pub use thumbnail::{
     DecodedThumbnail, THUMBNAIL_BUCKETS_PX, decode_thumbnail, quantize_thumbnail_bucket,
 };
+pub use tiled::{
+    MipLevel, PaddedTileRgba, TILE_CONTENT_PX, TILE_GUARD_PX, TILE_SIZE_PX, build_mip_pyramid,
+    downsample_2x_rgba8, extract_padded_tile_rgba8, stream_png_overview,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodeLimits {
@@ -41,9 +46,36 @@ pub struct DecodeLimits {
 impl Default for DecodeLimits {
     fn default() -> Self {
         Self {
-            max_file_bytes: 128 * 1024 * 1024, // 128 MiB
-            max_dimension: 16_384,
-            max_pixels: 64_000_000, // 64 MP
+            max_file_bytes: 256 * 1024 * 1024, // 256 MiB
+            max_dimension: 32_768,
+            max_pixels: 300_000_000, // 300 MP
+        }
+    }
+}
+
+/// Separates safety limits from RAM decode budget vs single-texture GPU thresholds so huge images
+/// automatically switch to `TiledLod` or `StreamedOverview` instead of crashing OpenGL or OOMing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecodeBudget {
+    pub limits: DecodeLimits,
+    /// Maximum uncompressed full-resolution RGBA8 decode buffer allowed in RAM (`512 MiB` default).
+    pub ram_budget_bytes: u64,
+    /// Images wider/taller than this edge (`min(GL_MAX_TEXTURE_SIZE, 4096)`) use `TiledLod`.
+    pub single_tex_max_edge: u32,
+    /// Images whose RGBA8 footprint exceeds this threshold (`64 MiB`) use `TiledLod`.
+    pub single_tex_max_bytes: u64,
+    /// Base overview maximum edge (`<= 2048 px`) rendered underneath LOD tiles and during streaming.
+    pub overview_max_edge: u32,
+}
+
+impl Default for DecodeBudget {
+    fn default() -> Self {
+        Self {
+            limits: DecodeLimits::default(),
+            ram_budget_bytes: 512 * 1024 * 1024,
+            single_tex_max_edge: 4096,
+            single_tex_max_bytes: 64 * 1024 * 1024,
+            overview_max_edge: 2048,
         }
     }
 }
@@ -272,10 +304,18 @@ pub struct ImageMetadata {
 pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
+    pub overview_width: u32,
+    pub overview_height: u32,
     pub orientation: u8,
     pub format: ImageFormatKind,
     pub file_bytes: u64,
+    /// Full RGBA8 pixels for Tier 1 (`SingleTexture`) OR base overview (`<= 2048 px`) for
+    /// Tier 2 (`TiledLod`) / Tier 3 (`StreamedOverview`).
     pub rgba8: Arc<Vec<u8>>,
+    /// Multi-resolution mip pyramid `[0..=K]` present ONLY for Tier 2 (`TiledLod`) large images.
+    pub pyramid: Option<Arc<Vec<MipLevel>>>,
+    /// True when Tier 3 (`StreamedOverview`) downsampled a >RAM-budget image scanline-by-scanline.
+    pub is_streamed_overview: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -297,6 +337,15 @@ pub enum ImageCodecError {
         max_dimension: u32,
         max_pixels: u64,
     },
+    #[error(
+        "image {width}x{height} requires {required_mib} MiB RGBA8 which exceeds RAM decode budget ({budget_mib} MiB) without streaming support"
+    )]
+    RamBudgetExceeded {
+        width: u32,
+        height: u32,
+        required_mib: u64,
+        budget_mib: u64,
+    },
     #[error("corrupt or undecodable image: {0}")]
     CorruptImage(String),
     #[error("image encode failed: {0}")]
@@ -311,6 +360,7 @@ impl ImageCodecError {
             Self::FileTooLarge { .. } => "file_too_large",
             Self::UnsupportedFormat(_) => "unsupported_format",
             Self::DimensionsExceeded { .. } => "dimensions_exceeded",
+            Self::RamBudgetExceeded { .. } => "ram_budget_exceeded",
             Self::CorruptImage(_) => "corrupt_image",
             Self::EncodeFailed(_) => "encode_failed",
         }
@@ -461,18 +511,105 @@ pub fn decode_rgba8_with_options(
     limits: &DecodeLimits,
     auto_orient: bool,
 ) -> Result<DecodedImage, ImageCodecError> {
+    let budget = DecodeBudget {
+        limits: *limits,
+        ..DecodeBudget::default()
+    };
+    decode_image_with_budget(path, &budget, auto_orient)
+}
+
+/// Decode an image honoring separate safety limits, RAM decode budget, and GPU single-texture edge:
+/// - **Tier 1 (`SingleTexture`)**: fits `single_tex_max_edge` and `single_tex_max_bytes` -> zero pyramid work.
+/// - **Tier 2 (`TiledLod`)**: exceeds GPU edge (`> 4096 px` or `GL_MAX_TEXTURE_SIZE`) or `64 MiB`, fits `ram_budget_bytes` -> builds compact Base Overview (`<= 2048 px`) + LOD pyramid levels `[0..=K]`.
+/// - **Tier 3 (`StreamedOverview`)**: raw pixels exceed `ram_budget_bytes` -> scanline streams overview for supported formats (e.g. non-interlaced PNG) instead of OOMing.
+pub fn decode_image_with_budget(
+    path: &Path,
+    budget: &DecodeBudget,
+    auto_orient: bool,
+) -> Result<DecodedImage, ImageCodecError> {
+    let (file_bytes, sniffed_format) = stat_and_sniff_header(path, &budget.limits)?;
+
+    // Check header dimensions up front when cheap so >RAM-budget images never blow RAM!
+    if sniffed_format == ImageFormatKind::Png {
+        let meta_res = probe_image(path, &budget.limits);
+        if let Ok(meta) = meta_res {
+            let raw_bytes = u64::from(meta.width)
+                .saturating_mul(u64::from(meta.height))
+                .saturating_mul(4);
+            if raw_bytes > budget.ram_budget_bytes {
+                if let Some((src_w, src_h, ov_img)) =
+                    stream_png_overview(path, &budget.limits, budget.overview_max_edge)?
+                {
+                    let (ov_w, ov_h) = ov_img.dimensions();
+                    return Ok(DecodedImage {
+                        width: src_w,
+                        height: src_h,
+                        overview_width: ov_w,
+                        overview_height: ov_h,
+                        orientation: 1,
+                        format: sniffed_format,
+                        file_bytes,
+                        rgba8: Arc::new(ov_img.into_raw()),
+                        pyramid: None,
+                        is_streamed_overview: true,
+                    });
+                }
+                return Err(ImageCodecError::RamBudgetExceeded {
+                    width: meta.width,
+                    height: meta.height,
+                    required_mib: raw_bytes.div_ceil(1024 * 1024),
+                    budget_mib: budget.ram_budget_bytes / (1024 * 1024),
+                });
+            }
+        }
+    }
+
     let (file_bytes, format, orientation, rgba) =
-        decode_to_rgba_image(path, limits, auto_orient, None)?;
+        decode_to_rgba_image(path, &budget.limits, auto_orient, None)?;
     let (width, height) = rgba.dimensions();
-    check_dimensions(width, height, limits)?;
+    check_dimensions(width, height, &budget.limits)?;
+
+    let raw_bytes = u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(4);
+    let base_rgba = Arc::new(rgba.into_raw());
+
+    let needs_tiled = width > budget.single_tex_max_edge
+        || height > budget.single_tex_max_edge
+        || raw_bytes > budget.single_tex_max_bytes;
+
+    if !needs_tiled {
+        return Ok(DecodedImage {
+            width,
+            height,
+            overview_width: width,
+            overview_height: height,
+            orientation,
+            format,
+            file_bytes,
+            rgba8: base_rgba,
+            pyramid: None,
+            is_streamed_overview: false,
+        });
+    }
+
+    let levels = build_mip_pyramid(width, height, base_rgba, budget.overview_max_edge);
+    let overview = levels.last().expect("pyramid always has overview level");
+    let overview_width = overview.width;
+    let overview_height = overview.height;
+    let overview_rgba = overview.rgba8.clone();
 
     Ok(DecodedImage {
         width,
         height,
+        overview_width,
+        overview_height,
         orientation,
         format,
         file_bytes,
-        rgba8: Arc::new(rgba.into_raw()),
+        rgba8: overview_rgba,
+        pyramid: Some(Arc::new(levels)),
+        is_streamed_overview: false,
     })
 }
 

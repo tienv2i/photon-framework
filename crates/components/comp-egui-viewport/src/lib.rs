@@ -6,7 +6,17 @@
 //!
 //! Zero framework (`fw-*`), app (`viewer-*`), or `eframe` shell wrapper dependencies.
 
-use egui::{Color32, ColorImage, Context, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+pub mod tiled;
+
+use egui::{
+    Color32, ColorImage, Context, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions, Vec2,
+};
+
+pub use tiled::{
+    MAX_TILE_UPLOADS_PER_FRAME, OVERVIEW_TEXTURE_OPTIONS, PaddedTileUpload, TILE_TEXTURE_OPTIONS,
+    TiledPaintCtx, TiledRenderReport, TiledViewportPool, VIEWPORT_TILE_CONTENT_PX,
+    VIEWPORT_TILE_SIZE_PX,
+};
 
 /// Inputs for calculating a DPI-aware initial window size that fits both an image
 /// and the monitor's usable work area without clipping toolbars or overflowing the display.
@@ -149,11 +159,22 @@ impl GenerationTextureCache {
         if needs_upload {
             let color_image =
                 ColorImage::from_rgba_unmultiplied([size[0] as usize, size[1] as usize], rgba8);
-            let handle = ctx.load_texture(texture_name, color_image, TextureOptions::LINEAR);
+            // Enable hardware mipmaps (glGenerateMipmap + GL_LINEAR_MIPMAP_LINEAR) when downscaling!
+            let handle = ctx.load_texture(texture_name, color_image, OVERVIEW_TEXTURE_OPTIONS);
             self.cached = Some((generation, size, handle));
             self.upload_count += 1;
         }
         &self.cached.as_ref().expect("texture uploaded").2
+    }
+
+    /// Update magnification filter on `Nearest` (`>= 4x` pixel inspection) vs `Linear` without
+    /// discarding generation identity.
+    pub fn options_for_scale(effective_pixel_scale: f32) -> TextureOptions {
+        let mut opts = OVERVIEW_TEXTURE_OPTIONS;
+        if effective_pixel_scale >= 4.0 {
+            opts.magnification = TextureFilter::Nearest;
+        }
+        opts
     }
 }
 
