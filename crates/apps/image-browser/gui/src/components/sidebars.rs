@@ -15,10 +15,10 @@ use comp_egui_kit::sidebar::MIN_SIDEBAR_PANEL_HEIGHT;
 use comp_egui_kit::{
     ButtonVariant, Icon, ListRowSpec, SidebarPanelOutcome, SidebarPanelSpec, SidebarSide,
     active_palette, button, key_value_row, list_row, section_heading, sidebar_container_side,
-    sidebar_panel, sidebar_splitter, sized_button, toolbar_icon_button, truncated_label,
+    sidebar_panel, sidebar_splitter, toolbar_icon_button, truncated_label,
 };
-use comp_egui_viewport::SemanticCollector;
-use egui::{Align, Layout, TextureId, Ui, Vec2};
+use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
+use egui::{TextureId, Ui, Vec2};
 
 use super::BrowserUiIntent;
 use crate::ui_prefs::BrowserUiPrefs;
@@ -106,21 +106,36 @@ pub fn render_left_sidebar(
                     None
                 };
 
-                let (title, icon, has_opts) = match id {
-                    "quick_access" => ("Quick Access", Icon::Star, true),
-                    _ => ("Explorer", Icon::Folder, false),
+                let spec = match id {
+                    "quick_access" => SidebarPanelSpec {
+                        id,
+                        title: "Quick Access",
+                        icon: Some(Icon::Star),
+                        has_options: true,
+                        options_active: *quick_access_editing,
+                        options_tooltip: Some("Edit Quick Access items"),
+                        pinned,
+                        max_height_pt: split_h,
+                        ..Default::default()
+                    },
+                    _ => SidebarPanelSpec {
+                        id,
+                        title: "Explorer",
+                        icon: Some(Icon::Folder),
+                        has_options: true,
+                        options_text: Some("/"),
+                        options_active: prefs.explorer_show_root,
+                        options_tooltip: Some(
+                            "Toggle full system folder tree from / (folders only)",
+                        ),
+                        pinned,
+                        max_height_pt: split_h,
+                    },
                 };
 
                 let outcome: SidebarPanelOutcome = sidebar_panel(
                     ui,
-                    SidebarPanelSpec {
-                        id,
-                        title,
-                        icon: Some(icon),
-                        has_options: has_opts,
-                        pinned,
-                        max_height_pt: split_h,
-                    },
+                    spec,
                     &mut collapsed,
                     dock.can_move_step(&ordered, idx, -1),
                     dock.can_move_step(&ordered, idx, 1),
@@ -135,7 +150,6 @@ pub fn render_left_sidebar(
                             expanded_folders,
                             folder_children,
                             &mut intents,
-                            semantics,
                         ),
                     },
                 );
@@ -144,8 +158,24 @@ pub fn render_left_sidebar(
                 if split_h.is_none() {
                     dock.record_natural_height(id, outcome.natural_height_pt);
                 }
+                if id == "explorer" {
+                    semantics.push(ViewportSemanticNode {
+                        id: "btn-explorer-root-toggle".to_owned(),
+                        role: "button".to_owned(),
+                        label: "Toggle System Root Folder Tree".to_owned(),
+                        rect: outcome.options_rect,
+                        enabled: true,
+                        selected: prefs.explorer_show_root,
+                        visible: true,
+                        value: None,
+                    });
+                }
                 if outcome.options_clicked {
-                    *quick_access_editing = !*quick_access_editing;
+                    match id {
+                        "quick_access" => *quick_access_editing = !*quick_access_editing,
+                        "explorer" => intents.push(BrowserUiIntent::ToggleExplorerRoot),
+                        _ => {}
+                    }
                 }
                 if outcome.pin_clicked {
                     pin_id = Some((id.to_owned(), !pinned));
@@ -303,6 +333,7 @@ pub fn render_right_sidebar(
                         has_options: false,
                         pinned,
                         max_height_pt: split_h,
+                        ..Default::default()
                     },
                     &mut collapsed,
                     dock.can_move_step(&ordered, idx, -1),
@@ -485,48 +516,7 @@ fn render_explorer_body(
     expanded_folders: &BTreeSet<String>,
     folder_children: &HashMap<String, Vec<(String, String)>>,
     intents: &mut Vec<BrowserUiIntent>,
-    semantics: &mut SemanticCollector,
 ) {
-    let toggle_w = ui.available_width().max(80.0);
-    let toggle_resp = ui
-        .allocate_ui_with_layout(
-            Vec2::new(toggle_w, 24.0),
-            Layout::top_down_justified(Align::Min),
-            |ui| {
-                sized_button(
-                    ui,
-                    if explorer_show_root {
-                        "System Root (/): Folders"
-                    } else {
-                        "Show System Tree (/)"
-                    },
-                    Some(Icon::FolderOpen),
-                    ButtonVariant::Toggle {
-                        active: explorer_show_root,
-                    },
-                    true,
-                    24.0,
-                    8.0,
-                )
-            },
-        )
-        .inner
-        .on_hover_text(
-            "Toggle between current folder root and full folder tree from / (folders only)",
-        );
-    if toggle_resp.clicked() {
-        intents.push(BrowserUiIntent::ToggleExplorerRoot);
-    }
-    semantics.record_response(
-        "btn-explorer-root-toggle",
-        "button",
-        "Toggle System Root Folder Tree",
-        &toggle_resp,
-        explorer_show_root,
-        None,
-    );
-    ui.add_space(4.0);
-
     if explorer_show_root {
         #[cfg(unix)]
         render_tree_node(

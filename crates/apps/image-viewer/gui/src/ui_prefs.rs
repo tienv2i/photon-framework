@@ -30,6 +30,9 @@ pub struct ViewerUiPrefs {
     pub window_height: u32,
     pub show_inspector: bool,
     pub show_filmstrip: bool,
+    pub show_color_panel: bool,
+    pub sidebar_order: Vec<String>,
+    pub sidebar_collapsed: Vec<String>,
     pub tile_height_pt: u16,
     pub show_settings_dialog: bool,
     pub settings_tab: usize,
@@ -66,9 +69,31 @@ impl ViewerUiPrefs {
             anti_aliasing: to_kit_aa(cfg.appearance.anti_aliasing),
             window_width: ui_state.window_width.clamp(480, 7680),
             window_height: ui_state.window_height.clamp(360, 4320),
-            // Panel visibility is session-only; never restore closed/open panels across restarts.
-            show_inspector: false,
-            show_filmstrip: cfg.filmstrip.default_visible,
+            show_inspector: if cfg.window.remember_ui_state {
+                ui_state.show_inspector
+            } else {
+                false
+            },
+            show_filmstrip: if cfg.window.remember_ui_state {
+                ui_state.show_filmstrip
+            } else {
+                cfg.filmstrip.default_visible
+            },
+            show_color_panel: if cfg.window.remember_ui_state {
+                ui_state.show_color_panel
+            } else {
+                false
+            },
+            sidebar_order: if cfg.window.remember_ui_state {
+                ui_state.sidebar_order.clone()
+            } else {
+                Vec::new()
+            },
+            sidebar_collapsed: if cfg.window.remember_ui_state {
+                ui_state.sidebar_collapsed.clone()
+            } else {
+                Vec::new()
+            },
             tile_height_pt: cfg.filmstrip.tile_height_pt.clamp(64, 180),
             show_settings_dialog: false,
             settings_tab: 0,
@@ -94,15 +119,33 @@ impl ViewerUiPrefs {
         Self::from_config_and_state(cfg, &ui_state)
     }
 
-    pub fn save_ui_state(&self, ui_state_path: &Path) {
-        let state = ViewerUiState {
-            window_width: self.window_width,
-            window_height: self.window_height,
-            show_inspector: false,
-            show_filmstrip: false,
-            last_monitor_w_pt: self.last_monitor_w_pt,
-            last_monitor_h_pt: self.last_monitor_h_pt,
-            last_native_ppp_milli: self.last_native_ppp_milli,
+    pub fn save_ui_state(&self, ui_state_path: &Path, remember_ui_state: bool) {
+        let state = if remember_ui_state {
+            ViewerUiState {
+                window_width: self.window_width,
+                window_height: self.window_height,
+                show_inspector: self.show_inspector,
+                show_filmstrip: self.show_filmstrip,
+                show_color_panel: self.show_color_panel,
+                sidebar_order: self.sidebar_order.clone(),
+                sidebar_collapsed: self.sidebar_collapsed.clone(),
+                last_monitor_w_pt: self.last_monitor_w_pt,
+                last_monitor_h_pt: self.last_monitor_h_pt,
+                last_native_ppp_milli: self.last_native_ppp_milli,
+            }
+        } else {
+            ViewerUiState {
+                window_width: self.window_width,
+                window_height: self.window_height,
+                show_inspector: false,
+                show_filmstrip: false,
+                show_color_panel: false,
+                sidebar_order: Vec::new(),
+                sidebar_collapsed: Vec::new(),
+                last_monitor_w_pt: self.last_monitor_w_pt,
+                last_monitor_h_pt: self.last_monitor_h_pt,
+                last_native_ppp_milli: self.last_native_ppp_milli,
+            }
         };
         save_viewer_ui_state(&state, ui_state_path);
     }

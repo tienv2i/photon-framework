@@ -9,9 +9,10 @@ pub mod custom;
 pub mod system;
 
 pub use custom::{
-    MenubarItemSpec, MenubarOutcome, PopupMenuEntry, PopupMenuItem, SettingsDialogResponse,
-    compute_context_menu_pos, compute_dialog_transition_rect, confirm_dialog, menubar_row,
-    modal_dialog, popover_window, popup_menu, settings_dialog,
+    MenubarItemSpec, MenubarOutcome, PopupMenuEntry, PopupMenuItem, PopupMenuOutcome,
+    SettingsDialogResponse, compute_context_menu_pos, compute_dialog_transition_rect,
+    confirm_dialog, menubar_row, modal_dialog, popover_window, popup_menu, popup_menu_with_rects,
+    settings_dialog,
 };
 pub use system::{
     ClipboardService, FileFilterSpec, PendingDialog, copy_file_to_dir, create_folder_safely,

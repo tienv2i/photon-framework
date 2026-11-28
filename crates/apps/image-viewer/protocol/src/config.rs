@@ -147,6 +147,8 @@ pub struct WindowConfig {
     pub fixed_width_pt: u32,
     #[serde(default = "default_window_h")]
     pub fixed_height_pt: u32,
+    #[serde(default = "default_true")]
+    pub remember_ui_state: bool,
 }
 
 impl Default for WindowConfig {
@@ -159,6 +161,7 @@ impl Default for WindowConfig {
             min_height_pt: default_min_window_h(),
             fixed_width_pt: default_window_w(),
             fixed_height_pt: default_window_h(),
+            remember_ui_state: true,
         }
     }
 }
@@ -502,6 +505,12 @@ pub struct ViewerUiState {
     pub show_inspector: bool,
     #[serde(default)]
     pub show_filmstrip: bool,
+    #[serde(default)]
+    pub show_color_panel: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sidebar_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sidebar_collapsed: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_monitor_w_pt: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -517,6 +526,9 @@ impl Default for ViewerUiState {
             window_height: default_window_h(),
             show_inspector: false,
             show_filmstrip: false,
+            show_color_panel: false,
+            sidebar_order: Vec::new(),
+            sidebar_collapsed: Vec::new(),
             last_monitor_w_pt: None,
             last_monitor_h_pt: None,
             last_native_ppp_milli: None,

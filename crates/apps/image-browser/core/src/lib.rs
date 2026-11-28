@@ -383,12 +383,25 @@ impl AppCore for BrowserCore {
                 Ok(())
             }
             BrowserCommand::RemoveFavorite { path } => {
-                self.state.favorites.retain(|p| p != path);
+                let norm = self
+                    .resolve_target_path(path)
+                    .to_string_lossy()
+                    .into_owned();
+                self.state.favorites.retain(|p| p != path && p != &norm);
                 self.notify_favorites_changed();
                 Ok(())
             }
             BrowserCommand::MoveFavorite { path, up } => {
-                if let Some(idx) = self.state.favorites.iter().position(|p| p == path) {
+                let norm = self
+                    .resolve_target_path(path)
+                    .to_string_lossy()
+                    .into_owned();
+                if let Some(idx) = self
+                    .state
+                    .favorites
+                    .iter()
+                    .position(|p| p == path || p == &norm)
+                {
                     if *up && idx > 0 {
                         self.state.favorites.swap(idx, idx - 1);
                         self.notify_favorites_changed();

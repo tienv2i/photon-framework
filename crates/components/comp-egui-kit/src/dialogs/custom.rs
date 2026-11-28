@@ -633,6 +633,14 @@ pub fn compute_context_menu_pos(
     Pos2::new(raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
 }
 
+/// Result of [`popup_menu_with_rects`], exposing both any clicked item ID and
+/// the exact screen-space rectangles of each menu item for semantic tracking.
+#[derive(Debug, Clone, Default)]
+pub struct PopupMenuOutcome {
+    pub clicked_id: Option<String>,
+    pub item_rects: Vec<(String, Rect)>,
+}
+
 /// Render a shared styled vertical popup/context menu with edge-aware coordinate flipping,
 /// scrollable fallback on small windows, and reserved right padding so scrollbars never cover
 /// shortcuts or labels. Returns the clicked item's `id` (`Some(String)`) when activated.
@@ -643,13 +651,25 @@ pub fn popup_menu(
     entries: &[PopupMenuEntry<'_>],
     open: &mut bool,
 ) -> Option<String> {
+    popup_menu_with_rects(ctx, id_salt, anchor_pos, entries, open).clicked_id
+}
+
+/// Variant of [`popup_menu`] that also returns each item row's rendered screen [`Rect`]
+/// (`item_rects`) alongside any clicked item ID so callers can register semantic nodes.
+pub fn popup_menu_with_rects(
+    ctx: &Context,
+    id_salt: &str,
+    anchor_pos: Pos2,
+    entries: &[PopupMenuEntry<'_>],
+    open: &mut bool,
+) -> PopupMenuOutcome {
     if !*open {
-        return None;
+        return PopupMenuOutcome::default();
     }
 
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         *open = false;
-        return None;
+        return PopupMenuOutcome::default();
     }
 
     let pal = active_palette(ctx);
@@ -726,99 +746,102 @@ pub fn popup_menu(
         .stroke(Stroke::new(1.0, pal.border_strong));
 
     let mut clicked_id: Option<String> = None;
-    let render_menu_body = |ui: &mut Ui, clicked_id: &mut Option<String>| {
-        Frame::NONE
-            .inner_margin(Margin {
-                left: 2,
-                right: scroll_right_pad.round() as i8,
-                top: 2,
-                bottom: 2,
-            })
-            .show(ui, |ui| {
-                let row_w = (inner_content_w - scroll_right_pad - 2.0).max(110.0);
-                for entry in entries {
-                    match entry {
-                        PopupMenuEntry::Separator => {
-                            let (sep_rect, _) =
-                                ui.allocate_exact_size(Vec2::new(row_w, sep_h), Sense::hover());
-                            let y = sep_rect.center().y;
-                            ui.painter().line_segment(
-                                [
-                                    Pos2::new(sep_rect.left() + 6.0, y),
-                                    Pos2::new(sep_rect.right() - 6.0, y),
-                                ],
-                                Stroke::new(1.0, pal.border),
-                            );
-                        }
-                        PopupMenuEntry::Item(it) => {
-                            let sense = if it.enabled {
-                                Sense::click()
-                            } else {
-                                Sense::hover()
-                            };
-                            let (row_rect, resp) =
-                                ui.allocate_exact_size(Vec2::new(row_w, row_h), sense);
-                            let hovered = it.enabled && resp.hovered();
-                            if hovered {
-                                ui.painter().rect_filled(
-                                    row_rect,
-                                    CornerRadius::same(DesignTokens::RADIUS_SM),
-                                    pal.bg_hover,
-                                );
-                            } else if it.active {
-                                ui.painter().rect_filled(
-                                    row_rect,
-                                    CornerRadius::same(DesignTokens::RADIUS_SM),
-                                    pal.bg_selected,
+    let mut item_rects: Vec<(String, Rect)> = Vec::new();
+    let render_menu_body =
+        |ui: &mut Ui, clicked_id: &mut Option<String>, item_rects: &mut Vec<(String, Rect)>| {
+            Frame::NONE
+                .inner_margin(Margin {
+                    left: 2,
+                    right: scroll_right_pad.round() as i8,
+                    top: 2,
+                    bottom: 2,
+                })
+                .show(ui, |ui| {
+                    let row_w = (inner_content_w - scroll_right_pad - 2.0).max(110.0);
+                    for entry in entries {
+                        match entry {
+                            PopupMenuEntry::Separator => {
+                                let (sep_rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(row_w, sep_h), Sense::hover());
+                                let y = sep_rect.center().y;
+                                ui.painter().line_segment(
+                                    [
+                                        Pos2::new(sep_rect.left() + 6.0, y),
+                                        Pos2::new(sep_rect.right() - 6.0, y),
+                                    ],
+                                    Stroke::new(1.0, pal.border),
                                 );
                             }
+                            PopupMenuEntry::Item(it) => {
+                                let sense = if it.enabled {
+                                    Sense::click()
+                                } else {
+                                    Sense::hover()
+                                };
+                                let (row_rect, resp) =
+                                    ui.allocate_exact_size(Vec2::new(row_w, row_h), sense);
+                                item_rects.push((it.id.to_owned(), row_rect));
+                                let hovered = it.enabled && resp.hovered();
+                                if hovered {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        CornerRadius::same(DesignTokens::RADIUS_SM),
+                                        pal.bg_hover,
+                                    );
+                                } else if it.active {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        CornerRadius::same(DesignTokens::RADIUS_SM),
+                                        pal.bg_selected,
+                                    );
+                                }
 
-                            let fg = if !it.enabled {
-                                pal.text_muted.gamma_multiply(0.55)
-                            } else if it.danger {
-                                pal.danger
-                            } else if it.active || hovered {
-                                pal.text_primary
-                            } else {
-                                pal.text_secondary
-                            };
-                            let mut x = row_rect.left() + 8.0;
-                            if let Some(icon) = it.icon {
-                                let ic_rect = Rect::from_min_size(
-                                    Pos2::new(x, row_rect.center().y - 7.0),
-                                    Vec2::splat(14.0),
-                                );
-                                paint_icon(ui.painter(), ic_rect, icon, fg);
-                            }
-                            x += 20.0;
-                            ui.painter().text(
-                                Pos2::new(x, row_rect.center().y),
-                                Align2::LEFT_CENTER,
-                                it.label,
-                                font_id.clone(),
-                                fg,
-                            );
-                            if !it.shortcut.is_empty() {
+                                let fg = if !it.enabled {
+                                    pal.text_muted.gamma_multiply(0.55)
+                                } else if it.danger {
+                                    pal.danger
+                                } else if it.active || hovered {
+                                    pal.text_primary
+                                } else {
+                                    pal.text_secondary
+                                };
+                                let mut x = row_rect.left() + 8.0;
+                                if let Some(icon) = it.icon {
+                                    let ic_rect = Rect::from_min_size(
+                                        Pos2::new(x, row_rect.center().y - 7.0),
+                                        Vec2::splat(14.0),
+                                    );
+                                    paint_icon(ui.painter(), ic_rect, icon, fg);
+                                }
+                                x += 20.0;
                                 ui.painter().text(
-                                    Pos2::new(row_rect.right() - 8.0, row_rect.center().y),
-                                    Align2::RIGHT_CENTER,
-                                    it.shortcut,
-                                    shortcut_font.clone(),
-                                    if it.enabled {
-                                        pal.text_muted
-                                    } else {
-                                        pal.text_muted.gamma_multiply(0.5)
-                                    },
+                                    Pos2::new(x, row_rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    it.label,
+                                    font_id.clone(),
+                                    fg,
                                 );
-                            }
-                            if it.enabled && resp.clicked() {
-                                *clicked_id = Some(it.id.to_owned());
+                                if !it.shortcut.is_empty() {
+                                    ui.painter().text(
+                                        Pos2::new(row_rect.right() - 8.0, row_rect.center().y),
+                                        Align2::RIGHT_CENTER,
+                                        it.shortcut,
+                                        shortcut_font.clone(),
+                                        if it.enabled {
+                                            pal.text_muted
+                                        } else {
+                                            pal.text_muted.gamma_multiply(0.5)
+                                        },
+                                    );
+                                }
+                                if it.enabled && resp.clicked() {
+                                    *clicked_id = Some(it.id.to_owned());
+                                }
                             }
                         }
                     }
-                }
-            });
-    };
+                });
+        };
 
     let area_resp = egui::Area::new(egui::Id::unique(("photon_popup_menu", id_salt)))
         .order(Order::Tooltip)
@@ -834,17 +857,20 @@ pub fn popup_menu(
                         .max_height(max_scroll_h)
                         .min_scrolled_height(max_scroll_h)
                         .show(ui, |ui| {
-                            render_menu_body(ui, &mut clicked_id);
+                            render_menu_body(ui, &mut clicked_id, &mut item_rects);
                         });
                 } else {
-                    render_menu_body(ui, &mut clicked_id);
+                    render_menu_body(ui, &mut clicked_id, &mut item_rects);
                 }
             });
         });
 
     if clicked_id.is_some() {
         *open = false;
-        return clicked_id;
+        return PopupMenuOutcome {
+            clicked_id,
+            item_rects,
+        };
     }
 
     let menu_rect = area_resp.response.rect;
@@ -865,7 +891,10 @@ pub fn popup_menu(
         *open = false;
     }
 
-    None
+    PopupMenuOutcome {
+        clicked_id: None,
+        item_rects,
+    }
 }
 
 /// Specification for a top-level menu bar trigger (`File`, `Edit`, `View`, `Window`, `Help`).

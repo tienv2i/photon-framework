@@ -188,6 +188,21 @@ impl SidebarDockState {
     pub fn set_dragging_id(&mut self, id: Option<&str>) {
         self.dragging_id = id.map(ToOwned::to_owned);
     }
+
+    pub fn order_snapshot(&self) -> Vec<String> {
+        self.order.clone()
+    }
+
+    pub fn collapsed_snapshot(&self) -> Vec<String> {
+        self.collapsed.iter().cloned().collect()
+    }
+
+    pub fn restore_session(&mut self, order: &[String], collapsed: &[String]) {
+        if !order.is_empty() {
+            self.order = order.to_vec();
+        }
+        self.collapsed = collapsed.iter().cloned().collect();
+    }
 }
 
 /// Interaction output returned by [`sidebar_panel`].
@@ -197,6 +212,7 @@ pub struct SidebarPanelOutcome {
     pub pin_clicked: bool,
     pub options_clicked: bool,
     pub options_anchor: Option<Pos2>,
+    pub options_rect: Option<Rect>,
     pub move_delta: isize,
     pub header_rect: Rect,
     pub header_drag_started: bool,
@@ -206,14 +222,66 @@ pub struct SidebarPanelOutcome {
 }
 
 /// Descriptor for a single panel inside [`sidebar_container`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct SidebarPanelSpec<'a> {
     pub id: &'a str,
     pub title: &'a str,
     pub icon: Option<Icon>,
     pub has_options: bool,
+    pub options_text: Option<&'a str>,
+    pub options_active: bool,
+    pub options_tooltip: Option<&'a str>,
     pub pinned: bool,
     pub max_height_pt: Option<f32>,
+}
+
+fn header_micro_text_btn(
+    ui: &mut Ui,
+    label: &str,
+    active: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> Response {
+    let pal = active_palette(ui.ctx());
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), sense);
+    if ui.is_rect_visible(rect) {
+        if enabled && resp.is_pointer_button_down_on() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(4), pal.bg_pressed);
+        } else if enabled && resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(4), pal.bg_hover);
+        } else if active {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(4), pal.bg_selected);
+        }
+        let fg = if !enabled {
+            pal.text_muted.gamma_multiply(0.35)
+        } else if active {
+            pal.accent
+        } else if resp.hovered() {
+            pal.text_primary
+        } else {
+            pal.text_secondary
+        };
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::monospace(12.5),
+            fg,
+        );
+    }
+    if enabled && !tooltip.is_empty() {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
+    }
 }
 
 fn header_micro_btn(
@@ -388,6 +456,7 @@ pub fn sidebar_panel(
     let pin_clicked = false;
     let mut options_clicked = false;
     let mut options_anchor: Option<Pos2> = None;
+    let mut options_rect: Option<Rect> = None;
     let mut move_delta: isize = 0;
     let mut header_rect = Rect::NOTHING;
     let mut header_drag_started = false;
@@ -442,15 +511,21 @@ pub fn sidebar_panel(
                         close_clicked = true;
                     }
 
-                    // Conditional Options button: ONLY shown when `spec.has_options == true`!
+                    // Conditional Options / Header Action button: ONLY shown when `spec.has_options == true`!
                     if spec.has_options {
-                        let opt_btn = header_micro_btn(
-                            ui,
-                            Icon::MoreHorizontal,
-                            false,
-                            true,
-                            "Panel options",
-                        );
+                        let tip = spec.options_tooltip.unwrap_or("Panel options");
+                        let opt_btn = if let Some(txt) = spec.options_text {
+                            header_micro_text_btn(ui, txt, spec.options_active, true, tip)
+                        } else {
+                            header_micro_btn(
+                                ui,
+                                Icon::MoreHorizontal,
+                                spec.options_active,
+                                true,
+                                tip,
+                            )
+                        };
+                        options_rect = Some(opt_btn.rect);
                         if opt_btn.clicked() {
                             options_clicked = true;
                             options_anchor =
@@ -575,6 +650,7 @@ pub fn sidebar_panel(
         pin_clicked,
         options_clicked,
         options_anchor,
+        options_rect,
         move_delta,
         header_rect,
         header_drag_started,
@@ -630,6 +706,7 @@ mod tests {
                         has_options: false,
                         pinned: true,
                         max_height_pt: Some(120.0),
+                        ..Default::default()
                     },
                     &mut collapsed,
                     false,
@@ -653,6 +730,7 @@ mod tests {
                         has_options: true,
                         pinned: false,
                         max_height_pt: None,
+                        ..Default::default()
                     },
                     &mut collapsed,
                     false,

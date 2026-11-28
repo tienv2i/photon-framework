@@ -18,6 +18,8 @@ pub enum BrowserMenuKind {
     Window,
     Help,
     Sort,
+    HeaderOverflow,
+    Workspace,
 }
 
 #[derive(Debug, Clone)]

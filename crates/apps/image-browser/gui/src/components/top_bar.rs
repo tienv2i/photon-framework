@@ -10,7 +10,7 @@ use browser_protocol::{
 use comp_dir_scan::browser::{ThumbSize, step_thumb_size};
 use comp_egui_kit::{
     Icon, MenubarItemSpec, PopupMenuEntry, PopupMenuItem, active_palette, menubar_row, popup_menu,
-    toolbar_icon_button, toolbar_separator_sized,
+    popup_menu_with_rects, toolbar_icon_button, toolbar_separator_sized,
 };
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use egui::{
@@ -27,6 +27,7 @@ const TOOLBAR_SEP_H: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuickAction {
+    OpenFolder,
     Copy,
     Paste,
     Rename,
@@ -42,13 +43,14 @@ const MENU_SPECS: [(BrowserMenuKind, &str, &str); 5] = [
     (BrowserMenuKind::Help, "menu-help", "Help"),
 ];
 
-// Progressive overflow demotion when window shrinks ultra narrow (< ~580pt).
-const QUICK_DEMOTION_ORDER: [QuickAction; 5] = [
+// Progressive overflow demotion when window shrinks ultra narrow (`OpenFolder` demoted last).
+const QUICK_DEMOTION_ORDER: [QuickAction; 6] = [
     QuickAction::Refresh,
     QuickAction::Trash,
     QuickAction::Rename,
     QuickAction::Paste,
     QuickAction::Copy,
+    QuickAction::OpenFolder,
 ];
 
 fn to_scan_thumb(sz: BrowserThumbSize) -> ThumbSize {
@@ -76,6 +78,12 @@ fn quick_meta(act: QuickAction, state: &BrowserState) -> (Icon, &'static str, &'
     let has_sel = !state.selection.is_empty();
     let single_sel = state.selection.len() == 1;
     match act {
+        QuickAction::OpenFolder => (
+            Icon::FolderOpen,
+            "btn-open-folder",
+            "Open Folder (Ctrl+O)",
+            true,
+        ),
         QuickAction::Copy => (Icon::Copy, "btn-copy", "Copy (Ctrl+C)", has_sel),
         QuickAction::Paste => (Icon::Paste, "btn-paste", "Paste (Ctrl+V)", has_folder),
         QuickAction::Rename => (Icon::Rename, "btn-rename", "Rename (F2)", single_sel),
@@ -91,6 +99,7 @@ fn quick_meta(act: QuickAction, state: &BrowserState) -> (Icon, &'static str, &'
 
 fn quick_to_intent(act: QuickAction, state: &BrowserState, intents: &mut Vec<BrowserUiIntent>) {
     match act {
+        QuickAction::OpenFolder => intents.push(BrowserUiIntent::OpenFolderDialogRequested),
         QuickAction::Copy => {
             if !state.selection.is_empty() {
                 intents.push(BrowserUiIntent::CopyFilesRequested(state.selection.clone()));
@@ -133,6 +142,7 @@ fn render_top_bar_inner(
     semantics: &mut SemanticCollector,
     intents: &mut Vec<BrowserUiIntent>,
     menu_anchor: &mut Option<Pos2>,
+    workspace_anchor: &mut Option<Pos2>,
     overflow_anchor: &mut Option<Pos2>,
     overflow_actions: &mut Vec<QuickAction>,
 ) {
@@ -146,6 +156,7 @@ fn render_top_bar_inner(
     let avail_for_quick = (row_w - menu_est_w - right_w - 24.0).max(0.0);
     for k in 0..=QUICK_DEMOTION_ORDER.len() {
         let hidden = &QUICK_DEMOTION_ORDER[..k];
+        let g0 = usize::from(!hidden.contains(&QuickAction::OpenFolder));
         let g1 = [QuickAction::Copy, QuickAction::Paste]
             .iter()
             .filter(|a| !hidden.contains(a))
@@ -158,9 +169,11 @@ fn render_top_bar_inner(
             .iter()
             .filter(|a| !hidden.contains(a))
             .count();
-        let groups_present = usize::from(g1 > 0) + usize::from(g2 > 0) + usize::from(g3 > 0);
+        let groups_present =
+            usize::from(g0 > 0) + usize::from(g1 > 0) + usize::from(g2 > 0) + usize::from(g3 > 0);
         let seps = groups_present + usize::from(k > 0);
-        let qw = group_width(g1)
+        let qw = group_width(g0)
+            + group_width(g1)
             + group_width(g2)
             + group_width(g3)
             + (seps as f32) * (TOOLBAR_SEP_W + TOOLBAR_GAP * 2.0)
@@ -236,6 +249,10 @@ fn render_top_bar_inner(
             *menu_anchor = Some(Pos2::new(r.left(), r.bottom() + 4.0));
         }
 
+        let g0: Vec<QuickAction> = [QuickAction::OpenFolder]
+            .into_iter()
+            .filter(|a| !hidden.contains(a))
+            .collect();
         let g1: Vec<QuickAction> = [QuickAction::Copy, QuickAction::Paste]
             .into_iter()
             .filter(|a| !hidden.contains(a))
@@ -250,7 +267,7 @@ fn render_top_bar_inner(
             .collect();
 
         ui.spacing_mut().item_spacing.x = TOOLBAR_GAP;
-        for grp in [&g1, &g2, &g3] {
+        for grp in [&g0, &g1, &g2, &g3] {
             if grp.is_empty() {
                 continue;
             }
@@ -292,7 +309,7 @@ fn render_top_bar_inner(
         }
     }
 
-    // Far Right: Settings
+    // Far Right: Workspace & Settings
     let right_rect = Rect::from_min_size(
         Pos2::new(row_rect.left() + row_w - right_w, row_rect.top()),
         Vec2::new(right_w, row_h),
@@ -305,24 +322,34 @@ fn render_top_bar_inner(
     {
         let ui = &mut right_ui;
         ui.spacing_mut().item_spacing.x = TOOLBAR_GAP;
+        let was_ws_open = *active_menu == Some(BrowserMenuKind::Workspace);
+        let ws_active = was_ws_open || prefs.show_settings_dialog;
         let settings_r = toolbar_icon_button(
             ui,
             Icon::Settings,
-            prefs.show_settings_dialog,
+            ws_active,
             true,
-            "Settings (Ctrl+,)",
+            "Workspace & Settings",
             TOOLBAR_BTN_SIZE,
         );
+        *workspace_anchor = Some(Pos2::new(
+            settings_r.rect.left(),
+            settings_r.rect.bottom() + 4.0,
+        ));
         if settings_r.clicked() {
-            *active_menu = None;
-            intents.push(BrowserUiIntent::OpenSettings);
+            *overflow_open = false;
+            *active_menu = if was_ws_open {
+                None
+            } else {
+                Some(BrowserMenuKind::Workspace)
+            };
         }
         semantics.record_response(
             "btn-settings",
             "button",
-            "Settings (Ctrl+,)",
+            "Workspace & Settings",
             &settings_r,
-            prefs.show_settings_dialog,
+            ws_active,
             None,
         );
     }
@@ -344,6 +371,7 @@ pub fn render_top_bar(
     let mut intents = Vec::new();
     let pal = active_palette(ctx);
     let mut menu_anchor: Option<Pos2> = None;
+    let mut workspace_anchor: Option<Pos2> = None;
     let mut overflow_anchor: Option<Pos2> = None;
     let mut overflow_actions: Vec<QuickAction> = Vec::new();
 
@@ -367,6 +395,7 @@ pub fn render_top_bar(
                     semantics,
                     &mut intents,
                     &mut menu_anchor,
+                    &mut workspace_anchor,
                     &mut overflow_anchor,
                     &mut overflow_actions,
                 );
@@ -382,7 +411,9 @@ pub fn render_top_bar(
     } else {
         let hover_near_top = ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| p.y <= 46.0));
         let show = hover_near_top
-            || (*active_menu).is_some_and(|m| m != BrowserMenuKind::Sort)
+            || (*active_menu).is_some_and(|m| {
+                m != BrowserMenuKind::Sort && m != BrowserMenuKind::HeaderOverflow
+            })
             || *overflow_open;
         if show {
             let content_rect = ctx.content_rect();
@@ -408,6 +439,7 @@ pub fn render_top_bar(
                                 semantics,
                                 &mut intents,
                                 &mut menu_anchor,
+                                &mut workspace_anchor,
                                 &mut overflow_anchor,
                                 &mut overflow_actions,
                             );
@@ -418,7 +450,10 @@ pub fn render_top_bar(
 
     // Active Menu Bar Popup (`File`, `Edit`, `View`, `Window`, `Help`)
     if let Some(kind) = *active_menu
-        && kind != BrowserMenuKind::Sort
+        && !matches!(
+            kind,
+            BrowserMenuKind::Sort | BrowserMenuKind::HeaderOverflow | BrowserMenuKind::Workspace
+        )
         && let Some(anchor) = menu_anchor
     {
         let menu_triggered_in_bar = *active_menu != prev_menu_before_bar;
@@ -500,6 +535,104 @@ pub fn render_top_bar(
             *active_menu = None;
             dispatch_sort_popup_id(&clicked_id, &mut intents);
         } else if !open {
+            *active_menu = None;
+        }
+    }
+
+    // Workspace & Settings Dropdown Menu (far right `Workspace & Settings` gear button)
+    if *active_menu == Some(BrowserMenuKind::Workspace)
+        && let Some(anchor) = workspace_anchor
+    {
+        let menu_triggered_in_bar = *active_menu != prev_menu_before_bar;
+        let ws_specs: [(&'static str, &'static str, &'static str, Icon, bool); 6] = [
+            (
+                "ws-panel-qa",
+                "Quick Access",
+                "",
+                Icon::Star,
+                prefs.show_quick_access,
+            ),
+            (
+                "ws-panel-explorer",
+                "Explorer",
+                "",
+                Icon::Folder,
+                prefs.show_explorer,
+            ),
+            (
+                "ws-panel-preview",
+                "Preview",
+                "",
+                Icon::ImageFile,
+                prefs.show_preview,
+            ),
+            (
+                "ws-panel-info",
+                "Info & Inspector",
+                "",
+                Icon::Info,
+                prefs.show_info,
+            ),
+            ("ws-reset-layout", "Reset Layout", "", Icon::Refresh, false),
+            (
+                "ws-open-settings",
+                "Settings…",
+                "Ctrl+,",
+                Icon::Settings,
+                prefs.show_settings_dialog,
+            ),
+        ];
+        let ws_item = |idx: usize| {
+            let (id, label, shortcut, icon, active) = ws_specs[idx];
+            PopupMenuEntry::Item(PopupMenuItem {
+                id,
+                label,
+                shortcut,
+                icon: Some(icon),
+                enabled: true,
+                danger: false,
+                active,
+            })
+        };
+        let entries = [
+            ws_item(0),
+            ws_item(1),
+            ws_item(2),
+            ws_item(3),
+            PopupMenuEntry::Separator,
+            ws_item(4),
+            PopupMenuEntry::Separator,
+            ws_item(5),
+        ];
+        let mut open = true;
+        let ws_out =
+            popup_menu_with_rects(ctx, "browser_workspace_popup", anchor, &entries, &mut open);
+        for (id, rect) in &ws_out.item_rects {
+            if let Some(&(_, label, _, _, active)) = ws_specs.iter().find(|&&(sid, ..)| sid == id) {
+                semantics.push(ViewportSemanticNode {
+                    id: id.clone(),
+                    role: "menuitem".to_owned(),
+                    label: label.to_owned(),
+                    rect: Some(*rect),
+                    enabled: true,
+                    selected: active,
+                    visible: true,
+                    value: None,
+                });
+            }
+        }
+        if let Some(clicked_id) = ws_out.clicked_id {
+            *active_menu = None;
+            match clicked_id.as_str() {
+                "ws-panel-qa" => intents.push(BrowserUiIntent::ToggleQuickAccessPanel),
+                "ws-panel-explorer" => intents.push(BrowserUiIntent::ToggleExplorerPanel),
+                "ws-panel-preview" => intents.push(BrowserUiIntent::TogglePreviewPanel),
+                "ws-panel-info" => intents.push(BrowserUiIntent::ToggleInfoPanel),
+                "ws-reset-layout" => intents.push(BrowserUiIntent::ResetLayoutRequested),
+                "ws-open-settings" => intents.push(BrowserUiIntent::OpenSettings),
+                _ => {}
+            }
+        } else if !open && !menu_triggered_in_bar {
             *active_menu = None;
         }
     }
@@ -877,7 +1010,9 @@ fn build_menubar_popup_entries(
             danger: false,
             active: false,
         })],
-        BrowserMenuKind::Sort => Vec::new(),
+        BrowserMenuKind::Sort | BrowserMenuKind::HeaderOverflow | BrowserMenuKind::Workspace => {
+            Vec::new()
+        }
     }
 }
 

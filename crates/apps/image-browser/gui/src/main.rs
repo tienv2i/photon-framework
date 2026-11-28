@@ -224,9 +224,18 @@ impl BrowserEguiApp {
         });
     }
 
-    fn apply_config_if_dirty(&mut self, ctx: &egui::Context) {
+    fn save_config_preserving_favorites(&mut self) {
         self.prefs.sync_to_config(&mut self.config);
+        // `BrowserCore` persists live Quick Access changes via `favorites_hook`. Keep GUI config
+        // synchronized with `state_rx.favorites` so saving settings/folder state never clobbers
+        // newly pinned, reordered, or removed Quick Access folders with the startup snapshot.
+        let live_favs = self.state_rx.borrow().favorites.clone();
+        self.config.browser.favorites = live_favs;
         let _ = save_browser_config(&self.config, &self.config_file_path);
+    }
+
+    fn apply_config_if_dirty(&mut self, ctx: &egui::Context) {
+        self.save_config_preserving_favorites();
         let policy = match self.prefs.font_choice {
             FontChoice::BuiltinNoto => FontSourcePolicy::BuiltinNotoOnly,
             other => {
@@ -316,7 +325,7 @@ impl BrowserEguiApp {
                     && self.config.browser.last_folder.as_deref() != Some(cur.as_str())
                 {
                     self.config.browser.last_folder = Some(cur.clone());
-                    let _ = save_browser_config(&self.config, &self.config_file_path);
+                    self.save_config_preserving_favorites();
                 }
                 self.sync_explorer_tree(state, false);
             }
@@ -1855,8 +1864,7 @@ impl eframe::App for BrowserEguiApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.prefs.sync_to_config(&mut self.config);
-        let _ = save_browser_config(&self.config, &self.config_file_path);
+        self.save_config_preserving_favorites();
         if self.config.browser.remember_ui_state {
             let state = self.state_rx.borrow().clone();
             let ui_st = self.prefs.to_persisted_ui_state(

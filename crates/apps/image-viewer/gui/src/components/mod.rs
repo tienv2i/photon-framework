@@ -33,6 +33,7 @@ pub enum ViewerUiIntent {
         target_item_id: Option<u64>,
     },
     ReaderOptionsClicked(Pos2),
+    WorkspaceMenuClicked(Pos2),
     ManhwaVisibleIndexChanged(usize),
     ManhwaScrollToIndex(usize),
     Domain(ViewerCommand),
@@ -41,6 +42,7 @@ pub enum ViewerUiIntent {
     ToggleColorPanel,
     ToggleAppearance,
     ToggleInspector,
+    ResetLayoutRequested,
     BackToBrowserRequested,
     QuitRequested,
 }

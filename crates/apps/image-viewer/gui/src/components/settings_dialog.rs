@@ -252,6 +252,11 @@ pub fn render_settings_dialog(
                     },
                 );
                 config.window.max_screen_pct = pct.round().clamp(50.0, 96.0) as u8;
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut config.window.remember_ui_state,
+                    "Save & restore UI state on close (panels, filmstrip & window)",
+                );
             }
             _ => {
                 section_heading(ui, "Storage I/O & Filmstrip");

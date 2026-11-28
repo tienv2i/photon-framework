@@ -197,16 +197,13 @@ def main() -> int:
                 "btn-refresh",
                 "btn-settings",
                 "btn-explorer-root-toggle",
-                "btn-open-folder",
                 "btn-parent-dir",
                 "btn-filter",
-                "btn-show-hidden",
-                "btn-sort",
-                "btn-view-grid",
-                "btn-view-list",
-                "btn-view-details",
             ):
                 assert req_id in by_id, f"missing toolbar/header node {req_id} in {sorted(by_id)}"
+            assert (
+                "btn-show-hidden" in by_id or "btn-header-overflow" in by_id
+            ), f"expected inline btn-show-hidden or collapsed btn-header-overflow in {sorted(by_id)}"
             assert "btn-fullscreen" not in by_id, "btn-fullscreen should be removed from browser top bar"
             assert (
                 by_id["menu-file"]["x"]
@@ -214,23 +211,35 @@ def main() -> int:
                 < by_id["menu-view"]["x"]
                 < by_id["menu-window"]["x"]
                 < by_id["menu-help"]["x"]
+                < by_id["btn-open-folder"]["x"]
                 < by_id["btn-copy"]["x"]
                 < by_id["btn-refresh"]["x"]
                 < by_id["btn-settings"]["x"]
-            ), f"unexpected top bar ordering: {by_id}"
+            ), f"unexpected top bar ordering (expected Open first in Quick Actions): {by_id}"
             assert (
-                by_id["btn-open-folder"]["x"]
-                < by_id["btn-parent-dir"]["x"]
-                and by_id["btn-open-folder"]["y"] - by_id["menu-file"]["y"] <= 46.0
-            ), f"unexpected address row ordering or excess gap under menu bar: {by_id}"
+                by_id["btn-parent-dir"]["y"] - by_id["menu-file"]["y"] <= 46.0
+                and abs(by_id["btn-parent-dir"]["y"] - by_id["btn-filter"]["y"]) <= 4.0
+            ), f"unexpected address row alignment or excess gap under menu bar: {by_id}"
             assert (
-                by_id["btn-filter"]["x"]
-                < by_id["btn-show-hidden"]["x"]
-                < by_id["btn-sort"]["x"]
-                < by_id["btn-view-grid"]["x"]
-                < by_id["btn-view-list"]["x"]
-                < by_id["btn-view-details"]["x"]
-            ), f"unexpected view controls ordering: {by_id}"
+                by_id["btn-explorer-root-toggle"]["height"] == 20.0
+                and by_id["btn-explorer-root-toggle"]["width"] == 20.0
+                and by_id["btn-explorer-root-toggle"]["x"] < by_id["btn-parent-dir"]["x"]
+            ), f"expected 20x20 `/` titlebar toggle inside Explorer header: {by_id['btn-explorer-root-toggle']}"
+            if "btn-show-hidden" in by_id and "btn-view-details" in by_id:
+                assert (
+                    by_id["btn-filter"]["x"]
+                    < by_id["btn-show-hidden"]["x"]
+                    < by_id["btn-sort"]["x"]
+                    < by_id["btn-view-grid"]["x"]
+                    < by_id["btn-view-list"]["x"]
+                    < by_id["btn-view-details"]["x"]
+                    and abs(by_id["btn-parent-dir"]["y"] - by_id["btn-view-details"]["y"]) <= 4.0
+                ), f"unexpected inline header controls ordering/alignment: {by_id}"
+            else:
+                assert (
+                    by_id["btn-filter"]["x"] < by_id["btn-header-overflow"]["x"]
+                    and abs(by_id["btn-parent-dir"]["y"] - by_id["btn-header-overflow"]["y"]) <= 4.0
+                ), f"unexpected overflow header controls ordering/alignment: {by_id}"
             assert "btn-toolbar-overflow" not in by_id, "unexpected toolbar overflow at default width"
 
             # Select first image so Preview & Info populate, wait briefly for async thumbnails + disk cache
@@ -294,7 +303,7 @@ def main() -> int:
             ctl(sb_gui, "gui", ["debug", "action", "--target-id", "btn-explorer-root-toggle", "--action", "click"])
             time.sleep(0.15)
 
-            # Back to Grid + Open Settings Modal screenshot
+            # Back to Grid + Open Workspace & Settings menu -> Settings Modal screenshot
             ctl(sb_gui, "gui", ["view-mode", "grid"])
             time.sleep(0.15)
             rc, act = ctl(
@@ -303,14 +312,47 @@ def main() -> int:
                 ["debug", "action", "--target-id", "btn-settings", "--action", "click"],
             )
             assert rc == 0, act
+            time.sleep(0.2)
+            rc_ws, tree_ws = ctl(sb_gui, "gui", ["debug", "ui-tree"])
+            assert rc_ws == 0, tree_ws
+            ws_ids = {n["id"] for n in tree_ws.get("nodes", [])}
+            for ws_req in (
+                "ws-panel-qa",
+                "ws-panel-explorer",
+                "ws-panel-preview",
+                "ws-panel-info",
+                "ws-reset-layout",
+                "ws-open-settings",
+            ):
+                assert ws_req in ws_ids, f"missing workspace popup entry {ws_req}: {sorted(ws_ids)}"
+
+            rc_open_s, act_s = ctl(
+                sb_gui,
+                "gui",
+                ["debug", "action", "--target-id", "ws-open-settings", "--action", "click"],
+            )
+            assert rc_open_s == 0, act_s
             time.sleep(0.3)
             rc_t, tree_dlg = ctl(sb_gui, "gui", ["debug", "ui-tree"])
             assert rc_t == 0, tree_dlg
             dlg_ids = {n["id"] for n in tree_dlg.get("nodes", [])}
-            assert "settings-dialog" in dlg_ids, f"settings-dialog missing after clicking btn-settings: {sorted(dlg_ids)}"
+            assert "settings-dialog" in dlg_ids, f"settings-dialog missing after clicking ws-open-settings: {sorted(dlg_ids)}"
             settings_shot = ARTIFACTS_DIR / "verified_phase7_browser_settings.png"
             rc, _ = ctl(sb_gui, "gui", ["debug", "screenshot", "--output", str(settings_shot)])
             assert rc == 0 and settings_shot.is_file()
+
+            # Pin Favorites_Album to Quick Access and verify it survives GUI exit & clean restart
+            fav_target = str((lib_dir / "Favorites_Album").resolve())
+            fav_scn = tmp / "pin_fav.json"
+            fav_scn.write_text(
+                json.dumps([{"step": "dispatch", "command": {"op": "add_favorite", "path": fav_target}}]),
+                encoding="utf-8",
+            )
+            rc_fav, out_fav = ctl(sb_gui, "gui", ["automation", "run", "--scenario", str(fav_scn)])
+            assert rc_fav == 0, out_fav
+            time.sleep(0.15)
+            rc_st, st_fav = ctl(sb_gui, "gui", ["query", "state"])
+            assert rc_st == 0 and fav_target in st_fav.get("favorites", []), st_fav
 
             # Verify disk cache files created cleanly inside sandbox cache dir
             disk_cache_files = list(sb_gui.rglob("*.phth"))
@@ -322,6 +364,32 @@ def main() -> int:
         finally:
             if gui_proc.poll() is None:
                 gui_proc.kill()
+
+        # Relaunch Browser GUI in same sandbox and confirm pinned Quick Access persisted across restart!
+        gui_proc2 = subprocess.Popen(
+            [
+                str(GUI_BIN),
+                "--profile",
+                "sandbox",
+                "--sandbox-dir",
+                str(sb_gui),
+                "--instance",
+                "gui2",
+                "--quiet-stderr",
+                str(lib_dir),
+            ]
+        )
+        try:
+            wait_socket(sb_gui, "gui2", gui_proc2, timeout_s=15.0, require_gui=True)
+            rc_st2, st_fav2 = ctl(sb_gui, "gui2", ["query", "state"])
+            assert rc_st2 == 0 and fav_target in st_fav2.get("favorites", []), (
+                f"Quick Access favorite did not persist across restart: {st_fav2}"
+            )
+            ctl(sb_gui, "gui2", ["quit"])
+            gui_proc2.wait(timeout=5)
+        finally:
+            if gui_proc2.poll() is None:
+                gui_proc2.kill()
 
         print(
             json.dumps(

@@ -22,8 +22,8 @@ use comp_egui_kit::{
     ActiveFontInfo, ClipboardService, DesignTokens, DpiController, FileFilterSpec, FontManager,
     Icon, PendingDialog, PopupMenuEntry, PopupMenuItem, SidebarDockState, SidebarPanelSpec,
     ThemeController, confirm_dialog, copy_file_to_dir, delete_file_permanently, move_file_to_dir,
-    move_to_trash, paint_modal_lock_scrim, poll_file_drop, popup_menu, sidebar_container,
-    sidebar_panel, sidebar_splitter,
+    move_to_trash, paint_modal_lock_scrim, poll_file_drop, popup_menu, popup_menu_with_rects,
+    sidebar_container, sidebar_panel, sidebar_splitter,
 };
 use comp_egui_viewport::{
     GenerationTextureCache, SemanticCollector, StartupWindowFitInput, TiledViewportPool,
@@ -183,6 +183,8 @@ struct ViewerEguiApp {
     toolbar_overflow_open: bool,
     reader_options_open: bool,
     reader_options_anchor: egui::Pos2,
+    workspace_menu_open: bool,
+    workspace_menu_anchor: egui::Pos2,
     canvas_context_menu_open: bool,
     canvas_context_anchor: egui::Pos2,
     context_target_path: Option<PathBuf>,
@@ -428,6 +430,7 @@ impl ViewerEguiApp {
                 } => {
                     self.toolbar_overflow_open = false;
                     self.reader_options_open = false;
+                    self.workspace_menu_open = false;
                     self.canvas_context_anchor = pos;
                     self.context_target_path = target_path
                         .as_deref()
@@ -437,9 +440,17 @@ impl ViewerEguiApp {
                 }
                 ViewerUiIntent::ReaderOptionsClicked(anchor) => {
                     self.toolbar_overflow_open = false;
+                    self.workspace_menu_open = false;
                     self.canvas_context_menu_open = false;
                     self.reader_options_anchor = anchor;
                     self.reader_options_open = !self.reader_options_open;
+                }
+                ViewerUiIntent::WorkspaceMenuClicked(anchor) => {
+                    self.toolbar_overflow_open = false;
+                    self.reader_options_open = false;
+                    self.canvas_context_menu_open = false;
+                    self.workspace_menu_anchor = anchor;
+                    self.workspace_menu_open = !self.workspace_menu_open;
                 }
                 ViewerUiIntent::ManhwaVisibleIndexChanged(index) => {
                     if self.state_rx.borrow().current_index != Some(index) {
@@ -480,6 +491,12 @@ impl ViewerEguiApp {
                 }
                 ViewerUiIntent::ToggleInspector => {
                     self.prefs.show_inspector = !self.prefs.show_inspector;
+                }
+                ViewerUiIntent::ResetLayoutRequested => {
+                    self.prefs.show_inspector = false;
+                    self.prefs.show_filmstrip = false;
+                    self.show_color_panel = false;
+                    self.sidebar_dock = SidebarDockState::new(&["inspector", "color_adjust"]);
                 }
                 ViewerUiIntent::BackToBrowserRequested => {
                     let parent = self
@@ -1104,7 +1121,10 @@ impl eframe::App for ViewerEguiApp {
                 self.prefs.last_monitor_w_pt = Some(mw);
                 self.prefs.last_monitor_h_pt = Some(mh);
                 self.prefs.last_native_ppp_milli = Some(ppp_milli);
-                self.prefs.save_ui_state(&self.paths.ui_state_file());
+                self.prefs.save_ui_state(
+                    &self.paths.ui_state_file(),
+                    self.config.window.remember_ui_state,
+                );
             }
         }
 
@@ -1235,6 +1255,7 @@ impl eframe::App for ViewerEguiApp {
             || (self.last_bottom_bar_visible && bottom_hovered)
             || self.toolbar_overflow_open
             || self.reader_options_open
+            || self.workspace_menu_open
             || self.canvas_context_menu_open;
 
         ui.add_enabled_ui(!ui_locked, |ui| {
@@ -1361,6 +1382,7 @@ impl eframe::App for ViewerEguiApp {
                                         has_options: false,
                                         pinned: is_pinned,
                                         max_height_pt,
+                                        ..Default::default()
                                     },
                                     &mut collapsed,
                                     can_up,
@@ -1388,6 +1410,7 @@ impl eframe::App for ViewerEguiApp {
                                         has_options: true,
                                         pinned: is_pinned,
                                         max_height_pt,
+                                        ..Default::default()
                                     },
                                     &mut collapsed,
                                     can_up,
@@ -1651,6 +1674,7 @@ impl eframe::App for ViewerEguiApp {
                 || top_hovered
                 || self.toolbar_overflow_open
                 || self.reader_options_open
+                || self.workspace_menu_open
                 || any_dialog_open;
             let bottom_visible = self.prefs.show_filmstrip || !img_overlaps_bot || bottom_hovered;
             if top_visible != self.last_top_bar_visible
@@ -1667,6 +1691,7 @@ impl eframe::App for ViewerEguiApp {
                 &self.prefs,
                 self.show_color_panel,
                 self.reader_options_open,
+                self.workspace_menu_open,
                 is_fullscreen_now,
                 any_dialog_open,
                 self.last_effective_pixel_scale,
@@ -1828,6 +1853,100 @@ impl eframe::App for ViewerEguiApp {
                     }
                 }
             }
+
+            if self.workspace_menu_open && !any_dialog_open {
+                let ws_specs: [(&'static str, &'static str, &'static str, Icon, bool); 5] = [
+                    (
+                        "ws-panel-inspector",
+                        "Image Inspector",
+                        "I",
+                        Icon::Info,
+                        self.prefs.show_inspector,
+                    ),
+                    (
+                        "ws-panel-color",
+                        "Color & Light",
+                        "A",
+                        Icon::ColorTune,
+                        self.show_color_panel,
+                    ),
+                    (
+                        "ws-panel-filmstrip",
+                        "Thumbnail Filmstrip",
+                        "F",
+                        Icon::Filmstrip,
+                        self.prefs.show_filmstrip,
+                    ),
+                    (
+                        "ws-reset-layout",
+                        "Reset Panel Layout",
+                        "",
+                        Icon::Refresh,
+                        false,
+                    ),
+                    (
+                        "ws-open-settings",
+                        "Settings…",
+                        "Ctrl+,",
+                        Icon::Settings,
+                        self.prefs.show_settings_dialog,
+                    ),
+                ];
+                let ws_item = |idx: usize| {
+                    let (id, label, shortcut, icon, active) = ws_specs[idx];
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id,
+                        label,
+                        shortcut,
+                        icon: Some(icon),
+                        enabled: true,
+                        danger: false,
+                        active,
+                    })
+                };
+                let ws_entries = [
+                    ws_item(0),
+                    ws_item(1),
+                    ws_item(2),
+                    PopupMenuEntry::Separator,
+                    ws_item(3),
+                    PopupMenuEntry::Separator,
+                    ws_item(4),
+                ];
+                let ws_out = popup_menu_with_rects(
+                    &ctx,
+                    "viewer_workspace_popup",
+                    self.workspace_menu_anchor,
+                    &ws_entries,
+                    &mut self.workspace_menu_open,
+                );
+                for (id, rect) in &ws_out.item_rects {
+                    if let Some(&(_, label, _, _, active)) =
+                        ws_specs.iter().find(|&&(sid, ..)| sid == id)
+                    {
+                        self.semantics.push(ViewportSemanticNode {
+                            id: id.clone(),
+                            role: "menuitem".to_owned(),
+                            label: label.to_owned(),
+                            rect: Some(*rect),
+                            enabled: true,
+                            selected: active,
+                            visible: true,
+                            value: None,
+                        });
+                    }
+                }
+                if let Some(clicked) = ws_out.clicked_id {
+                    match clicked.as_str() {
+                        "ws-panel-inspector" => intents.push(ViewerUiIntent::ToggleInspector),
+                        "ws-panel-color" => intents.push(ViewerUiIntent::ToggleColorPanel),
+                        "ws-panel-filmstrip" => intents.push(ViewerUiIntent::ToggleFilmstrip),
+                        "ws-reset-layout" => intents.push(ViewerUiIntent::ResetLayoutRequested),
+                        "ws-open-settings" => intents.push(ViewerUiIntent::ToggleAppearance),
+                        _ => {}
+                    }
+                }
+            }
         });
 
         // Shared Canvas Right-Click Context Menu
@@ -1938,6 +2057,7 @@ impl eframe::App for ViewerEguiApp {
             self.canvas_context_menu_open = false;
             self.toolbar_overflow_open = false;
             self.reader_options_open = false;
+            self.workspace_menu_open = false;
         } else {
             self.context_target_path = None;
             self.context_target_item_id = None;
@@ -2129,6 +2249,15 @@ impl eframe::App for ViewerEguiApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.prefs.window_width = self.last_window_size[0].clamp(480, 7680);
+        self.prefs.window_height = self.last_window_size[1].clamp(360, 4320);
+        self.prefs.show_color_panel = self.show_color_panel;
+        self.prefs.sidebar_order = self.sidebar_dock.order_snapshot();
+        self.prefs.sidebar_collapsed = self.sidebar_dock.collapsed_snapshot();
+        self.prefs.save_ui_state(
+            &self.paths.ui_state_file(),
+            self.config.window.remember_ui_state,
+        );
         self.thumb_coord.shutdown();
         self.thumb_textures.clear();
         self.tiled_pool.clear();
@@ -2439,6 +2568,13 @@ fn main() -> ExitCode {
                 &active_font.egui_family,
             );
 
+            let init_show_color_panel = initial_prefs.show_color_panel;
+            let mut init_sidebar_dock = SidebarDockState::new(&["inspector", "color_adjust"]);
+            init_sidebar_dock.restore_session(
+                &initial_prefs.sidebar_order,
+                &initial_prefs.sidebar_collapsed,
+            );
+
             Ok(Box::new(ViewerEguiApp {
                 rt_handle,
                 core: app_core,
@@ -2472,19 +2608,21 @@ fn main() -> ExitCode {
                 toolbar_overflow_open: false,
                 reader_options_open: false,
                 reader_options_anchor: egui::Pos2::ZERO,
+                workspace_menu_open: false,
+                workspace_menu_anchor: egui::Pos2::ZERO,
                 canvas_context_menu_open: false,
                 canvas_context_anchor: egui::Pos2::ZERO,
                 context_target_path: None,
                 context_target_item_id: None,
                 manhwa_scroll_to_idx: None,
                 status_notice: None,
-                show_color_panel: false,
+                show_color_panel: init_show_color_panel,
                 color_options_open: false,
                 color_options_anchor: egui::Pos2::ZERO,
                 color_params: ColorAdjustParams::default(),
                 color_revision: 0,
                 last_color_content_gen: 0,
-                sidebar_dock: SidebarDockState::new(&["inspector", "color_adjust"]),
+                sidebar_dock: init_sidebar_dock,
                 tex_cache: GenerationTextureCache::new(),
                 reader_tex_cache: ReaderTextureCache::default(),
                 tiled_pool: TiledViewportPool::new(gpu_tile_budget_bytes),

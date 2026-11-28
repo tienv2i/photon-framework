@@ -48,10 +48,11 @@ pub enum ToolbarAction {
     Settings,
 }
 
-// Progressive 1-by-1 demotion order (`Prev`, `Fullscreen`, `Next` NEVER enter overflow!).
+// Progressive 1-by-1 demotion order (`Prev`, `Fullscreen`, `Next` NEVER enter overflow;
+// `Inspector` demotes early while `BackToBrowser` stays protected near the end!).
 const DEMOTION_ORDER: [ToolbarAction; 20] = [
     ToolbarAction::ReaderOptions,
-    ToolbarAction::BackToBrowser,
+    ToolbarAction::Inspector,
     ToolbarAction::Refresh,
     ToolbarAction::FlipV,
     ToolbarAction::FlipH,
@@ -63,11 +64,11 @@ const DEMOTION_ORDER: [ToolbarAction; 20] = [
     ToolbarAction::ViewManhwa,
     ToolbarAction::ViewDual,
     ToolbarAction::ViewSingle,
-    ToolbarAction::Inspector,
     ToolbarAction::Filmstrip,
     ToolbarAction::FitWindow,
     ToolbarAction::ZoomOut,
     ToolbarAction::ZoomIn,
+    ToolbarAction::BackToBrowser,
     ToolbarAction::Open,
     ToolbarAction::Settings,
 ];
@@ -200,12 +201,14 @@ struct ActionMeta {
     value: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn describe_action(
     act: ToolbarAction,
     state: &ViewerState,
     prefs: &ViewerUiPrefs,
     show_color_panel: bool,
     reader_options_open: bool,
+    workspace_menu_open: bool,
     is_fullscreen: bool,
     dialog_open: bool,
 ) -> ActionMeta {
@@ -439,10 +442,10 @@ fn describe_action(
         },
         ToolbarAction::Settings => ActionMeta {
             semantic_id: "btn-appearance",
-            label: "Settings",
-            shortcut: "Ctrl+,",
+            label: "Workspace & Settings",
+            shortcut: "",
             icon: Icon::Settings,
-            active: prefs.show_settings_dialog,
+            active: workspace_menu_open || prefs.show_settings_dialog,
             enabled: true,
             value: None,
         },
@@ -516,7 +519,7 @@ fn emit_intent(
         ToolbarAction::ColorAdjust => intents.push(ViewerUiIntent::ToggleColorPanel),
         ToolbarAction::Inspector => intents.push(ViewerUiIntent::ToggleInspector),
         ToolbarAction::BackToBrowser => intents.push(ViewerUiIntent::BackToBrowserRequested),
-        ToolbarAction::Settings => intents.push(ViewerUiIntent::ToggleAppearance),
+        ToolbarAction::Settings => intents.push(ViewerUiIntent::WorkspaceMenuClicked(anchor_pos)),
     }
 }
 
@@ -528,6 +531,7 @@ fn render_toolbar_btn(
     prefs: &ViewerUiPrefs,
     show_color_panel: bool,
     reader_options_open: bool,
+    workspace_menu_open: bool,
     is_fullscreen: bool,
     dialog_open: bool,
     effective_pixel_scale: f32,
@@ -540,10 +544,15 @@ fn render_toolbar_btn(
         prefs,
         show_color_panel,
         reader_options_open,
+        workspace_menu_open,
         is_fullscreen,
         dialog_open,
     );
-    let tooltip = format!("{} ({})", meta.label, meta.shortcut);
+    let tooltip = if meta.shortcut.is_empty() {
+        meta.label.to_owned()
+    } else {
+        format!("{} ({})", meta.label, meta.shortcut)
+    };
     let resp = toolbar_icon_button(
         ui,
         meta.icon,
@@ -574,6 +583,7 @@ pub fn render_top_bar(
     prefs: &ViewerUiPrefs,
     show_color_panel: bool,
     reader_options_open: bool,
+    workspace_menu_open: bool,
     is_fullscreen: bool,
     dialog_open: bool,
     effective_pixel_scale: f32,
@@ -645,6 +655,7 @@ pub fn render_top_bar(
                                         prefs,
                                         show_color_panel,
                                         reader_options_open,
+                                        workspace_menu_open,
                                         is_fullscreen,
                                         dialog_open,
                                         effective_pixel_scale,
@@ -675,6 +686,7 @@ pub fn render_top_bar(
                                         prefs,
                                         show_color_panel,
                                         reader_options_open,
+                                        workspace_menu_open,
                                         is_fullscreen,
                                         dialog_open,
                                         effective_pixel_scale,
@@ -774,6 +786,7 @@ pub fn render_top_bar(
                                             prefs,
                                             show_color_panel,
                                             reader_options_open,
+                                            workspace_menu_open,
                                             is_fullscreen,
                                             dialog_open,
                                             effective_pixel_scale,
@@ -834,6 +847,7 @@ pub fn render_top_bar(
                         prefs,
                         show_color_panel,
                         reader_options_open,
+                        workspace_menu_open,
                         is_fullscreen,
                         dialog_open,
                     ),
@@ -909,5 +923,9 @@ mod tests {
             saw_partial,
             "must observe progressive 1-by-1 collapsing: {counts:?}"
         );
+        let k_mid = resolve_toolbar_overflow_count(480.0);
+        let hidden_mid = &DEMOTION_ORDER[..k_mid];
+        assert!(hidden_mid.contains(&ToolbarAction::Inspector));
+        assert!(!hidden_mid.contains(&ToolbarAction::BackToBrowser));
     }
 }
