@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 
 pub use config::{
     AppearanceConfig, BROWSER_CONFIG_VERSION, BrowserBehaviorConfig, BrowserCacheConfig,
-    BrowserConfig, BrowserQuickActionConfig, BrowserSortField, BrowserSortOrder, BrowserThumbSize,
-    BrowserViewMode, ConfigAntiAliasingMode, ConfigFontChoice, ConfigThemeMode, IoModeSetting,
-    StartupFolderMode, ThumbDiagnostics,
+    BrowserConfig, BrowserQuickActionConfig, BrowserQuickActionId, BrowserSortField,
+    BrowserSortOrder, BrowserThumbSize, BrowserViewMode, ConfigAntiAliasingMode, ConfigFontChoice,
+    ConfigThemeMode, IoModeSetting, StartupFolderMode, ThumbDiagnostics,
 };
 
 pub const BROWSER_APP_SLUG: &str = "photon-image-browser";

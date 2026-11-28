@@ -183,27 +183,72 @@ impl StartupFolderMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserQuickActionId {
+    OpenFolder,
+    Copy,
+    Paste,
+    Rename,
+    Trash,
+    Refresh,
+}
+
+impl BrowserQuickActionId {
+    pub const ALL: [Self; 6] = [
+        Self::OpenFolder,
+        Self::Copy,
+        Self::Paste,
+        Self::Rename,
+        Self::Trash,
+        Self::Refresh,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OpenFolder => "Open Folder (Ctrl+O)",
+            Self::Copy => "Copy (Ctrl+C)",
+            Self::Paste => "Paste (Ctrl+V)",
+            Self::Rename => "Rename (F2)",
+            Self::Trash => "Move to Trash (Del)",
+            Self::Refresh => "Refresh (F5)",
+        }
+    }
+}
+
+fn default_browser_quick_order() -> Vec<BrowserQuickActionId> {
+    BrowserQuickActionId::ALL.to_vec()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct BrowserQuickActionConfig {
-    pub show_open_folder: bool,
-    pub show_copy: bool,
-    pub show_paste: bool,
-    pub show_rename: bool,
-    pub show_trash: bool,
-    pub show_refresh: bool,
+    #[serde(default = "default_browser_quick_order")]
+    pub active: Vec<BrowserQuickActionId>,
 }
 
 impl Default for BrowserQuickActionConfig {
     fn default() -> Self {
         Self {
-            show_open_folder: true,
-            show_copy: true,
-            show_paste: true,
-            show_rename: true,
-            show_trash: true,
-            show_refresh: true,
+            active: default_browser_quick_order(),
         }
+    }
+}
+
+impl BrowserQuickActionConfig {
+    pub fn sanitized(mut self) -> Self {
+        let mut dedup = Vec::with_capacity(self.active.len());
+        for id in self.active.drain(..) {
+            if !dedup.contains(&id) {
+                dedup.push(id);
+            }
+        }
+        self.active = dedup;
+        self
+    }
+
+    pub fn contains(&self, id: BrowserQuickActionId) -> bool {
+        self.active.contains(&id)
     }
 }
 
@@ -351,6 +396,7 @@ impl BrowserConfig {
         self.cache.thumb_gpu_budget_mib = self.cache.thumb_gpu_budget_mib.clamp(16, 1024);
         self.cache.thumb_disk_budget_mib = self.cache.thumb_disk_budget_mib.clamp(16, 4096);
         self.cache.worker_threads = self.cache.worker_threads.clamp(1, 8);
+        self.quick_actions = self.quick_actions.sanitized();
         self
     }
 }

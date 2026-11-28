@@ -5,9 +5,11 @@
 //!   `popover_window`) styled with [`crate::PaletteTokens`] & [`crate::DesignTokens`] for
 //!   Settings, confirmations, and interactive tool sheets.
 
+pub mod color_picker;
 pub mod custom;
 pub mod system;
 
+pub use color_picker::{ColorPickerOutcome, color_picker_dialog};
 pub use custom::{
     MenubarItemSpec, MenubarOutcome, PopupMenuEntry, PopupMenuItem, PopupMenuOutcome,
     SettingsDialogResponse, compute_context_menu_pos, compute_dialog_transition_rect,

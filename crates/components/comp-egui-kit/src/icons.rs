@@ -13,6 +13,7 @@ use egui::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     ImageFile,
+    OpenFile,
     FolderOpen,
     Refresh,
     ChevronLeft,
@@ -48,6 +49,8 @@ pub enum Icon {
     Info,
     Pin,
     PinOff,
+    FloatPanel,
+    DockPanel,
     ViewGrid,
     ViewList,
     ViewTable,
@@ -76,8 +79,11 @@ impl Icon {
             Self::ImageFile => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>"##
             }
+            Self::OpenFile => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><circle cx="10" cy="12.5" r="1.5"/><path d="m20 17-2-2a2 2 0 0 0-2.8 0L9 21"/></svg>"##
+            }
             Self::FolderOpen => {
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-6h13l-1.5 8a2 2 0 0 1-2 1.5H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4l2 2h7"/></svg>"##
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>"##
             }
             Self::Refresh => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>"##
@@ -235,6 +241,12 @@ impl Icon {
             Self::Close => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>"##
             }
+            Self::FloatPanel => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>"##
+            }
+            Self::DockPanel => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/></svg>"##
+            }
         }
     }
 }
@@ -360,6 +372,42 @@ pub fn paint_icon_painter(painter: &Painter, rect: Rect, icon: Icon, color: Colo
             painter.line_segment([p2, p3], stroke);
             painter.line_segment([p3, p4], stroke);
             painter.line_segment([p4, p5], stroke);
+        }
+        Icon::OpenFile => {
+            let lx = r.left() + side * 0.20;
+            let rx = r.right() - side * 0.20;
+            let ty = r.top() + side * 0.12;
+            let by = r.bottom() - side * 0.12;
+            let fold = side * 0.22;
+            // Upright file outline with top-right folded dog-ear corner
+            painter.line_segment([Pos2::new(lx, by), Pos2::new(lx, ty)], stroke);
+            painter.line_segment([Pos2::new(lx, ty), Pos2::new(rx - fold, ty)], stroke);
+            painter.line_segment([Pos2::new(rx - fold, ty), Pos2::new(rx, ty + fold)], stroke);
+            painter.line_segment([Pos2::new(rx, ty + fold), Pos2::new(rx, by)], stroke);
+            painter.line_segment([Pos2::new(rx, by), Pos2::new(lx, by)], stroke);
+            painter.line_segment(
+                [Pos2::new(rx - fold, ty), Pos2::new(rx - fold, ty + fold)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(rx - fold, ty + fold), Pos2::new(rx, ty + fold)],
+                stroke,
+            );
+            // Photo mountain line inside sheet
+            painter.line_segment(
+                [
+                    Pos2::new(lx + side * 0.10, by - side * 0.14),
+                    Pos2::new(c.x - side * 0.02, c.y + side * 0.06),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - side * 0.02, c.y + side * 0.06),
+                    Pos2::new(rx - side * 0.10, by - side * 0.14),
+                ],
+                stroke,
+            );
         }
         Icon::ChevronLeft => {
             let dx = side * 0.18;
@@ -749,33 +797,54 @@ pub fn paint_icon_painter(painter: &Painter, rect: Rect, icon: Icon, color: Colo
             }
         }
         Icon::FolderOpen => {
-            let box_r = Rect::from_min_max(
-                Pos2::new(r.left() + side * 0.12, r.top() + side * 0.28),
-                Pos2::new(r.right() - side * 0.12, r.bottom() - side * 0.16),
+            let lx = r.left() + side * 0.12;
+            let rx = r.right() - side * 0.12;
+            let back_top = r.top() + side * 0.24;
+            let tab_top = r.top() + side * 0.16;
+            let bot = r.bottom() - side * 0.16;
+            let flap_top = c.y - side * 0.02;
+            // Back spine + folder tab + top edge
+            painter.line_segment([Pos2::new(lx, bot), Pos2::new(lx, tab_top)], stroke);
+            painter.line_segment(
+                [Pos2::new(lx, tab_top), Pos2::new(lx + side * 0.28, tab_top)],
+                stroke,
             );
-            let tab_top = r.top() + side * 0.18;
             painter.line_segment(
                 [
-                    Pos2::new(box_r.left(), box_r.top()),
-                    Pos2::new(box_r.left() + side * 0.06, tab_top),
+                    Pos2::new(lx + side * 0.28, tab_top),
+                    Pos2::new(lx + side * 0.36, back_top),
                 ],
                 stroke,
             );
             painter.line_segment(
                 [
-                    Pos2::new(box_r.left() + side * 0.06, tab_top),
-                    Pos2::new(box_r.left() + side * 0.34, tab_top),
+                    Pos2::new(lx + side * 0.36, back_top),
+                    Pos2::new(rx - side * 0.08, back_top),
                 ],
                 stroke,
             );
             painter.line_segment(
                 [
-                    Pos2::new(box_r.left() + side * 0.34, tab_top),
-                    Pos2::new(box_r.left() + side * 0.42, box_r.top()),
+                    Pos2::new(rx - side * 0.08, back_top),
+                    Pos2::new(rx - side * 0.08, flap_top),
                 ],
                 stroke,
             );
-            painter.rect_stroke(box_r, 2.0, stroke, egui::StrokeKind::Middle);
+            // Slanted open front flap
+            let flap_left = lx + side * 0.14;
+            painter.line_segment([Pos2::new(lx, bot), Pos2::new(flap_left, flap_top)], stroke);
+            painter.line_segment(
+                [Pos2::new(flap_left, flap_top), Pos2::new(rx, flap_top)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(rx, flap_top), Pos2::new(rx - side * 0.10, bot)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(rx - side * 0.10, bot), Pos2::new(lx, bot)],
+                stroke,
+            );
         }
         Icon::Filmstrip => {
             let box_r = Rect::from_min_max(
@@ -1247,6 +1316,32 @@ pub fn paint_icon_painter(painter: &Painter, rect: Rect, icon: Icon, color: Colo
                 stroke,
             );
         }
+        Icon::FloatPanel => {
+            let box_r = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.14, r.top() + side * 0.24),
+                Pos2::new(r.right() - side * 0.24, r.bottom() - side * 0.14),
+            );
+            painter.rect_stroke(box_r, 1.5, stroke, egui::StrokeKind::Middle);
+            let p_tr = Pos2::new(r.right() - side * 0.14, r.top() + side * 0.14);
+            painter.line_segment([c, p_tr], stroke);
+            painter.line_segment([p_tr, Pos2::new(p_tr.x - side * 0.22, p_tr.y)], stroke);
+            painter.line_segment([p_tr, Pos2::new(p_tr.x, p_tr.y + side * 0.22)], stroke);
+        }
+        Icon::DockPanel => {
+            let box_r = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.14, r.top() + side * 0.16),
+                Pos2::new(r.right() - side * 0.14, r.bottom() - side * 0.16),
+            );
+            painter.rect_stroke(box_r, 1.5, stroke, egui::StrokeKind::Middle);
+            let div_x = box_r.right() - box_r.width() * 0.34;
+            painter.line_segment(
+                [
+                    Pos2::new(div_x, box_r.top()),
+                    Pos2::new(div_x, box_r.bottom()),
+                ],
+                stroke,
+            );
+        }
     }
 }
 
@@ -1262,6 +1357,7 @@ mod tests {
         assert!(use_svg_icons(&ctx));
         let all = [
             Icon::ImageFile,
+            Icon::OpenFile,
             Icon::FolderOpen,
             Icon::Refresh,
             Icon::ChevronLeft,
@@ -1297,6 +1393,8 @@ mod tests {
             Icon::Info,
             Icon::Pin,
             Icon::PinOff,
+            Icon::FloatPanel,
+            Icon::DockPanel,
             Icon::ViewGrid,
             Icon::ViewList,
             Icon::ViewTable,

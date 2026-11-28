@@ -32,6 +32,14 @@ pub struct PendingDialog<T> {
     slot: Arc<Mutex<DialogSlot<T>>>,
 }
 
+impl<T> Clone for PendingDialog<T> {
+    fn clone(&self) -> Self {
+        Self {
+            slot: Arc::clone(&self.slot),
+        }
+    }
+}
+
 enum DialogSlot<T> {
     Idle,
     Running,
@@ -199,6 +207,336 @@ impl PendingDialog<Option<PathBuf>> {
             }
         })
     }
+}
+
+impl PendingDialog<Option<[u8; 3]>> {
+    /// Pick a single sRGB `[r, g, b]` color from the screen via XDG Desktop Portal (`PickColor`)
+    /// on Linux Wayland/X11 without blocking the GUI event loop.
+    pub fn pick_screen_color(&self, ctx: &Context) -> bool {
+        self.spawn_dialog(ctx.clone(), move || {
+            #[cfg(target_os = "linux")]
+            {
+                pick_screen_color_linux().ok().flatten()
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                None
+            }
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pick_screen_color_linux() -> Result<Option<[u8; 3]>, String> {
+    use std::ffi::{CStr, CString, c_char, c_double, c_int, c_uint, c_void};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DBusMessageIter {
+        _opaque: [u64; 16],
+    }
+    #[repr(C)]
+    struct DBusError {
+        name: *const c_char,
+        message: *const c_char,
+        bits: u32,
+        pad: *mut c_void,
+    }
+
+    type BusGetFn = unsafe extern "C" fn(c_int, *mut DBusError) -> *mut c_void;
+    type UnrefConnFn = unsafe extern "C" fn(*mut c_void);
+    type BusAddMatchFn = unsafe extern "C" fn(*mut c_void, *const c_char, *mut DBusError);
+    type BusRemMatchFn = unsafe extern "C" fn(*mut c_void, *const c_char, *mut DBusError);
+    type ConnFlushFn = unsafe extern "C" fn(*mut c_void);
+    type ConnRwDispatchFn = unsafe extern "C" fn(*mut c_void, c_int) -> c_uint;
+    type ConnPopMsgFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type MsgNewFn = unsafe extern "C" fn(
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+    ) -> *mut c_void;
+    type MsgUnrefFn = unsafe extern "C" fn(*mut c_void);
+    type MsgIsSignalFn = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_uint;
+    type MsgGetPathFn = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+    type IterInitAppendFn = unsafe extern "C" fn(*mut c_void, *mut DBusMessageIter);
+    type IterAppendBasicFn =
+        unsafe extern "C" fn(*mut DBusMessageIter, c_int, *const c_void) -> c_uint;
+    type IterOpenContFn = unsafe extern "C" fn(
+        *mut DBusMessageIter,
+        c_int,
+        *const c_char,
+        *mut DBusMessageIter,
+    ) -> c_uint;
+    type IterCloseContFn =
+        unsafe extern "C" fn(*mut DBusMessageIter, *mut DBusMessageIter) -> c_uint;
+    type IterInitReadFn = unsafe extern "C" fn(*mut c_void, *mut DBusMessageIter) -> c_uint;
+    type IterGetArgTypeFn = unsafe extern "C" fn(*mut DBusMessageIter) -> c_int;
+    type IterNextFn = unsafe extern "C" fn(*mut DBusMessageIter) -> c_uint;
+    type IterRecurseFn = unsafe extern "C" fn(*mut DBusMessageIter, *mut DBusMessageIter);
+    type IterGetBasicFn = unsafe extern "C" fn(*mut DBusMessageIter, *mut c_void);
+    type SendBlockFn =
+        unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, *mut DBusError) -> *mut c_void;
+    type ErrInitFn = unsafe extern "C" fn(*mut DBusError);
+    type ErrFreeFn = unsafe extern "C" fn(*mut DBusError);
+
+    const DBUS_BUS_SESSION: c_int = 0;
+    const DBUS_TYPE_UINT32: c_int = b'u' as c_int;
+    const DBUS_TYPE_DOUBLE: c_int = b'd' as c_int;
+    const DBUS_TYPE_STRING: c_int = b's' as c_int;
+    const DBUS_TYPE_OBJECT_PATH: c_int = b'o' as c_int;
+    const DBUS_TYPE_ARRAY: c_int = b'a' as c_int;
+    const DBUS_TYPE_VARIANT: c_int = b'v' as c_int;
+    const DBUS_TYPE_STRUCT: c_int = b'r' as c_int;
+    const DBUS_TYPE_DICT_ENTRY: c_int = b'e' as c_int;
+
+    let lib = unsafe {
+        libc::dlopen(
+            c"libdbus-1.so.3".as_ptr(),
+            libc::RTLD_LAZY | libc::RTLD_LOCAL,
+        )
+    };
+    if lib.is_null() {
+        return Err("libdbus-1.so.3 unavailable".to_owned());
+    }
+
+    macro_rules! load_sym {
+        ($sym:literal, $ty:ty) => {{
+            let ptr = unsafe { libc::dlsym(lib, concat!($sym, "\0").as_ptr() as *const c_char) };
+            if ptr.is_null() {
+                unsafe { libc::dlclose(lib) };
+                return Err(format!("missing libdbus symbol: {}", $sym));
+            }
+            unsafe { std::mem::transmute::<*mut c_void, $ty>(ptr) }
+        }};
+    }
+
+    let dbus_bus_get = load_sym!("dbus_bus_get", BusGetFn);
+    let dbus_conn_unref = load_sym!("dbus_connection_unref", UnrefConnFn);
+    let dbus_bus_add_match = load_sym!("dbus_bus_add_match", BusAddMatchFn);
+    let dbus_bus_remove_match = load_sym!("dbus_bus_remove_match", BusRemMatchFn);
+    let dbus_conn_flush = load_sym!("dbus_connection_flush", ConnFlushFn);
+    let dbus_conn_dispatch = load_sym!("dbus_connection_read_write_dispatch", ConnRwDispatchFn);
+    let dbus_conn_pop = load_sym!("dbus_connection_pop_message", ConnPopMsgFn);
+    let dbus_msg_new = load_sym!("dbus_message_new_method_call", MsgNewFn);
+    let dbus_msg_unref = load_sym!("dbus_message_unref", MsgUnrefFn);
+    let dbus_msg_is_signal = load_sym!("dbus_message_is_signal", MsgIsSignalFn);
+    let dbus_msg_get_path = load_sym!("dbus_message_get_path", MsgGetPathFn);
+    let dbus_iter_append_init = load_sym!("dbus_message_iter_init_append", IterInitAppendFn);
+    let dbus_iter_append_basic = load_sym!("dbus_message_iter_append_basic", IterAppendBasicFn);
+    let dbus_iter_open = load_sym!("dbus_message_iter_open_container", IterOpenContFn);
+    let dbus_iter_close = load_sym!("dbus_message_iter_close_container", IterCloseContFn);
+    let dbus_iter_init_read = load_sym!("dbus_message_iter_init", IterInitReadFn);
+    let dbus_iter_get_type = load_sym!("dbus_message_iter_get_arg_type", IterGetArgTypeFn);
+    let dbus_iter_next = load_sym!("dbus_message_iter_next", IterNextFn);
+    let dbus_iter_recurse = load_sym!("dbus_message_iter_recurse", IterRecurseFn);
+    let dbus_iter_get_basic = load_sym!("dbus_message_iter_get_basic", IterGetBasicFn);
+    let dbus_send_block = load_sym!("dbus_connection_send_with_reply_and_block", SendBlockFn);
+    let dbus_err_init = load_sym!("dbus_error_init", ErrInitFn);
+    let dbus_err_free = load_sym!("dbus_error_free", ErrFreeFn);
+
+    let mut err = DBusError {
+        name: std::ptr::null(),
+        message: std::ptr::null(),
+        bits: 0,
+        pad: std::ptr::null_mut(),
+    };
+    unsafe { dbus_err_init(&mut err) };
+
+    let conn = unsafe { dbus_bus_get(DBUS_BUS_SESSION, &mut err) };
+    if conn.is_null() {
+        unsafe {
+            dbus_err_free(&mut err);
+            libc::dlclose(lib);
+        }
+        return Err("cannot connect to D-Bus session".to_owned());
+    }
+
+    let match_rule = c"type='signal',interface='org.freedesktop.portal.Request',member='Response'";
+    unsafe {
+        dbus_bus_add_match(conn, match_rule.as_ptr(), &mut err);
+        dbus_conn_flush(conn);
+        dbus_err_free(&mut err);
+        dbus_err_init(&mut err);
+    }
+
+    let msg = unsafe {
+        dbus_msg_new(
+            c"org.freedesktop.portal.Desktop".as_ptr(),
+            c"/org/freedesktop/portal/desktop".as_ptr(),
+            c"org.freedesktop.portal.Screenshot".as_ptr(),
+            c"PickColor".as_ptr(),
+        )
+    };
+    if msg.is_null() {
+        unsafe {
+            dbus_bus_remove_match(conn, match_rule.as_ptr(), std::ptr::null_mut());
+            dbus_conn_unref(conn);
+            dbus_err_free(&mut err);
+            libc::dlclose(lib);
+        }
+        return Err("failed to allocate PickColor call".to_owned());
+    }
+
+    let mut iter = DBusMessageIter { _opaque: [0; 16] };
+    let mut arr_iter = DBusMessageIter { _opaque: [0; 16] };
+    let empty_ptr = c"".as_ptr();
+    unsafe {
+        dbus_iter_append_init(msg, &mut iter);
+        dbus_iter_append_basic(
+            &mut iter,
+            DBUS_TYPE_STRING,
+            (&raw const empty_ptr).cast::<c_void>(),
+        );
+        dbus_iter_open(&mut iter, DBUS_TYPE_ARRAY, c"{sv}".as_ptr(), &mut arr_iter);
+        dbus_iter_close(&mut iter, &mut arr_iter);
+    }
+
+    let reply = unsafe { dbus_send_block(conn, msg, 5_000, &mut err) };
+    unsafe { dbus_msg_unref(msg) };
+    if reply.is_null() {
+        unsafe {
+            dbus_bus_remove_match(conn, match_rule.as_ptr(), std::ptr::null_mut());
+            dbus_conn_unref(conn);
+            dbus_err_free(&mut err);
+            libc::dlclose(lib);
+        }
+        return Ok(None);
+    }
+
+    let mut handle_path: Option<String> = None;
+    let mut r_iter = DBusMessageIter { _opaque: [0; 16] };
+    if unsafe { dbus_iter_init_read(reply, &mut r_iter) } != 0
+        && unsafe { dbus_iter_get_type(&mut r_iter) } == DBUS_TYPE_OBJECT_PATH
+    {
+        let mut p: *const c_char = std::ptr::null();
+        unsafe { dbus_iter_get_basic(&mut r_iter, (&raw mut p).cast::<c_void>()) };
+        if !p.is_null() {
+            handle_path = Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
+        }
+    }
+    unsafe { dbus_msg_unref(reply) };
+
+    let mut picked: Option<[u8; 3]> = None;
+    if let Some(expected_handle) = handle_path {
+        let handle_c = CString::new(expected_handle).unwrap_or_default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        'wait: while std::time::Instant::now() < deadline {
+            if unsafe { dbus_conn_dispatch(conn, 100) } == 0 {
+                break;
+            }
+            loop {
+                let inc = unsafe { dbus_conn_pop(conn) };
+                if inc.is_null() {
+                    break;
+                }
+                let is_resp = unsafe {
+                    dbus_msg_is_signal(
+                        inc,
+                        c"org.freedesktop.portal.Request".as_ptr(),
+                        c"Response".as_ptr(),
+                    )
+                } != 0;
+                if is_resp {
+                    let p = unsafe { dbus_msg_get_path(inc) };
+                    let path_matches =
+                        !p.is_null() && unsafe { CStr::from_ptr(p) } == handle_c.as_c_str();
+                    if path_matches {
+                        let mut sig_iter = DBusMessageIter { _opaque: [0; 16] };
+                        if unsafe { dbus_iter_init_read(inc, &mut sig_iter) } != 0
+                            && unsafe { dbus_iter_get_type(&mut sig_iter) } == DBUS_TYPE_UINT32
+                        {
+                            let mut code: c_uint = 1;
+                            unsafe {
+                                dbus_iter_get_basic(&mut sig_iter, (&raw mut code).cast::<c_void>())
+                            };
+                            if code == 0
+                                && unsafe { dbus_iter_next(&mut sig_iter) } != 0
+                                && unsafe { dbus_iter_get_type(&mut sig_iter) } == DBUS_TYPE_ARRAY
+                            {
+                                let mut dict_arr = DBusMessageIter { _opaque: [0; 16] };
+                                unsafe { dbus_iter_recurse(&mut sig_iter, &mut dict_arr) };
+                                while unsafe { dbus_iter_get_type(&mut dict_arr) }
+                                    == DBUS_TYPE_DICT_ENTRY
+                                {
+                                    let mut entry = DBusMessageIter { _opaque: [0; 16] };
+                                    unsafe { dbus_iter_recurse(&mut dict_arr, &mut entry) };
+                                    if unsafe { dbus_iter_get_type(&mut entry) } == DBUS_TYPE_STRING
+                                    {
+                                        let mut kp: *const c_char = std::ptr::null();
+                                        unsafe {
+                                            dbus_iter_get_basic(
+                                                &mut entry,
+                                                (&raw mut kp).cast::<c_void>(),
+                                            )
+                                        };
+                                        let is_color = !kp.is_null()
+                                            && unsafe { CStr::from_ptr(kp) }.to_bytes() == b"color";
+                                        if is_color
+                                            && unsafe { dbus_iter_next(&mut entry) } != 0
+                                            && unsafe { dbus_iter_get_type(&mut entry) }
+                                                == DBUS_TYPE_VARIANT
+                                        {
+                                            let mut var_it = DBusMessageIter { _opaque: [0; 16] };
+                                            unsafe { dbus_iter_recurse(&mut entry, &mut var_it) };
+                                            if unsafe { dbus_iter_get_type(&mut var_it) }
+                                                == DBUS_TYPE_STRUCT
+                                            {
+                                                let mut st_it =
+                                                    DBusMessageIter { _opaque: [0; 16] };
+                                                unsafe {
+                                                    dbus_iter_recurse(&mut var_it, &mut st_it)
+                                                };
+                                                let mut vals = [0.0_f64; 3];
+                                                let mut count = 0usize;
+                                                while count < 3
+                                                    && unsafe { dbus_iter_get_type(&mut st_it) }
+                                                        == DBUS_TYPE_DOUBLE
+                                                {
+                                                    let mut d: c_double = 0.0;
+                                                    unsafe {
+                                                        dbus_iter_get_basic(
+                                                            &mut st_it,
+                                                            (&raw mut d).cast::<c_void>(),
+                                                        )
+                                                    };
+                                                    vals[count] = d;
+                                                    count += 1;
+                                                    let _ = unsafe { dbus_iter_next(&mut st_it) };
+                                                }
+                                                if count == 3 {
+                                                    picked = Some([
+                                                        (vals[0].clamp(0.0, 1.0) * 255.0).round()
+                                                            as u8,
+                                                        (vals[1].clamp(0.0, 1.0) * 255.0).round()
+                                                            as u8,
+                                                        (vals[2].clamp(0.0, 1.0) * 255.0).round()
+                                                            as u8,
+                                                    ]);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let _ = unsafe { dbus_iter_next(&mut dict_arr) };
+                                }
+                            }
+                        }
+                        unsafe { dbus_msg_unref(inc) };
+                        break 'wait;
+                    }
+                }
+                unsafe { dbus_msg_unref(inc) };
+            }
+        }
+    }
+
+    unsafe {
+        dbus_bus_remove_match(conn, match_rule.as_ptr(), std::ptr::null_mut());
+        dbus_conn_unref(conn);
+        dbus_err_free(&mut err);
+        libc::dlclose(lib);
+    }
+    Ok(picked)
 }
 
 impl PendingDialog<Result<(), String>> {

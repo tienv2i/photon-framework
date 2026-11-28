@@ -6,12 +6,12 @@
 
 use std::path::{Path, PathBuf};
 
-use comp_egui_kit::{ScaleState, active_palette};
+use comp_egui_kit::{DesignTokens, ScaleState, active_palette};
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use comp_image::quantize_thumbnail_bucket;
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, ScrollArea, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
+    Align2, Color32, CornerRadius, FontId, Frame, Id, Margin, Order, Pos2, Rect, ScrollArea, Sense,
+    Stroke, StrokeKind, Ui, Vec2,
 };
 use viewer_protocol::{LoadStatus, ViewerCommand, ViewerState};
 
@@ -35,9 +35,30 @@ pub struct FilmstripRenderCtx<'a> {
     pub state: &'a ViewerState,
     pub scale: &'a ScaleState,
     pub strip_height_pt: u16,
+    pub overlay: bool,
+    pub overlay_rect: Option<Rect>,
     pub coordinator: &'a mut ThumbnailCoordinator,
     pub tex_cache: &'a mut ThumbnailTextureCache,
     pub view_state: &'a mut FilmstripViewState,
+}
+
+pub fn filmstrip_overlay_rect(
+    screen_rect: Rect,
+    strip_height_pt: u16,
+    status_bar_visible: bool,
+) -> Rect {
+    let panel_h = f32::from(strip_height_pt.clamp(64, 180));
+    let bot_gap = if status_bar_visible {
+        DesignTokens::STATUSBAR_HEIGHT
+    } else {
+        0.0
+    };
+    let bottom_y = (screen_rect.bottom() - bot_gap).max(screen_rect.top());
+    let top_y = (bottom_y - panel_h).max(screen_rect.top() + DesignTokens::TOOLBAR_HEIGHT);
+    Rect::from_min_max(
+        Pos2::new(screen_rect.left(), top_y),
+        Pos2::new(screen_rect.right(), bottom_y),
+    )
 }
 
 pub fn render_filmstrip_panel(
@@ -50,6 +71,8 @@ pub fn render_filmstrip_panel(
         state,
         scale,
         strip_height_pt,
+        overlay,
+        overlay_rect,
         coordinator,
         tex_cache,
         view_state,
@@ -66,231 +89,254 @@ pub fn render_filmstrip_panel(
     let bucket_px = quantize_thumbnail_bucket(target_px);
     let main_loading = state.load_status == LoadStatus::Loading;
 
+    let fill = if overlay {
+        pal.bg_surface.gamma_multiply(0.92)
+    } else {
+        pal.bg_surface
+    };
     let frame = Frame::NONE
-        .fill(pal.bg_surface)
+        .fill(fill)
         .inner_margin(Margin::symmetric(8, 6))
         .stroke(Stroke::new(1.0, pal.border));
 
-    let panel_resp = egui::Panel::bottom("viewer_filmstrip")
-        .exact_size(panel_h)
-        .frame(frame)
-        .show(ui, |ui| {
-            let n = state.playlist.len();
-            if n == 0 {
-                view_state.last_viewport_range = [0, 0];
-                view_state.last_overscan_range = [0, 0];
-                view_state.last_ready_visible_count = 0;
-                view_state.last_visible_paths.clear();
-                coordinator.sync_demanded(state.collection_epoch, bucket_px, &[], main_loading);
-                ui.centered_and_justified(|ui| {
-                    ui.colored_label(pal.text_muted, "No images in current session");
-                });
-                return;
-            }
+    let mut render_body = |ui: &mut Ui| {
+        let n = state.playlist.len();
+        if n == 0 {
+            view_state.last_viewport_range = [0, 0];
+            view_state.last_overscan_range = [0, 0];
+            view_state.last_ready_visible_count = 0;
+            view_state.last_visible_paths.clear();
+            coordinator.sync_demanded(state.collection_epoch, bucket_px, &[], main_loading);
+            ui.centered_and_justified(|ui| {
+                ui.colored_label(pal.text_muted, "No images in current session");
+            });
+            return;
+        }
 
-            // Convert vertical mouse wheel inside the filmstrip into smooth horizontal scroll
-            // without affecting main-canvas zoom.
-            if ui.rect_contains_pointer(ui.max_rect()) {
-                let wheel_y = ctx.input(|i| i.smooth_scroll_delta.y);
-                if wheel_y.abs() > 0.1 {
-                    ui.scroll_with_delta_animation(
-                        Vec2::new(wheel_y, 0.0),
-                        egui::style::ScrollAnimation::none(),
-                    );
-                }
-            }
-
-            let scroll = ScrollArea::horizontal()
-                .id_salt(("viewer_filmstrip_scroll", state.collection_epoch))
-                .auto_shrink([false, false]);
-
-            scroll.show_viewport(ui, |ui, viewport| {
-                let total_w = (n as f32) * stride - TILE_SPACING;
-                let (strip_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(total_w.max(tile_w), tile_h), Sense::hover());
-
-                // Auto-scroll newly selected active image into view once per selection change
-                // (never forcing scroll every frame if the user scrolls manually afterwards).
-                if state.active_item_id != view_state.last_scrolled_item_id {
-                    view_state.last_scrolled_item_id = state.active_item_id;
-                    if let Some(sel_idx) = state.current_index
-                        && sel_idx < n
-                    {
-                        let sel_x0 = strip_rect.left() + (sel_idx as f32) * stride;
-                        let sel_rect = Rect::from_min_size(
-                            Pos2::new(sel_x0, strip_rect.top()),
-                            Vec2::new(tile_w, tile_h),
-                        );
-                        ui.scroll_to_rect(sel_rect, None);
-                    }
-                }
-
-                let first_vis = ((viewport.min.x / stride).floor().max(0.0) as usize).min(n);
-                let last_vis = (((viewport.max.x / stride).ceil().max(0.0) as usize) + 1).min(n);
-                let over_start = first_vis.saturating_sub(OVERSCAN_TILES);
-                let over_end = (last_vis + OVERSCAN_TILES).min(n);
-
-                view_state.last_viewport_range = [first_vis, last_vis];
-                view_state.last_overscan_range = [over_start, over_end];
-
-                let focus_idx = state
-                    .current_index
-                    .filter(|&idx| idx >= over_start && idx < over_end)
-                    .unwrap_or((first_vis + last_vis) / 2);
-
-                let mut demanded = Vec::with_capacity(over_end.saturating_sub(over_start));
-                let mut visible_paths = Vec::with_capacity(last_vis.saturating_sub(first_vis));
-                for (offset, path_str) in state.playlist[over_start..over_end].iter().enumerate() {
-                    let idx = over_start + offset;
-                    let pb = PathBuf::from(path_str);
-                    let is_vis = idx >= first_vis && idx < last_vis;
-                    if is_vis {
-                        visible_paths.push(pb.clone());
-                    }
-                    demanded.push(DemandedTile {
-                        path: pb,
-                        is_visible: is_vis,
-                        distance_from_focus: idx.abs_diff(focus_idx),
-                    });
-                }
-                view_state.last_visible_paths = visible_paths;
-                coordinator.sync_demanded(
-                    state.collection_epoch,
-                    bucket_px,
-                    &demanded,
-                    main_loading,
+        // Convert vertical mouse wheel inside the filmstrip into smooth horizontal scroll
+        // without affecting main-canvas zoom.
+        if ui.rect_contains_pointer(ui.max_rect()) {
+            let wheel_y = ctx.input(|i| i.smooth_scroll_delta.y);
+            if wheel_y.abs() > 0.1 {
+                ui.scroll_with_delta_animation(
+                    Vec2::new(wheel_y, 0.0),
+                    egui::style::ScrollAnimation::none(),
                 );
+            }
+        }
 
-                let mut ready_visible = 0usize;
-                for idx in first_vis..last_vis {
-                    let path_str = &state.playlist[idx];
-                    let item_id = state.item_ids.get(idx).copied().unwrap_or(idx as u64 + 1);
-                    let is_selected = state
-                        .active_item_id
-                        .map_or(state.current_index == Some(idx), |aid| aid == item_id);
+        let scroll = ScrollArea::horizontal()
+            .id_salt(("viewer_filmstrip_scroll", state.collection_epoch))
+            .auto_shrink([false, false]);
 
-                    let x0 = strip_rect.left() + (idx as f32) * stride;
-                    let tile_rect = Rect::from_min_size(
-                        Pos2::new(x0, strip_rect.top()),
+        scroll.show_viewport(ui, |ui, viewport| {
+            let total_w = (n as f32) * stride - TILE_SPACING;
+            let (strip_rect, _) =
+                ui.allocate_exact_size(Vec2::new(total_w.max(tile_w), tile_h), Sense::hover());
+
+            // Auto-scroll newly selected active image into view once per selection change
+            // (never forcing scroll every frame if the user scrolls manually afterwards).
+            if state.active_item_id != view_state.last_scrolled_item_id {
+                view_state.last_scrolled_item_id = state.active_item_id;
+                if let Some(sel_idx) = state.current_index
+                    && sel_idx < n
+                {
+                    let sel_x0 = strip_rect.left() + (sel_idx as f32) * stride;
+                    let sel_rect = Rect::from_min_size(
+                        Pos2::new(sel_x0, strip_rect.top()),
                         Vec2::new(tile_w, tile_h),
                     );
-                    let tile_id = ui.make_persistent_id(("filmstrip_tile", item_id));
-                    let resp = ui.interact(tile_rect, tile_id, Sense::click());
+                    ui.scroll_to_rect(sel_rect, None);
+                }
+            }
 
-                    let bg_fill = if is_selected {
-                        pal.bg_elevated
-                    } else if resp.hovered() {
-                        pal.bg_hover
-                    } else {
-                        pal.bg_canvas
-                    };
-                    let border_stroke = if is_selected {
-                        Stroke::new(2.0, pal.accent)
-                    } else if resp.hovered() {
-                        Stroke::new(1.0, pal.text_muted)
-                    } else {
-                        Stroke::new(1.0, pal.border)
-                    };
+            let first_vis = ((viewport.min.x / stride).floor().max(0.0) as usize).min(n);
+            let last_vis = (((viewport.max.x / stride).ceil().max(0.0) as usize) + 1).min(n);
+            let over_start = first_vis.saturating_sub(OVERSCAN_TILES);
+            let over_end = (last_vis + OVERSCAN_TILES).min(n);
 
-                    let painter = ui.painter();
-                    painter.rect_filled(tile_rect, CornerRadius::same(6), bg_fill);
+            view_state.last_viewport_range = [first_vis, last_vis];
+            view_state.last_overscan_range = [over_start, over_end];
 
-                    let inner_img_rect = Rect::from_min_max(
-                        Pos2::new(tile_rect.left() + 4.0, tile_rect.top() + 4.0),
-                        Pos2::new(tile_rect.right() - 4.0, tile_rect.bottom() - 16.0),
-                    );
+            let focus_idx = state
+                .current_index
+                .filter(|&idx| idx >= over_start && idx < over_end)
+                .unwrap_or((first_vis + last_vis) / 2);
 
-                    let pb = Path::new(path_str);
-                    let status_tag = match coordinator.tile_state(pb, bucket_px) {
-                        ThumbTileState::Ready(decoded) => {
-                            let key = ThumbKey {
-                                path: pb.to_path_buf(),
-                                bucket_px,
-                            };
-                            if let Some((tex, [tw, th])) =
-                                tex_cache.get_or_try_upload(&ctx, &key, decoded, !main_loading)
-                            {
-                                ready_visible += 1;
-                                let fit_rect = aspect_fit_rect(inner_img_rect, tw, th);
-                                painter.image(
-                                    tex.id(),
-                                    fit_rect,
-                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                                "ready"
-                            } else {
-                                paint_placeholder(painter, inner_img_rect, pal.text_muted, "…");
-                                "uploading"
-                            }
-                        }
-                        ThumbTileState::Loading => {
-                            paint_placeholder(painter, inner_img_rect, pal.text_muted, "…");
-                            "loading"
-                        }
-                        ThumbTileState::Error(code) => {
-                            paint_placeholder(painter, inner_img_rect, pal.danger, "!");
-                            code
-                        }
-                    };
+            let mut demanded = Vec::with_capacity(over_end.saturating_sub(over_start));
+            let mut visible_paths = Vec::with_capacity(last_vis.saturating_sub(first_vis));
+            for (offset, path_str) in state.playlist[over_start..over_end].iter().enumerate() {
+                let idx = over_start + offset;
+                let pb = PathBuf::from(path_str);
+                let is_vis = idx >= first_vis && idx < last_vis;
+                if is_vis {
+                    visible_paths.push(pb.clone());
+                }
+                demanded.push(DemandedTile {
+                    path: pb,
+                    is_visible: is_vis,
+                    distance_from_focus: idx.abs_diff(focus_idx),
+                });
+            }
+            view_state.last_visible_paths = visible_paths;
+            coordinator.sync_demanded(state.collection_epoch, bucket_px, &demanded, main_loading);
 
-                    // Short filename caption along bottom of tile
-                    let short_name = pb.file_name().and_then(|s| s.to_str()).unwrap_or(path_str);
-                    let truncated = truncate_label(short_name, 12);
-                    painter.text(
-                        Pos2::new(tile_rect.center().x, tile_rect.bottom() - 8.0),
-                        Align2::CENTER_CENTER,
-                        truncated,
-                        FontId::proportional(10.5),
-                        if is_selected {
-                            pal.text_primary
+            let mut ready_visible = 0usize;
+            for idx in first_vis..last_vis {
+                let path_str = &state.playlist[idx];
+                let item_id = state.item_ids.get(idx).copied().unwrap_or(idx as u64 + 1);
+                let is_selected = state
+                    .active_item_id
+                    .map_or(state.current_index == Some(idx), |aid| aid == item_id);
+
+                let x0 = strip_rect.left() + (idx as f32) * stride;
+                let tile_rect =
+                    Rect::from_min_size(Pos2::new(x0, strip_rect.top()), Vec2::new(tile_w, tile_h));
+                let tile_id = ui.make_persistent_id(("filmstrip_tile", item_id));
+                let resp = ui.interact(tile_rect, tile_id, Sense::click());
+
+                let bg_fill = if is_selected {
+                    pal.bg_elevated
+                } else if resp.hovered() {
+                    pal.bg_hover
+                } else {
+                    pal.bg_canvas
+                };
+                let border_stroke = if is_selected {
+                    Stroke::new(2.0, pal.accent)
+                } else if resp.hovered() {
+                    Stroke::new(1.0, pal.text_muted)
+                } else {
+                    Stroke::new(1.0, pal.border)
+                };
+
+                let painter = ui.painter();
+                painter.rect_filled(tile_rect, CornerRadius::same(6), bg_fill);
+
+                let inner_img_rect = Rect::from_min_max(
+                    Pos2::new(tile_rect.left() + 4.0, tile_rect.top() + 4.0),
+                    Pos2::new(tile_rect.right() - 4.0, tile_rect.bottom() - 16.0),
+                );
+
+                let pb = Path::new(path_str);
+                let status_tag = match coordinator.tile_state(pb, bucket_px) {
+                    ThumbTileState::Ready(decoded) => {
+                        let key = ThumbKey {
+                            path: pb.to_path_buf(),
+                            bucket_px,
+                        };
+                        if let Some((tex, [tw, th])) =
+                            tex_cache.get_or_try_upload(&ctx, &key, decoded, !main_loading)
+                        {
+                            ready_visible += 1;
+                            let fit_rect = aspect_fit_rect(inner_img_rect, tw, th);
+                            painter.image(
+                                tex.id(),
+                                fit_rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                            "ready"
                         } else {
-                            pal.text_secondary
-                        },
-                    );
-
-                    painter.rect_stroke(
-                        tile_rect,
-                        CornerRadius::same(6),
-                        border_stroke,
-                        StrokeKind::Inside,
-                    );
-
-                    let resp = resp.on_hover_text(format!("[{}/{}] {short_name}", idx + 1, n));
-                    if resp.clicked() {
-                        if !is_selected {
-                            intents.push(ViewerUiIntent::Domain(ViewerCommand::SelectIndex {
-                                index: idx,
-                            }));
-                        }
-                        if state.view_mode == viewer_protocol::ViewerViewMode::Vertical {
-                            intents.push(ViewerUiIntent::ManhwaScrollToIndex(idx));
+                            paint_placeholder(painter, inner_img_rect, pal.text_muted, "…");
+                            "uploading"
                         }
                     }
+                    ThumbTileState::Loading => {
+                        paint_placeholder(painter, inner_img_rect, pal.text_muted, "…");
+                        "loading"
+                    }
+                    ThumbTileState::Error(code) => {
+                        paint_placeholder(painter, inner_img_rect, pal.danger, "!");
+                        code
+                    }
+                };
 
-                    semantics.push(ViewportSemanticNode {
-                        id: format!("filmstrip-tile-{idx}"),
-                        role: "option".to_owned(),
-                        label: short_name.to_owned(),
-                        rect: Some(resp.rect),
-                        enabled: true,
-                        selected: is_selected,
-                        visible: true,
-                        value: Some(format!("item_id={item_id} status={status_tag}")),
-                    });
+                // Short filename caption along bottom of tile
+                let short_name = pb.file_name().and_then(|s| s.to_str()).unwrap_or(path_str);
+                let truncated = truncate_label(short_name, 12);
+                painter.text(
+                    Pos2::new(tile_rect.center().x, tile_rect.bottom() - 8.0),
+                    Align2::CENTER_CENTER,
+                    truncated,
+                    FontId::proportional(10.5),
+                    if is_selected {
+                        pal.text_primary
+                    } else {
+                        pal.text_secondary
+                    },
+                );
+
+                painter.rect_stroke(
+                    tile_rect,
+                    CornerRadius::same(6),
+                    border_stroke,
+                    StrokeKind::Inside,
+                );
+
+                let resp = resp.on_hover_text(format!("[{}/{}] {short_name}", idx + 1, n));
+                if resp.clicked() {
+                    if !is_selected {
+                        intents.push(ViewerUiIntent::Domain(ViewerCommand::SelectIndex {
+                            index: idx,
+                        }));
+                    }
+                    if state.view_mode == viewer_protocol::ViewerViewMode::Vertical {
+                        intents.push(ViewerUiIntent::ManhwaScrollToIndex(idx));
+                    }
                 }
-                view_state.last_ready_visible_count = ready_visible;
-            });
+
+                semantics.push(ViewportSemanticNode {
+                    id: format!("filmstrip-tile-{idx}"),
+                    role: "option".to_owned(),
+                    label: short_name.to_owned(),
+                    rect: Some(resp.rect),
+                    enabled: true,
+                    selected: is_selected,
+                    visible: true,
+                    value: Some(format!("item_id={item_id} status={status_tag}")),
+                });
+            }
+            view_state.last_ready_visible_count = ready_visible;
         });
+    };
+
+    let region_resp = if overlay {
+        let ov_rect = overlay_rect
+            .unwrap_or_else(|| filmstrip_overlay_rect(ctx.content_rect(), strip_height_pt, true));
+        egui::Area::new(Id::unique("viewer_filmstrip_overlay"))
+            .order(Order::Middle)
+            .fixed_pos(ov_rect.min)
+            .constrain(false)
+            .movable(false)
+            .show(&ctx, |ui| {
+                frame.show(ui, |ui| {
+                    let inner_w = (ov_rect.width() - 18.0).max(40.0);
+                    let inner_h = (ov_rect.height() - 14.0).max(36.0);
+                    ui.set_min_size(Vec2::new(inner_w, inner_h));
+                    ui.set_max_size(Vec2::new(inner_w, inner_h));
+                    render_body(ui);
+                });
+            })
+            .response
+    } else {
+        egui::Panel::bottom("viewer_filmstrip")
+            .exact_size(panel_h)
+            .frame(frame)
+            .show(ui, |ui| {
+                render_body(ui);
+            })
+            .response
+    };
 
     semantics.record_response(
         "filmstrip-panel",
         "region",
         "Thumbnail Filmstrip",
-        &panel_resp.response,
+        &region_resp,
         true,
         Some(format!(
-            "items={} visible={}..{} bucket={}px",
+            "items={} visible={}..{} bucket={}px overlay={overlay}",
             state.playlist.len(),
             view_state.last_viewport_range[0],
             view_state.last_viewport_range[1],
@@ -345,5 +391,10 @@ mod tests {
         let tall = aspect_fit_rect(box_r, 100, 300);
         assert!((tall.height() - 60.0).abs() < 1e-3);
         assert!((tall.width() - 20.0).abs() < 1e-3);
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0));
+        let ov = filmstrip_overlay_rect(screen, 96, true);
+        assert!((ov.bottom() - (700.0 - DesignTokens::STATUSBAR_HEIGHT)).abs() < 1e-3);
+        assert!((ov.height() - 96.0).abs() < 1e-3);
     }
 }

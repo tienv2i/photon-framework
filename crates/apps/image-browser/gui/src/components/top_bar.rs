@@ -4,8 +4,8 @@
 //! - Far right: `Fullscreen` & `Settings` (`Ctrl+,`).
 
 use browser_protocol::{
-    BrowserCommand, BrowserQuickActionConfig, BrowserSortField, BrowserSortOrder, BrowserState,
-    BrowserThumbSize, BrowserViewMode,
+    BrowserCommand, BrowserQuickActionConfig, BrowserQuickActionId, BrowserSortField,
+    BrowserSortOrder, BrowserState, BrowserThumbSize, BrowserViewMode,
 };
 use comp_dir_scan::browser::{ThumbSize, step_thumb_size};
 use comp_egui_kit::{
@@ -132,15 +132,48 @@ fn group_width(cnt: usize) -> f32 {
     }
 }
 
-fn is_quick_enabled(act: QuickAction, cfg: &BrowserQuickActionConfig) -> bool {
-    match act {
-        QuickAction::OpenFolder => cfg.show_open_folder,
-        QuickAction::Copy => cfg.show_copy,
-        QuickAction::Paste => cfg.show_paste,
-        QuickAction::Rename => cfg.show_rename,
-        QuickAction::Trash => cfg.show_trash,
-        QuickAction::Refresh => cfg.show_refresh,
+fn to_quick_action(id: BrowserQuickActionId) -> QuickAction {
+    match id {
+        BrowserQuickActionId::OpenFolder => QuickAction::OpenFolder,
+        BrowserQuickActionId::Copy => QuickAction::Copy,
+        BrowserQuickActionId::Paste => QuickAction::Paste,
+        BrowserQuickActionId::Rename => QuickAction::Rename,
+        BrowserQuickActionId::Trash => QuickAction::Trash,
+        BrowserQuickActionId::Refresh => QuickAction::Refresh,
     }
+}
+
+fn quick_group_bucket(act: QuickAction) -> u8 {
+    match act {
+        QuickAction::OpenFolder => 0,
+        QuickAction::Copy | QuickAction::Paste => 1,
+        QuickAction::Rename | QuickAction::Trash => 2,
+        QuickAction::Refresh => 3,
+    }
+}
+
+fn ordered_quick_groups(
+    cfg: &BrowserQuickActionConfig,
+    hidden: &[QuickAction],
+) -> Vec<Vec<QuickAction>> {
+    let mut groups: Vec<Vec<QuickAction>> = Vec::new();
+    let mut last_bucket: Option<u8> = None;
+    for &id in &cfg.active {
+        let act = to_quick_action(id);
+        if hidden.contains(&act) {
+            continue;
+        }
+        let b = quick_group_bucket(act);
+        if last_bucket == Some(b) {
+            if let Some(cur) = groups.last_mut() {
+                cur.push(act);
+            }
+        } else {
+            groups.push(vec![act]);
+            last_bucket = Some(b);
+        }
+    }
+    groups
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -164,36 +197,24 @@ fn render_top_bar_inner(
     let menu_est_w = 240.0_f32;
     let right_w = TOOLBAR_BTN_SIZE;
 
+    let active_ordered: Vec<QuickAction> = quick_cfg
+        .active
+        .iter()
+        .copied()
+        .map(to_quick_action)
+        .collect();
     let enabled_demotion: Vec<QuickAction> = QUICK_DEMOTION_ORDER
         .iter()
         .copied()
-        .filter(|a| is_quick_enabled(*a, quick_cfg))
+        .filter(|a| active_ordered.contains(a))
         .collect();
     let mut demoted_count = 0usize;
     let avail_for_quick = (row_w - menu_est_w - right_w - 24.0).max(0.0);
     for k in 0..=enabled_demotion.len() {
         let hidden = &enabled_demotion[..k];
-        let is_vis = |act: QuickAction| is_quick_enabled(act, quick_cfg) && !hidden.contains(&act);
-        let g0 = usize::from(is_vis(QuickAction::OpenFolder));
-        let g1 = [QuickAction::Copy, QuickAction::Paste]
-            .iter()
-            .filter(|a| is_vis(**a))
-            .count();
-        let g2 = [QuickAction::Rename, QuickAction::Trash]
-            .iter()
-            .filter(|a| is_vis(**a))
-            .count();
-        let g3 = [QuickAction::Refresh]
-            .iter()
-            .filter(|a| is_vis(**a))
-            .count();
-        let groups_present =
-            usize::from(g0 > 0) + usize::from(g1 > 0) + usize::from(g2 > 0) + usize::from(g3 > 0);
-        let seps = groups_present + usize::from(k > 0);
-        let qw = group_width(g0)
-            + group_width(g1)
-            + group_width(g2)
-            + group_width(g3)
+        let grps = ordered_quick_groups(quick_cfg, hidden);
+        let seps = grps.len() + usize::from(k > 0);
+        let qw: f32 = grps.iter().map(|g| group_width(g.len())).sum::<f32>()
             + (seps as f32) * (TOOLBAR_SEP_W + TOOLBAR_GAP * 2.0)
             + if k > 0 { TOOLBAR_BTN_SIZE } else { 0.0 };
         if qw <= avail_for_quick {
@@ -267,25 +288,9 @@ fn render_top_bar_inner(
             *menu_anchor = Some(Pos2::new(r.left(), r.bottom() + 4.0));
         }
 
-        let g0: Vec<QuickAction> = [QuickAction::OpenFolder]
-            .into_iter()
-            .filter(|a| is_quick_enabled(*a, quick_cfg) && !hidden.contains(a))
-            .collect();
-        let g1: Vec<QuickAction> = [QuickAction::Copy, QuickAction::Paste]
-            .into_iter()
-            .filter(|a| is_quick_enabled(*a, quick_cfg) && !hidden.contains(a))
-            .collect();
-        let g2: Vec<QuickAction> = [QuickAction::Rename, QuickAction::Trash]
-            .into_iter()
-            .filter(|a| is_quick_enabled(*a, quick_cfg) && !hidden.contains(a))
-            .collect();
-        let g3: Vec<QuickAction> = [QuickAction::Refresh]
-            .into_iter()
-            .filter(|a| is_quick_enabled(*a, quick_cfg) && !hidden.contains(a))
-            .collect();
-
+        let grps = ordered_quick_groups(quick_cfg, hidden);
         ui.spacing_mut().item_spacing.x = TOOLBAR_GAP;
-        for grp in [&g0, &g1, &g2, &g3] {
+        for grp in &grps {
             if grp.is_empty() {
                 continue;
             }

@@ -1,18 +1,20 @@
 //! App-local compact modal Settings dialog built directly on [`comp_egui_kit::settings_dialog`],
-//! [`comp_egui_kit::segmented_control_sized`], [`comp_egui_kit::setting_row`],
-//! [`comp_egui_kit::setting_toggle_row`], [`comp_egui_kit::setting_dimensions_row`], and
-//! [`comp_egui_kit::labeled_scrubber`] using a clean two-column grid.
+//! [`comp_egui_kit::segmented_control_sized`], [`comp_egui_kit::preset_color_dropdown`],
+//! [`comp_egui_kit::color_picker_dialog`], [`comp_egui_kit::dual_list_organizer`], and clean
+//! two-column right-aligned grid rows.
 
 use comp_egui_kit::{
-    AntiAliasingMode, DesignTokens, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, FontChoice,
-    ScrubberSpec, SegmentOption, ThemeMode, UI_SCALE_PCT_MAX, UI_SCALE_PCT_MIN, active_palette,
-    labeled_scrubber, section_heading, segmented_control_sized, setting_dimensions_row,
+    AntiAliasingMode, ColorPresetOption, DesignTokens, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN,
+    FontChoice, Icon, OrganizerItem, ScrubberSpec, SegmentOption, ThemeMode, UI_SCALE_PCT_MAX,
+    UI_SCALE_PCT_MIN, active_palette, color_picker_dialog, dual_list_organizer, labeled_scrubber,
+    preset_color_dropdown, section_heading, segmented_control_sized, setting_dimensions_row,
     setting_row, setting_toggle_row, settings_dialog,
 };
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
-use egui::{Align, ComboBox, Context, Layout, Vec2};
+use egui::{ComboBox, Context, Id};
 use viewer_protocol::{
-    IoModeSetting, StartupWindowFitMode, ViewerConfig, ViewportBackground, WindowInstanceMode,
+    IoModeSetting, QuickToolbarAlign, StartupWindowFitMode, ViewerConfig, ViewerQuickActionId,
+    ViewportBackground, WindowInstanceMode,
 };
 
 use crate::ui_prefs::ViewerUiPrefs;
@@ -38,14 +40,32 @@ fn io_mode_label(mode: IoModeSetting) -> &'static str {
     }
 }
 
-/// Render the centered blocking Settings modal dialog if open.
+fn viewer_quick_icon(id: ViewerQuickActionId) -> Icon {
+    match id {
+        ViewerQuickActionId::OpenFile => Icon::OpenFile,
+        ViewerQuickActionId::OpenFolder => Icon::FolderOpen,
+        ViewerQuickActionId::Refresh => Icon::Refresh,
+        ViewerQuickActionId::Zoom => Icon::ZoomIn,
+        ViewerQuickActionId::Flip => Icon::FlipHorizontal,
+        ViewerQuickActionId::Rotate => Icon::RotateRight,
+        ViewerQuickActionId::ViewModes => Icon::ViewSingle,
+        ViewerQuickActionId::Filmstrip => Icon::Filmstrip,
+        ViewerQuickActionId::ColorAdjust => Icon::ColorTune,
+        ViewerQuickActionId::Inspector => Icon::Info,
+        ViewerQuickActionId::BackToBrowser => Icon::ArrowLeft,
+    }
+}
+
+/// Render the centered blocking Settings modal dialog + child HSV Color Picker modal if open.
 pub fn render_settings_dialog(
     ctx: &Context,
     prefs: &mut ViewerUiPrefs,
     config: &mut ViewerConfig,
     semantics: &mut SemanticCollector,
 ) -> SettingsRenderOutcome {
+    let picker_open_id = Id::unique("viewer_bg_custom_picker_open");
     if !prefs.show_settings_dialog {
+        ctx.data_mut(|d| d.insert_temp(picker_open_id, false));
         return SettingsRenderOutcome {
             config_changed: false,
             io_mode_changed: false,
@@ -57,11 +77,14 @@ pub fn render_settings_dialog(
     let mut open = prefs.show_settings_dialog;
     let mut tab_idx = prefs.settings_tab;
     let pal = active_palette(ctx);
+    let mut custom_picker_open = ctx
+        .data(|d| d.get_temp::<bool>(picker_open_id))
+        .unwrap_or(false);
 
     let dlg_resp = settings_dialog(
         ctx,
         "Settings",
-        480.0,
+        490.0,
         &SETTINGS_TABS,
         &mut tab_idx,
         &mut open,
@@ -119,35 +142,39 @@ pub fn render_settings_dialog(
                         });
                 });
                 setting_row(ui, "Viewport Background", |ui, ctrl_w| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let swatch_w = 40.0_f32;
-                        let combo_w = (ctrl_w - swatch_w - 6.0).max(96.0);
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(combo_w, DesignTokens::CONTROL_HEIGHT),
-                            Layout::top_down_justified(Align::Min),
-                            |ui| {
-                                ComboBox::from_id_salt("viewer_viewport_bg")
-                                    .selected_text(prefs.viewport_bg.label())
-                                    .width(combo_w)
-                                    .show_ui(ui, |ui| {
-                                        for bg in ViewportBackground::ALL {
-                                            ui.selectable_value(
-                                                &mut prefs.viewport_bg,
-                                                bg,
-                                                bg.label(),
-                                            );
-                                        }
-                                    });
+                    let bg_opts: Vec<ColorPresetOption<'_>> = ViewportBackground::ALL
+                        .iter()
+                        .map(|&bg| ColorPresetOption {
+                            label: bg.label(),
+                            swatch_rgb: if bg == ViewportBackground::Custom {
+                                Some(prefs.viewport_custom_rgb)
+                            } else {
+                                bg.resolve_rgb(prefs.viewport_custom_rgb)
                             },
-                        );
-                        if ui
-                            .color_edit_button_srgb(&mut prefs.viewport_custom_rgb)
-                            .changed()
-                        {
-                            prefs.viewport_bg = ViewportBackground::Custom;
-                        }
-                    });
+                            is_checkerboard: bg.is_checkerboard(),
+                            is_custom: bg == ViewportBackground::Custom,
+                        })
+                        .collect();
+                    let sel_idx = ViewportBackground::ALL
+                        .iter()
+                        .position(|&b| b == prefs.viewport_bg)
+                        .unwrap_or(0);
+                    let dd_out = preset_color_dropdown(
+                        ui,
+                        "viewer_viewport_bg_dd",
+                        &bg_opts,
+                        sel_idx,
+                        prefs.viewport_custom_rgb,
+                        ctrl_w,
+                    );
+                    if let Some(idx) = dd_out.selected_index
+                        && let Some(&bg) = ViewportBackground::ALL.get(idx)
+                    {
+                        prefs.viewport_bg = bg;
+                    }
+                    if dd_out.open_custom_picker {
+                        custom_picker_open = true;
+                    }
                 });
                 setting_row(ui, "Anti-Aliasing", |ui, ctrl_w| {
                     let segs = [
@@ -353,64 +380,92 @@ pub fn render_settings_dialog(
                 config.window.max_screen_pct = pct.round().clamp(50.0, 96.0) as u8;
             }
             2 => {
-                section_heading(ui, "Toolbar Quick Actions");
+                section_heading(ui, "Toolbar Layout & Quick Actions");
                 ui.add_space(6.0);
+                setting_row(ui, "Toolbar Position", |ui, ctrl_w| {
+                    let segs = [
+                        SegmentOption {
+                            id: "qa-align-left",
+                            label: "Left",
+                            icon: None,
+                            tooltip: "Float quick toolbar to the left",
+                        },
+                        SegmentOption {
+                            id: "qa-align-center",
+                            label: "Center",
+                            icon: None,
+                            tooltip: "Center quick toolbar in top bar",
+                        },
+                        SegmentOption {
+                            id: "qa-align-right",
+                            label: "Right",
+                            icon: None,
+                            tooltip: "Float quick toolbar to the right",
+                        },
+                    ];
+                    let sel = QuickToolbarAlign::ALL
+                        .iter()
+                        .position(|&a| a == config.quick_actions.align)
+                        .unwrap_or(1);
+                    let out = segmented_control_sized(
+                        ui,
+                        &segs,
+                        sel,
+                        ctrl_w,
+                        DesignTokens::CONTROL_HEIGHT,
+                    );
+                    if let Some(idx) = out.clicked_index {
+                        config.quick_actions.align = QuickToolbarAlign::ALL[idx];
+                    }
+                });
                 setting_toggle_row(
                     ui,
-                    "Open Images",
-                    &mut config.quick_actions.show_open,
-                    "Ctrl+O",
+                    "Left Open Button",
+                    &mut config.quick_actions.show_left_open,
+                    "Separate Open File button on left edge",
                 );
-                setting_toggle_row(ui, "Refresh", &mut config.quick_actions.show_refresh, "F5");
-                setting_toggle_row(
+                ui.add_space(6.0);
+                let all_items: Vec<OrganizerItem<'_>> = ViewerQuickActionId::ALL
+                    .iter()
+                    .map(|&id| OrganizerItem {
+                        id: match id {
+                            ViewerQuickActionId::OpenFile => "qa-open-file",
+                            ViewerQuickActionId::OpenFolder => "qa-open-folder",
+                            ViewerQuickActionId::Refresh => "qa-refresh",
+                            ViewerQuickActionId::Zoom => "qa-zoom",
+                            ViewerQuickActionId::Flip => "qa-flip",
+                            ViewerQuickActionId::Rotate => "qa-rotate",
+                            ViewerQuickActionId::ViewModes => "qa-view-modes",
+                            ViewerQuickActionId::Filmstrip => "qa-filmstrip",
+                            ViewerQuickActionId::ColorAdjust => "qa-color",
+                            ViewerQuickActionId::Inspector => "qa-inspector",
+                            ViewerQuickActionId::BackToBrowser => "qa-back-browser",
+                        },
+                        label: id.label(),
+                        icon: Some(viewer_quick_icon(id)),
+                    })
+                    .collect();
+                let mut active_indices: Vec<usize> = config
+                    .quick_actions
+                    .active
+                    .iter()
+                    .filter_map(|id| ViewerQuickActionId::ALL.iter().position(|c| c == id))
+                    .collect();
+                if dual_list_organizer(
                     ui,
-                    "Zoom Group",
-                    &mut config.quick_actions.show_zoom,
-                    "+ / - / 100% / Fit",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Flip Controls",
-                    &mut config.quick_actions.show_flip,
-                    "Flip H / V",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Rotate Group",
-                    &mut config.quick_actions.show_rotate,
-                    "Left / Right / Reset",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Reader Modes",
-                    &mut config.quick_actions.show_view_modes,
-                    "Single / Dual / Manhwa",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Filmstrip Toggle",
-                    &mut config.quick_actions.show_filmstrip,
-                    "F",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Color & Light",
-                    &mut config.quick_actions.show_color_adjust,
-                    "A",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Image Inspector",
-                    &mut config.quick_actions.show_inspector,
-                    "I",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Back to Browser",
-                    &mut config.quick_actions.show_back_to_browser,
-                    "Arrow Left",
-                );
-                ui.add_space(4.0);
+                    "viewer_quick_actions_org",
+                    "All Quick Actions",
+                    "Active Toolbar",
+                    &all_items,
+                    &mut active_indices,
+                    194.0,
+                ) {
+                    config.quick_actions.active = active_indices
+                        .into_iter()
+                        .filter_map(|i| ViewerQuickActionId::ALL.get(i).copied())
+                        .collect();
+                }
+                ui.add_space(6.0);
                 ui.label(
                     egui::RichText::new(
                         "Prev, Fullscreen, Next, and Appearance & Settings stay pinned.",
@@ -448,6 +503,12 @@ pub fn render_settings_dialog(
                     "Startup Filmstrip",
                     &mut config.filmstrip.default_visible,
                     "Show strip when opening folder",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Overlay Filmstrip",
+                    &mut config.filmstrip.overlay,
+                    "Float strip over canvas instead of shrinking viewport",
                 );
 
                 ui.add_space(6.0);
@@ -489,6 +550,19 @@ pub fn render_settings_dialog(
         },
     );
 
+    if custom_picker_open && prefs.show_settings_dialog {
+        let pick_out = color_picker_dialog(
+            ctx,
+            "viewer_bg_color",
+            &mut custom_picker_open,
+            &mut prefs.viewport_custom_rgb,
+        );
+        if pick_out.applied || pick_out.open {
+            prefs.viewport_bg = ViewportBackground::Custom;
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(picker_open_id, custom_picker_open));
+
     prefs.settings_tab = tab_idx;
     prefs.show_settings_dialog = dlg_resp.is_open;
 
@@ -513,6 +587,20 @@ pub fn render_settings_dialog(
     }
 
     if prefs.show_settings_dialog {
+        for (idx, rect) in dlg_resp.tab_rects.iter().enumerate() {
+            if let Some((_, label)) = SETTINGS_TABS.get(idx) {
+                semantics.push(ViewportSemanticNode {
+                    id: format!("settings-tab-{idx}"),
+                    role: "tab".to_owned(),
+                    label: (*label).to_owned(),
+                    rect: Some(*rect),
+                    enabled: true,
+                    selected: idx == prefs.settings_tab,
+                    visible: true,
+                    value: None,
+                });
+            }
+        }
         semantics.push(ViewportSemanticNode {
             id: "settings-dialog".to_owned(),
             role: "dialog".to_owned(),

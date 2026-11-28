@@ -19,12 +19,12 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
 use comp_egui_kit::{
-    ActiveFontInfo, ClipboardService, DesignTokens, DpiController, FileFilterSpec, FontManager,
-    Icon, PendingDialog, PopupMenuEntry, PopupMenuItem, SegmentOption, SidebarDockState,
-    SidebarPanelSpec, ThemeController, ThemeMode, confirm_dialog, copy_file_to_dir,
-    delete_file_permanently, move_file_to_dir, move_to_trash, paint_modal_lock_scrim,
-    poll_file_drop, popup_menu, popup_menu_with_rects, sidebar_container, sidebar_panel,
-    sidebar_splitter,
+    ActiveFontInfo, ClipboardService, DesignTokens, DpiController, FileFilterSpec,
+    FloatingPanelPlacement, FontManager, Icon, PendingDialog, PopupMenuEntry, PopupMenuItem,
+    SegmentOption, SidebarDockState, SidebarPanelOutcome, SidebarPanelSpec, ThemeController,
+    ThemeMode, confirm_dialog, copy_file_to_dir, delete_file_permanently, floating_panel,
+    move_file_to_dir, move_to_trash, paint_modal_lock_scrim, poll_file_drop, popup_menu,
+    popup_menu_with_rects, sidebar_container, sidebar_panel, sidebar_splitter,
 };
 use comp_egui_viewport::{
     GenerationTextureCache, SemanticCollector, StartupWindowFitInput, TiledViewportPool,
@@ -39,7 +39,9 @@ use components::{
     ViewerUiIntent,
     canvas_stage::{CanvasStageCtx, ReaderTextureCache, render_canvas_stage},
     color_panel::render_color_body,
-    filmstrip::{FilmstripRenderCtx, FilmstripViewState, render_filmstrip_panel},
+    filmstrip::{
+        FilmstripRenderCtx, FilmstripViewState, filmstrip_overlay_rect, render_filmstrip_panel,
+    },
     inspector_panel::{InspectorPanelCtx, render_inspector_body},
     settings_dialog::render_settings_dialog,
     status_bar::render_status_bar,
@@ -502,7 +504,10 @@ impl ViewerEguiApp {
                     self.prefs.show_inspector = false;
                     self.prefs.show_filmstrip = false;
                     self.show_color_panel = false;
-                    self.sidebar_dock = SidebarDockState::new(&["inspector", "color_adjust"]);
+                    self.sidebar_dock = SidebarDockState::new_with_floating(
+                        &["inspector", "color_adjust"],
+                        &["inspector", "color_adjust"],
+                    );
                 }
                 ViewerUiIntent::BackToBrowserRequested => {
                     let parent = self
@@ -1257,17 +1262,54 @@ impl eframe::App for ViewerEguiApp {
             ptr_pos.is_some_and(|p| top_zone.expand2(egui::vec2(0.0, 4.0)).contains(p));
         let bottom_hovered =
             ptr_pos.is_some_and(|p| status_zone.expand2(egui::vec2(0.0, 4.0)).contains(p));
+        let floating_hovered = ptr_pos.is_some_and(|p| {
+            [
+                ("inspector", self.prefs.show_inspector),
+                ("color_adjust", self.show_color_panel),
+            ]
+            .into_iter()
+            .any(|(pid, visible)| {
+                visible
+                    && self.sidebar_dock.is_floating(pid)
+                    && self
+                        .sidebar_dock
+                        .floating_rect(pid)
+                        .is_some_and(|[x, y, w, h]| {
+                            let eff_h = if h > 1.0 {
+                                h
+                            } else if self.sidebar_dock.is_collapsed(pid) {
+                                comp_egui_kit::sidebar::MIN_SIDEBAR_PANEL_HEIGHT + 4.0
+                            } else {
+                                self.sidebar_dock.natural_height(pid).unwrap_or(280.0)
+                            };
+                            egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, eff_h))
+                                .expand(6.0)
+                                .contains(p)
+                        })
+            })
+        });
+        let filmstrip_overlay = self.config.filmstrip.overlay;
+        let overlay_filmstrip_rect = (self.prefs.show_filmstrip && filmstrip_overlay).then(|| {
+            filmstrip_overlay_rect(
+                screen_rect,
+                self.prefs.tile_height_pt,
+                self.last_bottom_bar_visible,
+            )
+        });
+        let overlay_filmstrip_hovered =
+            overlay_filmstrip_rect.is_some_and(|r| ptr_pos.is_some_and(|p| r.contains(p)));
         let block_canvas_pointer = (self.last_top_bar_visible && top_hovered)
             || (self.last_bottom_bar_visible && bottom_hovered)
+            || overlay_filmstrip_hovered
+            || floating_hovered
             || self.toolbar_overflow_open
             || self.reader_options_open
             || self.workspace_menu_open
             || self.canvas_context_menu_open;
 
         ui.add_enabled_ui(!ui_locked, |ui| {
-            // 1. Optional bottom Filmstrip panel (reserves status-bar gutter underneath when shown;
-            //    when OFF, canvas reclaims 100% of this height!)
-            if self.prefs.show_filmstrip {
+            // 1. Optional bottom Filmstrip panel (docked bottom vs overlay over bottom canvas).
+            if self.prefs.show_filmstrip && !filmstrip_overlay {
                 egui::Panel::bottom("viewer_status_gutter")
                     .exact_size(DesignTokens::STATUSBAR_HEIGHT)
                     .frame(egui::Frame::NONE)
@@ -1279,6 +1321,8 @@ impl eframe::App for ViewerEguiApp {
                         state: &state,
                         scale: &scale_state,
                         strip_height_pt: self.prefs.tile_height_pt,
+                        overlay: false,
+                        overlay_rect: None,
                         coordinator: &mut self.thumb_coord,
                         tex_cache: &mut self.thumb_textures,
                         view_state: &mut self.filmstrip_view,
@@ -1316,30 +1360,38 @@ impl eframe::App for ViewerEguiApp {
                 self.color_options_open = false;
             }
 
-            if !active_panel_ids.is_empty() {
-                let ordered_ids: Vec<&'static str> =
-                    self.sidebar_dock.ordered_visible_ids(&active_panel_ids);
-                let top_bar_factor = ctx.animate_bool_with_time(
-                    egui::Id::unique("viewer_sidebar_top_shift"),
-                    self.last_top_bar_visible,
+            const VIEWER_ALLOW_FLOATING_PANELS: bool = true;
+            let io_diag = self.io_gate.diagnostics();
+            let top_bar_factor = ctx.animate_bool_with_time(
+                egui::Id::unique("viewer_sidebar_top_shift"),
+                self.last_top_bar_visible,
+                0.12,
+            );
+            let bottom_bar_factor = if self.prefs.show_filmstrip {
+                0.0
+            } else {
+                ctx.animate_bool_with_time(
+                    egui::Id::unique("viewer_sidebar_bot_shift"),
+                    self.last_bottom_bar_visible,
                     0.12,
-                );
-                let bottom_bar_factor = if self.prefs.show_filmstrip {
-                    0.0
-                } else {
-                    ctx.animate_bool_with_time(
-                        egui::Id::unique("viewer_sidebar_bot_shift"),
-                        self.last_bottom_bar_visible,
-                        0.12,
-                    )
-                };
-                let top_inset = 8.0 + top_bar_factor * DesignTokens::TOOLBAR_HEIGHT;
-                let bot_inset = if self.prefs.show_filmstrip {
-                    8.0
-                } else {
-                    8.0 + bottom_bar_factor * DesignTokens::STATUSBAR_HEIGHT
-                };
-                let io_diag = self.io_gate.diagnostics();
+                )
+            };
+            let top_inset = 8.0 + top_bar_factor * DesignTokens::TOOLBAR_HEIGHT;
+            let bot_inset = if self.prefs.show_filmstrip && !filmstrip_overlay {
+                8.0
+            } else if self.prefs.show_filmstrip && filmstrip_overlay {
+                let ov_h = f32::from(self.prefs.tile_height_pt.clamp(64, 180));
+                8.0 + ov_h + bottom_bar_factor * DesignTokens::STATUSBAR_HEIGHT
+            } else {
+                8.0 + bottom_bar_factor * DesignTokens::STATUSBAR_HEIGHT
+            };
+
+            let docked_ids: Vec<&'static str> =
+                self.sidebar_dock.docked_visible_ids(&active_panel_ids);
+            let floating_ids: Vec<&'static str> =
+                self.sidebar_dock.floating_visible_ids(&active_panel_ids);
+
+            if !docked_ids.is_empty() {
                 let ptr_drop_pos =
                     ctx.input(|i| i.pointer.latest_pos().or(i.pointer.interact_pos()));
 
@@ -1351,14 +1403,14 @@ impl eframe::App for ViewerEguiApp {
                     276.0,
                     |ui| {
                         let mut panel_rects: Vec<(&'static str, egui::Rect)> =
-                            Vec::with_capacity(ordered_ids.len());
+                            Vec::with_capacity(docked_ids.len());
                         let mut dragged_dropped: Option<(&'static str, egui::Pos2)> = None;
-                        let total_vis = ordered_ids.len();
+                        let total_vis = docked_ids.len();
                         let dock_avail_h = ui.available_height().max(90.0);
 
-                        for (idx, &pid) in ordered_ids.iter().enumerate() {
-                            let can_up = self.sidebar_dock.can_move_step(&ordered_ids, idx, -1);
-                            let can_down = self.sidebar_dock.can_move_step(&ordered_ids, idx, 1);
+                        for (idx, &pid) in docked_ids.iter().enumerate() {
+                            let can_up = self.sidebar_dock.can_move_step(&docked_ids, idx, -1);
+                            let can_down = self.sidebar_dock.can_move_step(&docked_ids, idx, 1);
                             let is_pinned = self.sidebar_dock.is_pinned(pid);
                             let mut collapsed = self.sidebar_dock.is_collapsed(pid);
                             let has_below = idx + 1 < total_vis;
@@ -1378,7 +1430,7 @@ impl eframe::App for ViewerEguiApp {
                                 None
                             };
 
-                            let outcome = match pid {
+                            let outcome: SidebarPanelOutcome = match pid {
                                 "inspector" => sidebar_panel(
                                     ui,
                                     SidebarPanelSpec {
@@ -1387,6 +1439,8 @@ impl eframe::App for ViewerEguiApp {
                                         icon: Some(Icon::Info),
                                         has_options: false,
                                         pinned: is_pinned,
+                                        allow_floating: VIEWER_ALLOW_FLOATING_PANELS,
+                                        floating: false,
                                         max_height_pt,
                                         ..Default::default()
                                     },
@@ -1415,6 +1469,8 @@ impl eframe::App for ViewerEguiApp {
                                         icon: Some(Icon::ColorTune),
                                         has_options: true,
                                         pinned: is_pinned,
+                                        allow_floating: VIEWER_ALLOW_FLOATING_PANELS,
+                                        floating: false,
                                         max_height_pt,
                                         ..Default::default()
                                     },
@@ -1478,16 +1534,18 @@ impl eframe::App for ViewerEguiApp {
                                     _ => {}
                                 }
                             }
+                            if outcome.float_toggle_clicked {
+                                self.sidebar_dock.set_floating(pid, true);
+                                ctx.request_repaint();
+                            }
                             if outcome.pin_clicked {
                                 self.sidebar_dock.set_pinned(pid, !is_pinned);
                                 ctx.request_repaint();
                             }
                             if outcome.move_delta != 0
-                                && self.sidebar_dock.move_step(
-                                    pid,
-                                    &ordered_ids,
-                                    outcome.move_delta,
-                                )
+                                && self
+                                    .sidebar_dock
+                                    .move_step(pid, &docked_ids, outcome.move_delta)
                             {
                                 ctx.request_repaint();
                             }
@@ -1508,9 +1566,9 @@ impl eframe::App for ViewerEguiApp {
                                 dragged_dropped = Some((pid, pos));
                             }
 
-                            // Resize handle ONLY between adjacent panels (lower panel covers upper).
+                            // Resize handle ONLY between adjacent docked panels (lower covers upper).
                             if has_below {
-                                let next_pid = ordered_ids[idx + 1];
+                                let next_pid = docked_ids[idx + 1];
                                 let (split_dy, reset_split) =
                                     sidebar_splitter(ui, &format!("{pid}__{next_pid}"));
                                 if reset_split {
@@ -1550,6 +1608,155 @@ impl eframe::App for ViewerEguiApp {
                         }
                     },
                 );
+            }
+
+            // Detached Floating Panels (default mode for Image Inspector & Color & Light)
+            if !floating_ids.is_empty() {
+                let right_dock_reserve = if docked_ids.is_empty() { 10.0 } else { 294.0 };
+                let strip_reserve = if self.prefs.show_filmstrip {
+                    f32::from(self.prefs.tile_height_pt.clamp(64, 180)) + 26.0
+                } else {
+                    0.0
+                };
+                let constrain_rect = egui::Rect::from_min_max(
+                    egui::pos2(screen_rect.left() + 8.0, screen_rect.top() + top_inset),
+                    egui::pos2(
+                        (screen_rect.right() - right_dock_reserve).max(screen_rect.left() + 260.0),
+                        (screen_rect.bottom() - bot_inset - strip_reserve)
+                            .max(screen_rect.top() + top_inset + 120.0),
+                    ),
+                );
+                let def_w = 276.0_f32.min(constrain_rect.width().max(240.0));
+                let mut stack_next_y = constrain_rect.top();
+
+                for &pid in &floating_ids {
+                    let mut collapsed = self.sidebar_dock.is_collapsed(pid);
+                    let default_x = (constrain_rect.right() - def_w).max(constrain_rect.left());
+                    let default_pos = egui::pos2(default_x, stack_next_y);
+                    let mut rect_slot = self.sidebar_dock.floating_rect(pid).unwrap_or([
+                        default_pos.x,
+                        default_pos.y,
+                        def_w,
+                        0.0,
+                    ]);
+
+                    let placement = FloatingPanelPlacement {
+                        default_pos,
+                        default_width: def_w,
+                        min_width: 240.0,
+                        max_height: constrain_rect.height().max(180.0),
+                        constrain_rect,
+                    };
+
+                    let outcome: SidebarPanelOutcome = match pid {
+                        "inspector" => floating_panel(
+                            &ctx,
+                            SidebarPanelSpec {
+                                id: pid,
+                                title: "Image Inspector",
+                                icon: Some(Icon::Info),
+                                has_options: false,
+                                allow_floating: VIEWER_ALLOW_FLOATING_PANELS,
+                                floating: true,
+                                ..Default::default()
+                            },
+                            placement,
+                            Some(&mut rect_slot),
+                            &mut collapsed,
+                            |ui| {
+                                render_inspector_body(
+                                    ui,
+                                    InspectorPanelCtx {
+                                        state: &state,
+                                        scale: &scale_state,
+                                        font_info: &self.active_font,
+                                        io_diag: &io_diag,
+                                        strip_diag: &strip_diag,
+                                        viewport_diag: &prev_viewport_diag,
+                                    },
+                                );
+                            },
+                        ),
+                        "color_adjust" => floating_panel(
+                            &ctx,
+                            SidebarPanelSpec {
+                                id: pid,
+                                title: "Color & Light",
+                                icon: Some(Icon::ColorTune),
+                                has_options: true,
+                                allow_floating: VIEWER_ALLOW_FLOATING_PANELS,
+                                floating: true,
+                                ..Default::default()
+                            },
+                            placement,
+                            Some(&mut rect_slot),
+                            &mut collapsed,
+                            |ui| {
+                                render_color_body(
+                                    ui,
+                                    &mut self.color_params,
+                                    &mut self.color_revision,
+                                    &mut self.semantics,
+                                );
+                            },
+                        ),
+                        _ => continue,
+                    };
+
+                    self.sidebar_dock.set_collapsed(pid, collapsed);
+                    self.sidebar_dock
+                        .record_natural_height(pid, outcome.natural_height_pt);
+                    self.sidebar_dock.set_floating_rect(pid, rect_slot);
+                    stack_next_y = (outcome.response.rect.bottom() + 8.0)
+                        .min((constrain_rect.bottom() - 96.0).max(constrain_rect.top()));
+
+                    match pid {
+                        "inspector" => {
+                            self.semantics.record_response(
+                                "inspector-panel",
+                                "region",
+                                "Image & DPI Inspector",
+                                &outcome.response,
+                                true,
+                                Some(format!("ppp={:.2}", scale_state.effective_pixels_per_point)),
+                            );
+                        }
+                        "color_adjust" => {
+                            self.semantics.record_response(
+                                "color-panel",
+                                "region",
+                                "Color & Light",
+                                &outcome.response,
+                                true,
+                                Some(if self.color_params.is_identity() {
+                                    "identity".to_owned()
+                                } else {
+                                    "modified".to_owned()
+                                }),
+                            );
+                        }
+                        _ => {}
+                    }
+
+                    if outcome.close_clicked {
+                        match pid {
+                            "inspector" => intents.push(ViewerUiIntent::ToggleInspector),
+                            "color_adjust" => intents.push(ViewerUiIntent::ToggleColorPanel),
+                            _ => {}
+                        }
+                    }
+                    if outcome.float_toggle_clicked {
+                        self.sidebar_dock.set_floating(pid, false);
+                        ctx.request_repaint();
+                    }
+                    if outcome.options_clicked
+                        && pid == "color_adjust"
+                        && let Some(anchor) = outcome.options_anchor
+                    {
+                        self.color_options_anchor = anchor;
+                        self.color_options_open = !self.color_options_open;
+                    }
+                }
             }
 
             if self.color_options_open && self.show_color_panel {
@@ -1626,7 +1833,7 @@ impl eframe::App for ViewerEguiApp {
             self.gpu_max_texture_side_slot
                 .store(gl_max_tex, Ordering::Relaxed);
             let fit_top_inset_pt = DesignTokens::TOOLBAR_HEIGHT + 2.0;
-            let fit_bottom_inset_pt = if self.prefs.show_filmstrip {
+            let fit_bottom_inset_pt = if self.prefs.show_filmstrip && !filmstrip_overlay {
                 2.0
             } else {
                 DesignTokens::STATUSBAR_HEIGHT + 2.0
@@ -1655,6 +1862,7 @@ impl eframe::App for ViewerEguiApp {
                     color_lut: active_color_lut.as_ref(),
                     color_revision: self.color_revision,
                     viewport_bg: canvas_bg,
+                    viewport_checkerboard: self.prefs.viewport_bg.is_checkerboard(),
                     aa_filter: self.prefs.anti_aliasing.texture_filter(),
                 },
                 &mut self.semantics,
@@ -1690,6 +1898,24 @@ impl eframe::App for ViewerEguiApp {
             }
             self.last_top_bar_visible = top_visible;
             self.last_bottom_bar_visible = bottom_visible;
+
+            if self.prefs.show_filmstrip && filmstrip_overlay {
+                render_filmstrip_panel(
+                    ui,
+                    FilmstripRenderCtx {
+                        state: &state,
+                        scale: &scale_state,
+                        strip_height_pt: self.prefs.tile_height_pt,
+                        overlay: true,
+                        overlay_rect: overlay_filmstrip_rect,
+                        coordinator: &mut self.thumb_coord,
+                        tex_cache: &mut self.thumb_textures,
+                        view_state: &mut self.filmstrip_view,
+                    },
+                    &mut self.semantics,
+                    &mut intents,
+                );
+            }
 
             render_top_bar(
                 ui,
@@ -2315,6 +2541,8 @@ impl eframe::App for ViewerEguiApp {
         self.prefs.show_color_panel = self.show_color_panel;
         self.prefs.sidebar_order = self.sidebar_dock.order_snapshot();
         self.prefs.sidebar_collapsed = self.sidebar_dock.collapsed_snapshot();
+        self.prefs.sidebar_floating = Some(self.sidebar_dock.floating_snapshot());
+        self.prefs.sidebar_floating_rects = self.sidebar_dock.floating_rects_snapshot();
         self.prefs.save_ui_state(
             &self.paths.ui_state_file(),
             self.config.window.remember_ui_state,
@@ -2630,10 +2858,17 @@ fn main() -> ExitCode {
             );
 
             let init_show_color_panel = initial_prefs.show_color_panel;
-            let mut init_sidebar_dock = SidebarDockState::new(&["inspector", "color_adjust"]);
+            let mut init_sidebar_dock = SidebarDockState::new_with_floating(
+                &["inspector", "color_adjust"],
+                &["inspector", "color_adjust"],
+            );
             init_sidebar_dock.restore_session(
                 &initial_prefs.sidebar_order,
                 &initial_prefs.sidebar_collapsed,
+            );
+            init_sidebar_dock.restore_floating_session(
+                initial_prefs.sidebar_floating.as_deref(),
+                &initial_prefs.sidebar_floating_rects,
             );
 
             Ok(Box::new(ViewerEguiApp {

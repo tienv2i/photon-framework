@@ -1219,8 +1219,8 @@ impl eframe::App for BrowserEguiApp {
         // rendered seamlessly inside ONE raised panel card (`pal.bg_surface`) matching surrounding sidebars.
         let mut visible_indices = Vec::new();
         let pal = active_palette(&ctx);
-        let left_dock_visible = self.prefs.show_quick_access || self.prefs.show_explorer;
-        let right_dock_visible = self.prefs.show_preview || self.prefs.show_info;
+        let left_dock_visible = left_w_used.is_some();
+        let right_dock_visible = right_w_used.is_some();
         let center_margin = Margin {
             left: if left_dock_visible { 0 } else { 8 },
             right: if right_dock_visible { 0 } else { 8 },

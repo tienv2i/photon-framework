@@ -326,11 +326,12 @@ pub fn modal_dialog<R>(
     )
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SettingsDialogResponse {
     pub is_open: bool,
     pub reset_clicked: bool,
     pub close_clicked: bool,
+    pub tab_rects: Vec<Rect>,
 }
 
 /// Reusable movable & resizable tabbed modal Settings dialog shell:
@@ -379,6 +380,7 @@ pub fn settings_dialog(
 
     let mut reset_clicked = false;
     let mut close_clicked = false;
+    let mut tab_rects = Vec::with_capacity(tabs.len());
     let cur_tab = if tabs.is_empty() {
         0
     } else {
@@ -406,7 +408,7 @@ pub fn settings_dialog(
             if !tabs.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     for (idx, (_, label)) in tabs.iter().enumerate() {
-                        if button(
+                        let r = button(
                             ui,
                             label,
                             None,
@@ -414,9 +416,9 @@ pub fn settings_dialog(
                                 active: idx == cur_tab,
                             },
                             true,
-                        )
-                        .clicked()
-                        {
+                        );
+                        tab_rects.push(r.rect);
+                        if r.clicked() {
                             next_tab = idx;
                         }
                     }
@@ -485,6 +487,7 @@ pub fn settings_dialog(
         is_open: *open,
         reset_clicked,
         close_clicked,
+        tab_rects,
     }
 }
 

@@ -635,51 +635,706 @@ pub fn section_heading(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).strong().color(pal.text_secondary));
 }
 
-/// Shared two-column aligned Settings / Inspector row (`label_w = 148 pt` left, remaining
-/// `ctrl_w` justified on the right) so dropdowns align flush with full-width [`labeled_scrubber`]s.
+/// Shared two-column aligned Settings / Inspector row: fixed-width left label column + flush
+/// right-aligned control column (`ctrl_w`) so every dropdown, segmented control, dimension box,
+/// and toggle row aligns cleanly along one common right margin.
 pub fn setting_row(ui: &mut Ui, label: &str, add_control: impl FnOnce(&mut Ui, f32)) {
     let pal = active_palette(ui.ctx());
     let row_w = ui.available_width().max(220.0);
-    let label_w = 148.0_f32;
+    let label_w = (row_w * 0.36).clamp(136.0, 156.0);
     let gap = 8.0_f32;
     let ctrl_w = (row_w - label_w - gap).max(110.0);
     ui.allocate_ui_with_layout(
         Vec2::new(row_w, DesignTokens::CONTROL_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
+            ui.set_min_size(Vec2::new(row_w, DesignTokens::CONTROL_HEIGHT));
+            ui.set_max_size(Vec2::new(row_w, DesignTokens::CONTROL_HEIGHT));
             ui.spacing_mut().item_spacing.x = gap;
             ui.allocate_ui_with_layout(
                 Vec2::new(label_w, DesignTokens::CONTROL_HEIGHT),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    ui.label(RichText::new(label).color(pal.text_secondary));
+                    ui.set_min_size(Vec2::new(label_w, DesignTokens::CONTROL_HEIGHT));
+                    ui.set_max_size(Vec2::new(label_w, DesignTokens::CONTROL_HEIGHT));
+                    ui.add(
+                        egui::Label::new(RichText::new(label).color(pal.text_secondary)).truncate(),
+                    );
                 },
             );
             ui.allocate_ui_with_layout(
                 Vec2::new(ctrl_w, DesignTokens::CONTROL_HEIGHT),
                 Layout::top_down_justified(Align::Min),
-                |ui| add_control(ui, ctrl_w),
+                |ui| {
+                    ui.set_min_size(Vec2::new(ctrl_w, DesignTokens::CONTROL_HEIGHT));
+                    ui.set_max_size(Vec2::new(ctrl_w, DesignTokens::CONTROL_HEIGHT));
+                    add_control(ui, ctrl_w);
+                },
             );
         },
     );
     ui.add_space(4.0);
 }
 
-/// Grid-aligned boolean toggle row matching [`setting_row`] column alignment so checkboxes in
-/// Settings panels line up flush with dropdowns and segmented controls.
+/// Studio pill toggle switch (`36 × 20 pt`) aligned cleanly in single-line Settings rows.
+pub fn toggle_switch(ui: &mut Ui, checked: &mut bool) -> Response {
+    let pal = active_palette(ui.ctx());
+    let desired = Vec2::new(36.0, 20.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if resp.clicked() {
+        *checked = !*checked;
+    }
+    if ui.is_rect_visible(rect) {
+        let radius = rect.height() * 0.5;
+        let bg = if *checked {
+            if resp.hovered() {
+                pal.accent_hover
+            } else {
+                pal.accent
+            }
+        } else if resp.hovered() {
+            pal.bg_hover
+        } else {
+            pal.bg_elevated
+        };
+        let border = if *checked {
+            bg
+        } else if resp.hovered() {
+            pal.border_strong
+        } else {
+            pal.border
+        };
+        ui.painter().rect_filled(rect, radius, bg);
+        ui.painter()
+            .rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
+        let knob_r = (rect.height() * 0.5 - 3.0).max(5.0);
+        let knob_x = if *checked {
+            rect.right() - radius
+        } else {
+            rect.left() + radius
+        };
+        let knob_fill = if *checked {
+            pal.accent_text
+        } else {
+            pal.text_secondary
+        };
+        ui.painter()
+            .circle_filled(Pos2::new(knob_x, rect.center().y), knob_r, knob_fill);
+    }
+    resp
+}
+
+/// Grid-aligned boolean toggle row: label (and optional caption) on the left, Studio
+/// [`toggle_switch`] flush against the right column edge for consistent alignment across all rows.
 pub fn setting_toggle_row(
     ui: &mut Ui,
     label: &str,
     checked: &mut bool,
     toggle_caption: &str,
 ) -> Response {
-    let mut out_resp: Option<Response> = None;
-    setting_row(ui, label, |ui, _ctrl_w| {
-        ui.horizontal_centered(|ui| {
-            out_resp = Some(ui.checkbox(checked, toggle_caption));
+    let pal = active_palette(ui.ctx());
+    let row_w = ui.available_width().max(220.0);
+    let mut sw_resp: Option<Response> = None;
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_w, DesignTokens::CONTROL_HEIGHT),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let sw = toggle_switch(ui, checked);
+            sw_resp = Some(if !toggle_caption.is_empty() {
+                sw.on_hover_text(toggle_caption)
+            } else {
+                sw
+            });
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.label(RichText::new(label).color(pal.text_secondary));
+                if !toggle_caption.is_empty() {
+                    ui.label(
+                        RichText::new(toggle_caption)
+                            .size(DesignTokens::TEXT_CAPTION)
+                            .color(pal.text_muted),
+                    );
+                }
+            });
+        },
+    );
+    ui.add_space(4.0);
+    sw_resp.unwrap_or_else(|| ui.label(""))
+}
+
+/// Paint an alternating dark-gray checkerboard grid across `rect` in a single clipped `Mesh`
+/// call to preview transparent image areas cleanly across Viewer and Editor viewports.
+pub fn paint_alpha_checkerboard(painter: &egui::Painter, rect: Rect, cell_size_pt: f32) {
+    if rect.width() <= 0.5 || rect.height() <= 0.5 {
+        return;
+    }
+    let cell = cell_size_pt.max(4.0);
+    let col_a = Color32::from_rgb(38, 40, 46);
+    let col_b = Color32::from_rgb(26, 28, 32);
+    painter.rect_filled(rect, 0.0, col_a);
+
+    let cols = (rect.width() / cell).ceil() as usize;
+    let rows = (rect.height() / cell).ceil() as usize;
+    if cols.saturating_mul(rows) > 25_000 {
+        return;
+    }
+
+    let mut mesh = egui::Mesh::default();
+    let p = painter.with_clip_rect(rect);
+    for r in 0..rows {
+        let y0 = rect.top() + (r as f32) * cell;
+        let y1 = (y0 + cell).min(rect.bottom());
+        for c in 0..cols {
+            if (r + c) % 2 == 1 {
+                let x0 = rect.left() + (c as f32) * cell;
+                let x1 = (x0 + cell).min(rect.right());
+                let idx = mesh.vertices.len() as u32;
+                let uv = Pos2::ZERO;
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x0, y0),
+                    uv,
+                    color: col_b,
+                });
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x1, y0),
+                    uv,
+                    color: col_b,
+                });
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x1, y1),
+                    uv,
+                    color: col_b,
+                });
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: Pos2::new(x0, y1),
+                    uv,
+                    color: col_b,
+                });
+                mesh.indices
+                    .extend_from_slice(&[idx, idx + 1, idx + 2, idx, idx + 2, idx + 3]);
+            }
+        }
+    }
+    if !mesh.is_empty() {
+        p.add(egui::Shape::mesh(mesh));
+    }
+}
+
+fn paint_mini_checker_swatch(painter: &egui::Painter, rect: Rect) {
+    let col_a = Color32::from_rgb(66, 70, 78);
+    let col_b = Color32::from_rgb(32, 34, 38);
+    painter.rect_filled(rect, CornerRadius::same(3), col_a);
+    let mid = rect.center();
+    painter.rect_filled(Rect::from_min_max(rect.min, mid), 0.0, col_b);
+    painter.rect_filled(Rect::from_min_max(mid, rect.max), 0.0, col_b);
+}
+
+/// Option descriptor for [`preset_color_dropdown`].
+#[derive(Debug, Clone, Copy)]
+pub struct ColorPresetOption<'a> {
+    pub label: &'a str,
+    /// Fixed swatch for preset entries; `None` for `"Theme"` default or checkerboard.
+    pub swatch_rgb: Option<[u8; 3]>,
+    pub is_checkerboard: bool,
+    pub is_custom: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ColorDropdownOutcome {
+    pub selected_index: Option<usize>,
+    pub open_custom_picker: bool,
+}
+
+/// Single-cell right-aligned color dropdown matching `ComboBox` geometry with NO external swatch
+/// box: custom selection renders inline as `Custom #RRGGBB` + color square inside the button and
+/// clicking Custom triggers the shared [`crate::color_picker_dialog`].
+pub fn preset_color_dropdown(
+    ui: &mut Ui,
+    id_salt: &str,
+    options: &[ColorPresetOption<'_>],
+    selected_idx: usize,
+    custom_rgb: [u8; 3],
+    max_width_pt: f32,
+) -> ColorDropdownOutcome {
+    let pal = active_palette(ui.ctx());
+    let popup_open_id = ui.make_persistent_id(("photon_color_dd_open", id_salt));
+    let mut is_open = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(popup_open_id))
+        .unwrap_or(false);
+
+    let selected = options
+        .get(selected_idx)
+        .copied()
+        .unwrap_or(ColorPresetOption {
+            label: "Theme",
+            swatch_rgb: None,
+            is_checkerboard: false,
+            is_custom: false,
         });
-    });
-    out_resp.unwrap_or_else(|| ui.label(""))
+    let active_swatch = if selected.is_custom {
+        Some(custom_rgb)
+    } else {
+        selected.swatch_rgb
+    };
+    let display_text = if selected.is_custom {
+        format!(
+            "Custom #{:02X}{:02X}{:02X}",
+            custom_rgb[0], custom_rgb[1], custom_rgb[2]
+        )
+    } else {
+        selected.label.to_owned()
+    };
+
+    let btn_w = max_width_pt.max(120.0);
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(btn_w, DesignTokens::CONTROL_HEIGHT),
+        Sense::click(),
+    );
+    if ui.is_rect_visible(rect) {
+        let cr = CornerRadius::same(DesignTokens::RADIUS_SM);
+        let bg = if resp.is_pointer_button_down_on() {
+            pal.bg_pressed
+        } else if resp.hovered() || is_open {
+            pal.bg_hover
+        } else {
+            pal.bg_elevated
+        };
+        let border = if is_open || resp.hovered() {
+            pal.border_strong
+        } else {
+            pal.border
+        };
+        ui.painter().rect_filled(rect, cr, bg);
+        ui.painter()
+            .rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
+
+        let mut left_x = rect.left() + 8.0;
+        if selected.is_checkerboard {
+            let sw =
+                Rect::from_center_size(Pos2::new(left_x + 7.0, rect.center().y), Vec2::splat(13.0));
+            paint_mini_checker_swatch(ui.painter(), sw);
+            ui.painter().rect_stroke(
+                sw,
+                CornerRadius::same(3),
+                Stroke::new(1.0, pal.border_strong),
+                StrokeKind::Inside,
+            );
+            left_x += 19.0;
+        } else if let Some([r, g, b]) = active_swatch {
+            let sw =
+                Rect::from_center_size(Pos2::new(left_x + 7.0, rect.center().y), Vec2::splat(13.0));
+            ui.painter()
+                .rect_filled(sw, CornerRadius::same(3), Color32::from_rgb(r, g, b));
+            ui.painter().rect_stroke(
+                sw,
+                CornerRadius::same(3),
+                Stroke::new(1.0, pal.border_strong),
+                StrokeKind::Inside,
+            );
+            left_x += 19.0;
+        }
+        let font_id = FontId::proportional(DesignTokens::TEXT_CONTROL);
+        ui.painter().text(
+            Pos2::new(left_x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            display_text,
+            font_id,
+            pal.text_primary,
+        );
+        let chev_r = Rect::from_center_size(
+            Pos2::new(rect.right() - 12.0, rect.center().y),
+            Vec2::splat(12.0),
+        );
+        paint_icon(ui.painter(), chev_r, Icon::ChevronDown, pal.text_muted);
+    }
+
+    if resp.clicked() {
+        is_open = !is_open;
+    }
+
+    let mut outcome = ColorDropdownOutcome::default();
+    if is_open {
+        let ctx = ui.ctx().clone();
+        let pop_pos = Pos2::new(rect.left(), rect.bottom() + 4.0);
+        let pop_frame = egui::Frame::NONE
+            .fill(pal.bg_elevated)
+            .inner_margin(egui::Margin::same(4))
+            .corner_radius(CornerRadius::same(DesignTokens::RADIUS_MD))
+            .stroke(Stroke::new(1.0, pal.border_strong));
+
+        let mut close_now = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let area_resp = egui::Area::new(egui::Id::unique(("photon_color_dd_pop", id_salt)))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(pop_pos)
+            .constrain(true)
+            .show(&ctx, |ui| {
+                pop_frame.show(ui, |ui| {
+                    let row_w = btn_w.max(196.0);
+                    for (idx, opt) in options.iter().enumerate() {
+                        let (r, r_resp) =
+                            ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::click());
+                        let active = idx == selected_idx;
+                        if r_resp.hovered() {
+                            ui.painter().rect_filled(
+                                r,
+                                CornerRadius::same(DesignTokens::RADIUS_SM),
+                                pal.bg_hover,
+                            );
+                        } else if active {
+                            ui.painter().rect_filled(
+                                r,
+                                CornerRadius::same(DesignTokens::RADIUS_SM),
+                                pal.bg_selected,
+                            );
+                        }
+                        let mut x = r.left() + 8.0;
+                        let sw_col = if opt.is_custom {
+                            Some(custom_rgb)
+                        } else {
+                            opt.swatch_rgb
+                        };
+                        if opt.is_checkerboard {
+                            let sw = Rect::from_center_size(
+                                Pos2::new(x + 6.0, r.center().y),
+                                Vec2::splat(12.0),
+                            );
+                            paint_mini_checker_swatch(ui.painter(), sw);
+                            ui.painter().rect_stroke(
+                                sw,
+                                CornerRadius::same(3),
+                                Stroke::new(1.0, pal.border_strong),
+                                StrokeKind::Inside,
+                            );
+                        } else if let Some([cr, cg, cb]) = sw_col {
+                            let sw = Rect::from_center_size(
+                                Pos2::new(x + 6.0, r.center().y),
+                                Vec2::splat(12.0),
+                            );
+                            ui.painter().rect_filled(
+                                sw,
+                                CornerRadius::same(3),
+                                Color32::from_rgb(cr, cg, cb),
+                            );
+                            ui.painter().rect_stroke(
+                                sw,
+                                CornerRadius::same(3),
+                                Stroke::new(1.0, pal.border_strong),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        x += 18.0;
+                        let item_txt = if opt.is_custom {
+                            format!(
+                                "Custom #{:02X}{:02X}{:02X}…",
+                                custom_rgb[0], custom_rgb[1], custom_rgb[2]
+                            )
+                        } else {
+                            opt.label.to_owned()
+                        };
+                        ui.painter().text(
+                            Pos2::new(x, r.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            item_txt,
+                            FontId::proportional(DesignTokens::TEXT_CONTROL),
+                            if active || r_resp.hovered() {
+                                pal.text_primary
+                            } else {
+                                pal.text_secondary
+                            },
+                        );
+                        if r_resp.clicked() {
+                            if opt.is_custom {
+                                outcome.open_custom_picker = true;
+                            } else {
+                                outcome.selected_index = Some(idx);
+                            }
+                            close_now = true;
+                        }
+                    }
+                });
+            });
+
+        let pop_rect = area_resp.response.rect;
+        if ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !pop_rect.contains(p) && !rect.contains(p))
+        }) {
+            close_now = true;
+        }
+        if close_now {
+            is_open = false;
+        }
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(popup_open_id, is_open));
+    outcome
+}
+
+/// Entry descriptor for [`dual_list_organizer`].
+#[derive(Debug, Clone, Copy)]
+pub struct OrganizerItem<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub icon: Option<Icon>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct DualListSelection {
+    left_idx: Option<usize>,
+    right_pos: Option<usize>,
+}
+
+/// Microsoft Office-style two-pane toolbar customizer (`All` | `Add >` / `< Remove` | `Active` | `↑` / `↓`).
+/// Returns `true` whenever `active_indices` is modified (added, removed, or reordered).
+pub fn dual_list_organizer(
+    ui: &mut Ui,
+    id_salt: &str,
+    available_title: &str,
+    active_title: &str,
+    all_items: &[OrganizerItem<'_>],
+    active_indices: &mut Vec<usize>,
+    height_pt: f32,
+) -> bool {
+    let pal = active_palette(ui.ctx());
+    let st_id = ui.make_persistent_id(("photon_dual_list", id_salt));
+    let mut sel = ui
+        .ctx()
+        .data(|d| d.get_temp::<DualListSelection>(st_id))
+        .unwrap_or_default();
+    if sel.left_idx.is_some_and(|i| i >= all_items.len()) {
+        sel.left_idx = (!all_items.is_empty()).then_some(0);
+    } else if sel.left_idx.is_none() && !all_items.is_empty() {
+        sel.left_idx = Some(0);
+    }
+    if sel.right_pos.is_some_and(|p| p >= active_indices.len()) {
+        sel.right_pos = active_indices.len().checked_sub(1);
+    }
+
+    let total_w = ui.available_width().max(260.0);
+    let mid_w = 58.0_f32;
+    let move_w = 28.0_f32;
+    let gaps = 18.0_f32;
+    let list_w = ((total_w - mid_w - move_w - gaps) * 0.5).floor().max(88.0);
+    let list_h = height_pt.max(140.0);
+    let box_total_h = list_h + 22.0;
+    let mut changed = false;
+    let mut pending_add: Option<usize> = None;
+    let mut pending_remove: Option<usize> = None;
+    let mut pending_move: Option<isize> = None;
+
+    let render_box = |ui: &mut Ui, title: &str, w: f32, add_rows: &mut dyn FnMut(&mut Ui)| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(w, box_total_h),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_min_size(Vec2::new(w, box_total_h));
+                ui.set_max_size(Vec2::new(w, box_total_h));
+                ui.label(
+                    RichText::new(title)
+                        .size(DesignTokens::TEXT_CAPTION)
+                        .color(pal.text_secondary),
+                );
+                ui.add_space(3.0);
+                let inner_w = (w - 10.0).max(60.0);
+                egui::Frame::NONE
+                    .fill(pal.bg_app)
+                    .corner_radius(CornerRadius::same(DesignTokens::RADIUS_SM))
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .inner_margin(egui::Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.set_min_size(Vec2::new(inner_w, list_h));
+                        ui.set_max_size(Vec2::new(inner_w, list_h));
+                        egui::ScrollArea::vertical()
+                            .id_salt(("photon_dual_scroll", id_salt, title))
+                            .auto_shrink([false, false])
+                            .max_height(list_h)
+                            .show(ui, |ui| {
+                                let content_w = (inner_w - 8.0).max(52.0);
+                                ui.set_min_width(content_w);
+                                ui.set_max_width(content_w);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    add_rows(ui);
+                                });
+                            });
+                    });
+            },
+        );
+    };
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(total_w, box_total_h),
+        Layout::left_to_right(Align::TOP),
+        |ui| {
+            ui.set_min_size(Vec2::new(total_w, box_total_h));
+            ui.set_max_size(Vec2::new(total_w, box_total_h));
+            ui.spacing_mut().item_spacing.x = 6.0;
+
+            // 1. Left: All Available Quick Actions
+            render_box(ui, available_title, list_w, &mut |ui| {
+                for (idx, item) in all_items.iter().enumerate() {
+                    let already = active_indices.contains(&idx);
+                    let is_sel = sel.left_idx == Some(idx);
+                    let r = list_row(
+                        ui,
+                        ListRowSpec {
+                            icon: item.icon.unwrap_or(Icon::Settings),
+                            label: item.label,
+                            trailing: if already { Some("•") } else { None },
+                            active: is_sel,
+                            accent_icon: !already,
+                            height: 24.0,
+                        },
+                    );
+                    if r.clicked() {
+                        sel.left_idx = Some(idx);
+                    }
+                    if r.double_clicked() && !already {
+                        pending_add = Some(idx);
+                    }
+                }
+            });
+
+            // 2. Center: Add > / < Remove transfer buttons
+            ui.allocate_ui_with_layout(
+                Vec2::new(mid_w, box_total_h),
+                Layout::top_down(Align::Center),
+                |ui| {
+                    ui.set_min_size(Vec2::new(mid_w, box_total_h));
+                    ui.set_max_size(Vec2::new(mid_w, box_total_h));
+                    ui.add_space((list_h * 0.34).max(20.0));
+                    let can_add = sel
+                        .left_idx
+                        .is_some_and(|i| i < all_items.len() && !active_indices.contains(&i));
+                    if sized_button(
+                        ui,
+                        "Add >",
+                        None,
+                        ButtonVariant::Secondary,
+                        can_add,
+                        24.0,
+                        6.0,
+                    )
+                    .on_hover_text("Add selected action to active toolbar")
+                    .clicked()
+                        && let Some(li) = sel.left_idx
+                    {
+                        pending_add = Some(li);
+                    }
+                    ui.add_space(6.0);
+                    let can_rem = sel.right_pos.is_some_and(|p| p < active_indices.len());
+                    if sized_button(
+                        ui,
+                        "< Rem",
+                        None,
+                        ButtonVariant::Secondary,
+                        can_rem,
+                        24.0,
+                        6.0,
+                    )
+                    .on_hover_text("Remove selected action from active toolbar")
+                    .clicked()
+                        && let Some(rp) = sel.right_pos
+                    {
+                        pending_remove = Some(rp);
+                    }
+                },
+            );
+
+            // 3. Right: Active Ordered Quick Actions
+            render_box(ui, active_title, list_w, &mut |ui| {
+                for (pos, &item_idx) in active_indices.iter().enumerate() {
+                    let Some(item) = all_items.get(item_idx) else {
+                        continue;
+                    };
+                    let is_sel = sel.right_pos == Some(pos);
+                    let r = list_row(
+                        ui,
+                        ListRowSpec {
+                            icon: item.icon.unwrap_or(Icon::Settings),
+                            label: item.label,
+                            trailing: None,
+                            active: is_sel,
+                            accent_icon: is_sel,
+                            height: 24.0,
+                        },
+                    );
+                    if r.clicked() {
+                        sel.right_pos = Some(pos);
+                    }
+                    if r.double_clicked() {
+                        pending_remove = Some(pos);
+                    }
+                }
+            });
+
+            // 4. Far Right: Move Up / Move Down
+            ui.allocate_ui_with_layout(
+                Vec2::new(move_w, box_total_h),
+                Layout::top_down(Align::Center),
+                |ui| {
+                    ui.set_min_size(Vec2::new(move_w, box_total_h));
+                    ui.set_max_size(Vec2::new(move_w, box_total_h));
+                    ui.add_space((list_h * 0.34).max(20.0));
+                    let can_up = sel
+                        .right_pos
+                        .is_some_and(|p| p > 0 && p < active_indices.len());
+                    if toolbar_icon_button(ui, Icon::ArrowUp, false, can_up, "Move Up", 24.0)
+                        .clicked()
+                        && can_up
+                    {
+                        pending_move = Some(-1);
+                    }
+                    ui.add_space(6.0);
+                    let can_dn = sel.right_pos.is_some_and(|p| p + 1 < active_indices.len());
+                    if toolbar_icon_button(ui, Icon::ArrowDown, false, can_dn, "Move Down", 24.0)
+                        .clicked()
+                        && can_dn
+                    {
+                        pending_move = Some(1);
+                    }
+                },
+            );
+        },
+    );
+
+    if let Some(left_idx) = pending_add
+        && !active_indices.contains(&left_idx)
+    {
+        let insert_at = sel
+            .right_pos
+            .map_or(active_indices.len(), |p| (p + 1).min(active_indices.len()));
+        active_indices.insert(insert_at, left_idx);
+        sel.right_pos = Some(insert_at);
+        changed = true;
+    } else if let Some(right_pos) = pending_remove
+        && right_pos < active_indices.len()
+    {
+        active_indices.remove(right_pos);
+        sel.right_pos = if active_indices.is_empty() {
+            None
+        } else {
+            Some(right_pos.min(active_indices.len() - 1))
+        };
+        changed = true;
+    } else if let Some(delta) = pending_move
+        && let Some(p) = sel.right_pos
+        && p < active_indices.len()
+    {
+        let next = p as isize + delta;
+        if next >= 0 && (next as usize) < active_indices.len() {
+            let np = next as usize;
+            active_indices.swap(p, np);
+            sel.right_pos = Some(np);
+            changed = true;
+        }
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, sel));
+    changed
 }
 
 /// Grid-aligned `Width × Height` integer dimension inputs for Settings panels (e.g. minimum
@@ -1663,5 +2318,123 @@ mod tests {
             btn_w >= 210.0,
             "ComboBox closed button should stretch flush to ctrl_w (~220pt), got {btn_w}"
         );
+    }
+
+    #[test]
+    fn toggle_row_aligns_switch_flush_with_row_right_edge() {
+        let ctx = Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let mut on = true;
+        let mut switch_right = 0.0_f32;
+        let mut row_right = 0.0_f32;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 120.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            ui.set_width(376.0);
+            row_right = ui.available_rect_before_wrap().right();
+            let resp = setting_toggle_row(ui, "Remember UI", &mut on, "");
+            switch_right = resp.rect.right();
+        });
+        out.textures_delta.clear();
+        assert!(
+            (row_right - switch_right).abs() <= 2.0,
+            "toggle_switch should sit flush against right margin (row_right={row_right}, switch_right={switch_right})"
+        );
+    }
+
+    #[test]
+    fn preset_color_dropdown_renders_checkerboard_and_custom_hex_and_batched_checkerboard() {
+        let ctx = Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let presets = [
+            ColorPresetOption {
+                label: "Midnight",
+                swatch_rgb: Some([17, 17, 17]),
+                is_checkerboard: false,
+                is_custom: false,
+            },
+            ColorPresetOption {
+                label: "Checkerboard",
+                swatch_rgb: None,
+                is_checkerboard: true,
+                is_custom: false,
+            },
+            ColorPresetOption {
+                label: "Custom...",
+                swatch_rgb: None,
+                is_checkerboard: false,
+                is_custom: true,
+            },
+        ];
+        let mut outcome = ColorDropdownOutcome::default();
+        let mut ctrl_area_w = 0.0_f32;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 220.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            ui.set_width(376.0);
+            paint_alpha_checkerboard(
+                ui.painter(),
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 60.0)),
+                12.0,
+            );
+            setting_row(ui, "Backdrop", |ui, ctrl_w| {
+                ctrl_area_w = ctrl_w;
+                outcome = preset_color_dropdown(
+                    ui,
+                    "test_color_dd",
+                    &presets,
+                    2,
+                    [0x33, 0x66, 0x99],
+                    ctrl_w,
+                );
+            });
+        });
+        out.textures_delta.clear();
+        assert_eq!(outcome.selected_index, None);
+        assert!(!outcome.open_custom_picker);
+        assert!(
+            ctrl_area_w >= 210.0,
+            "Color dropdown control column should align flush (~220pt), got {ctrl_area_w}"
+        );
+    }
+
+    #[test]
+    fn dual_list_organizer_renders_and_accepts_ordered_indices() {
+        let ctx = Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let items = [
+            OrganizerItem {
+                id: "open",
+                label: "Open",
+                icon: Some(Icon::FolderOpen),
+            },
+            OrganizerItem {
+                id: "refresh",
+                label: "Refresh",
+                icon: Some(Icon::Refresh),
+            },
+            OrganizerItem {
+                id: "settings",
+                label: "Settings",
+                icon: Some(Icon::Settings),
+            },
+        ];
+        let mut active = vec![2, 0];
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 260.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            ui.set_width(480.0);
+            let changed =
+                dual_list_organizer(ui, "test_dual", "All", "Active", &items, &mut active, 160.0);
+            assert!(!changed);
+        });
+        out.textures_delta.clear();
+        assert_eq!(active, vec![2, 0]);
     }
 }

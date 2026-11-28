@@ -21,14 +21,16 @@ use crate::theme::{DesignTokens, active_palette};
 
 pub const MIN_SIDEBAR_PANEL_HEIGHT: f32 = 30.0;
 
-/// Tracks panel vertical stacking order, collapsed state, pinned panels, live drag-reorder state,
-/// and per-panel upper split heights.
+/// Tracks panel vertical stacking order, collapsed state, pinned panels, detached floating panels,
+/// saved floating panel geometry, live drag-reorder state, and per-panel upper split heights.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SidebarDockState {
     order: Vec<String>,
     collapsed: BTreeSet<String>,
     pinned: BTreeSet<String>,
+    floating: BTreeSet<String>,
+    floating_rects: BTreeMap<String, [f32; 4]>,
     split_heights: BTreeMap<String, f32>,
     natural_heights: BTreeMap<String, f32>,
     #[serde(skip)]
@@ -37,10 +39,16 @@ pub struct SidebarDockState {
 
 impl SidebarDockState {
     pub fn new(default_order: &[&str]) -> Self {
+        Self::new_with_floating(default_order, &[])
+    }
+
+    pub fn new_with_floating(default_order: &[&str], default_floating: &[&str]) -> Self {
         Self {
             order: default_order.iter().map(|s| (*s).to_owned()).collect(),
             collapsed: BTreeSet::new(),
             pinned: BTreeSet::new(),
+            floating: default_floating.iter().map(|s| (*s).to_owned()).collect(),
+            floating_rects: BTreeMap::new(),
             split_heights: BTreeMap::new(),
             natural_heights: BTreeMap::new(),
             dragging_id: None,
@@ -189,6 +197,53 @@ impl SidebarDockState {
         self.dragging_id = id.map(ToOwned::to_owned);
     }
 
+    pub fn is_floating(&self, id: &str) -> bool {
+        self.floating.contains(id)
+    }
+
+    pub fn set_floating(&mut self, id: &str, floating: bool) {
+        if floating {
+            self.floating.insert(id.to_owned());
+        } else {
+            self.floating.remove(id);
+        }
+    }
+
+    pub fn docked_visible_ids<'a>(&mut self, active_ids: &[&'a str]) -> Vec<&'a str> {
+        let docked: Vec<&'a str> = active_ids
+            .iter()
+            .copied()
+            .filter(|id| !self.is_floating(id))
+            .collect();
+        self.ordered_visible_ids(&docked)
+    }
+
+    pub fn floating_visible_ids<'a>(&self, active_ids: &[&'a str]) -> Vec<&'a str> {
+        active_ids
+            .iter()
+            .copied()
+            .filter(|id| self.is_floating(id))
+            .collect()
+    }
+
+    pub fn floating_rect(&self, id: &str) -> Option<[f32; 4]> {
+        self.floating_rects.get(id).copied()
+    }
+
+    pub fn set_floating_rect(&mut self, id: &str, rect: [f32; 4]) {
+        if rect.iter().all(|v| v.is_finite()) {
+            self.floating_rects.insert(id.to_owned(), rect);
+        }
+    }
+
+    pub fn floating_snapshot(&self) -> Vec<String> {
+        self.floating.iter().cloned().collect()
+    }
+
+    pub fn floating_rects_snapshot(&self) -> BTreeMap<String, [f32; 4]> {
+        self.floating_rects.clone()
+    }
+
     pub fn order_snapshot(&self) -> Vec<String> {
         self.order.clone()
     }
@@ -203,13 +258,35 @@ impl SidebarDockState {
         }
         self.collapsed = collapsed.iter().cloned().collect();
     }
+
+    pub fn restore_floating_session(
+        &mut self,
+        floating: Option<&[String]>,
+        floating_rects: &BTreeMap<String, [f32; 4]>,
+    ) {
+        if let Some(saved_floating) = floating {
+            self.floating = saved_floating.iter().cloned().collect();
+        }
+        self.floating_rects = floating_rects.clone();
+    }
 }
 
-/// Interaction output returned by [`sidebar_panel`].
+/// Placement & sizing constraints for [`floating_panel`].
+#[derive(Debug, Clone, Copy)]
+pub struct FloatingPanelPlacement {
+    pub default_pos: Pos2,
+    pub default_width: f32,
+    pub min_width: f32,
+    pub max_height: f32,
+    pub constrain_rect: Rect,
+}
+
+/// Interaction output returned by [`sidebar_panel`] and [`floating_panel`].
 pub struct SidebarPanelOutcome {
     pub response: Response,
     pub close_clicked: bool,
     pub pin_clicked: bool,
+    pub float_toggle_clicked: bool,
     pub options_clicked: bool,
     pub options_anchor: Option<Pos2>,
     pub options_rect: Option<Rect>,
@@ -218,10 +295,11 @@ pub struct SidebarPanelOutcome {
     pub header_drag_started: bool,
     pub header_dragging: bool,
     pub header_drag_stopped: bool,
+    pub header_drag_delta: Vec2,
     pub natural_height_pt: f32,
 }
 
-/// Descriptor for a single panel inside [`sidebar_container`].
+/// Descriptor for a single panel inside [`sidebar_container`] or [`floating_panel`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SidebarPanelSpec<'a> {
     pub id: &'a str,
@@ -232,6 +310,10 @@ pub struct SidebarPanelSpec<'a> {
     pub options_active: bool,
     pub options_tooltip: Option<&'a str>,
     pub pinned: bool,
+    /// Code-level toggle enabling/disabling the Float/Dock button in the panel header.
+    pub allow_floating: bool,
+    /// `true` when rendered as a detached [`floating_panel`] (hides Up/Down move buttons).
+    pub floating: bool,
     pub max_height_pt: Option<f32>,
 }
 
@@ -437,9 +519,10 @@ pub fn sidebar_splitter(ui: &mut Ui, id_salt: &str) -> (f32, bool) {
     (dy, resp.double_clicked())
 }
 
-/// Reusable collapsible/reorderable/pinnable Sidebar Panel card component:
-/// - Title bar with collapse chevron, optional icon, draggable title, Pin toggle, Up/Down move
-///   arrows, conditional `Options` button (hidden unless `spec.has_options == true`), and `Close`.
+/// Reusable collapsible/reorderable Sidebar Panel card component:
+/// - Title bar with collapse chevron, optional icon, draggable title, Up/Down move arrows (hidden
+///   when `spec.floating == true`), optional Float/Dock toggle button (`spec.allow_floating`),
+///   conditional `Options` button (hidden unless `spec.has_options == true`), and `Close`.
 /// - When `spec.max_height_pt` clips the card shorter than its natural content height, the body
 ///   scrolls internally so the lower panel cleanly covers the clipped boundary without squishing controls.
 #[allow(clippy::too_many_arguments)]
@@ -451,9 +534,195 @@ pub fn sidebar_panel(
     can_move_down: bool,
     add_body: impl FnOnce(&mut Ui),
 ) -> SidebarPanelOutcome {
+    render_panel_card(
+        ui,
+        spec,
+        collapsed,
+        can_move_up,
+        can_move_down,
+        false,
+        add_body,
+    )
+}
+
+/// Render a detached floating panel card (drag header to reposition within `constrain_rect`,
+/// bottom-right resize grip when expanded, double-click grip to reset size/auto-fit height,
+/// Up/Down arrows hidden cleanly). Returns the same [`SidebarPanelOutcome`] as [`sidebar_panel`].
+pub fn floating_panel(
+    ctx: &egui::Context,
+    mut spec: SidebarPanelSpec<'_>,
+    placement: FloatingPanelPlacement,
+    saved_rect: Option<&mut [f32; 4]>,
+    collapsed: &mut bool,
+    add_body: impl FnOnce(&mut Ui),
+) -> SidebarPanelOutcome {
+    spec.floating = true;
+    let constrain = placement.constrain_rect;
+    let min_w = placement
+        .min_width
+        .max(210.0)
+        .min(constrain.width().max(210.0));
+    let max_w = constrain.width().max(min_w);
+    let max_h = placement.max_height.max(MIN_SIDEBAR_PANEL_HEIGHT + 40.0);
+
+    let temp_id = egui::Id::unique(("photon_floating_panel_rect", spec.id));
+    let mut rect_arr = saved_rect.as_deref().copied().unwrap_or_else(|| {
+        ctx.data(|d| d.get_temp::<[f32; 4]>(temp_id)).unwrap_or([
+            placement.default_pos.x,
+            placement.default_pos.y,
+            placement.default_width,
+            0.0,
+        ])
+    });
+    if rect_arr[2] < 50.0 || !rect_arr[2].is_finite() {
+        rect_arr = [
+            placement.default_pos.x,
+            placement.default_pos.y,
+            placement.default_width,
+            0.0,
+        ];
+    }
+
+    let mut w = rect_arr[2].clamp(min_w, max_w);
+    let mut manual_h = if rect_arr[3] > 1.0 && rect_arr[3].is_finite() {
+        Some(rect_arr[3].clamp(MIN_SIDEBAR_PANEL_HEIGHT + 36.0, max_h))
+    } else {
+        None
+    };
+
+    let est_h = if *collapsed {
+        MIN_SIDEBAR_PANEL_HEIGHT + 4.0
+    } else {
+        manual_h.unwrap_or(max_h.min(280.0))
+    };
+    let clamp_pos = |x: f32, y: f32, cur_w: f32, cur_h: f32| -> Pos2 {
+        let min_x = constrain.left();
+        let max_x = (constrain.right() - cur_w).max(min_x);
+        let min_y = constrain.top();
+        let max_y = (constrain.bottom() - cur_h.min(constrain.height())).max(min_y);
+        Pos2::new(x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+    };
+    let mut pos = clamp_pos(rect_arr[0], rect_arr[1], w, est_h);
+
+    spec.max_height_pt = if *collapsed {
+        None
+    } else {
+        Some(manual_h.unwrap_or(max_h))
+    };
+
+    let area_id = egui::Id::unique(("photon_floating_panel", spec.id));
+    let mut card_outcome: Option<SidebarPanelOutcome> = None;
+    let area_resp = egui::Area::new(area_id)
+        .order(egui::Order::Middle)
+        .fixed_pos(pos)
+        .constrain_to(constrain)
+        .show(ctx, |ui| {
+            ui.set_width(w);
+            ui.set_max_width(w);
+            let out = render_panel_card(ui, spec, collapsed, false, false, true, add_body);
+            card_outcome = Some(out);
+        });
+
+    let outcome = card_outcome.expect("floating_panel body must run");
+    let card_rect = outcome.response.rect;
+
+    if outcome.header_drag_started
+        || (card_rect.contains(
+            ctx.input(|i| i.pointer.interact_pos())
+                .unwrap_or(Pos2::new(-1.0, -1.0)),
+        ) && ctx.input(|i| i.pointer.any_pressed()))
+    {
+        ctx.move_to_top(area_resp.response.layer_id);
+    }
+
+    if outcome.header_dragging && outcome.header_drag_delta.length_sq() > 0.0 {
+        pos = clamp_pos(
+            pos.x + outcome.header_drag_delta.x,
+            pos.y + outcome.header_drag_delta.y,
+            w,
+            card_rect.height(),
+        );
+        ctx.request_repaint();
+    } else {
+        // Keep clamped after window resize too
+        pos = clamp_pos(pos.x, pos.y, w, card_rect.height());
+    }
+
+    // Bottom-right corner resize grip (only when expanded)
+    if !*collapsed {
+        let grip_sz = Vec2::splat(14.0);
+        let grip_rect = Rect::from_min_size(card_rect.right_bottom() - grip_sz, grip_sz);
+        let grip_area = egui::Area::new(area_id.with("resize_grip"))
+            .order(egui::Order::Middle)
+            .fixed_pos(grip_rect.min)
+            .show(ctx, |ui| {
+                let pal = active_palette(ui.ctx());
+                let (r, resp) = ui.allocate_exact_size(grip_sz, Sense::click_and_drag());
+                let line_c = if resp.dragged() {
+                    pal.accent
+                } else if resp.hovered() {
+                    pal.text_primary
+                } else {
+                    pal.text_muted.gamma_multiply(0.55)
+                };
+                let stroke = Stroke::new(1.25, line_c);
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(r.right() - 9.0, r.bottom() - 2.0),
+                        Pos2::new(r.right() - 2.0, r.bottom() - 9.0),
+                    ],
+                    stroke,
+                );
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(r.right() - 5.0, r.bottom() - 2.0),
+                        Pos2::new(r.right() - 2.0, r.bottom() - 5.0),
+                    ],
+                    stroke,
+                );
+                resp.on_hover_cursor(CursorIcon::ResizeNwSe)
+                    .on_hover_text("Drag corner to resize panel (double-click to reset)")
+            });
+        ctx.move_to_top(grip_area.response.layer_id);
+        let grip_resp = grip_area.inner;
+        if grip_resp.dragged() {
+            let d = grip_resp.drag_delta();
+            w = (w + d.x).clamp(min_w, max_w);
+            let next_h = (card_rect.height() + d.y).clamp(MIN_SIDEBAR_PANEL_HEIGHT + 36.0, max_h);
+            manual_h = Some(next_h);
+            pos = clamp_pos(pos.x, pos.y, w, next_h);
+            ctx.request_repaint();
+        } else if grip_resp.double_clicked() {
+            w = placement.default_width.clamp(min_w, max_w);
+            manual_h = None;
+            pos = clamp_pos(pos.x, pos.y, w, max_h.min(280.0));
+            ctx.request_repaint();
+        }
+    }
+
+    let next_arr = [pos.x, pos.y, w, manual_h.unwrap_or(0.0)];
+    ctx.data_mut(|d| d.insert_temp(temp_id, next_arr));
+    if let Some(slot) = saved_rect {
+        *slot = next_arr;
+    }
+
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_panel_card(
+    ui: &mut Ui,
+    spec: SidebarPanelSpec<'_>,
+    collapsed: &mut bool,
+    can_move_up: bool,
+    can_move_down: bool,
+    with_shadow: bool,
+    add_body: impl FnOnce(&mut Ui),
+) -> SidebarPanelOutcome {
     let pal = active_palette(ui.ctx());
     let mut close_clicked = false;
     let pin_clicked = false;
+    let mut float_toggle_clicked = false;
     let mut options_clicked = false;
     let mut options_anchor: Option<Pos2> = None;
     let mut options_rect: Option<Rect> = None;
@@ -462,20 +731,29 @@ pub fn sidebar_panel(
     let mut header_drag_started = false;
     let mut header_dragging = false;
     let mut header_drag_stopped = false;
+    let mut header_drag_delta = Vec2::ZERO;
     let mut natural_body_h = 0.0_f32;
     let mut header_h = MIN_SIDEBAR_PANEL_HEIGHT;
 
-    let card_frame = Frame::NONE
+    let mut card_frame = Frame::NONE
         .fill(pal.bg_surface)
         .corner_radius(CornerRadius::same(DesignTokens::RADIUS_MD))
         .stroke(Stroke::new(
             1.0,
-            if spec.pinned {
+            if spec.pinned || spec.floating {
                 pal.border_strong
             } else {
                 pal.border
             },
         ));
+    if with_shadow {
+        card_frame = card_frame.shadow(egui::Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(96),
+        });
+    }
 
     let card_resp = card_frame.show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -501,7 +779,8 @@ pub fn sidebar_panel(
 
         let hdr_out = hdr_frame.show(ui, |ui| {
             ui.horizontal(|ui| {
-                // Right-side controls first so left title area takes remaining width cleanly
+                // Right-side controls first (`right_to_left`) so L->R reads:
+                // `[Up] [Down] [Float/Dock] ([Options]) [Close]` (Up/Down hidden when floating).
                 let mut right_edge_x = ui.max_rect().right();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -533,24 +812,45 @@ pub fn sidebar_panel(
                         }
                     }
 
-                    if header_micro_btn(
-                        ui,
-                        Icon::ChevronDown,
-                        false,
-                        can_move_down,
-                        "Move panel down",
-                    )
-                    .clicked()
-                    {
-                        move_delta = 1;
-                    }
-                    if header_micro_btn(ui, Icon::ChevronUp, false, can_move_up, "Move panel up")
-                        .clicked()
-                    {
-                        move_delta = -1;
+                    // Float / Dock toggle button (after Move Up/Down on the right side of header)
+                    if spec.allow_floating {
+                        let (ic, tip) = if spec.floating {
+                            (Icon::DockPanel, "Dock panel back to sidebar")
+                        } else {
+                            (Icon::FloatPanel, "Float panel")
+                        };
+                        if header_micro_btn(ui, ic, spec.floating, true, tip).clicked() {
+                            float_toggle_clicked = true;
+                        }
                     }
 
-                    // Left side: Collapse chevron + Title (draggable to reorder!)
+                    // Move Up / Down buttons: strictly hidden when panel is floating
+                    if !spec.floating {
+                        if header_micro_btn(
+                            ui,
+                            Icon::ChevronDown,
+                            false,
+                            can_move_down,
+                            "Move panel down",
+                        )
+                        .clicked()
+                        {
+                            move_delta = 1;
+                        }
+                        if header_micro_btn(
+                            ui,
+                            Icon::ChevronUp,
+                            false,
+                            can_move_up,
+                            "Move panel up",
+                        )
+                        .clicked()
+                        {
+                            move_delta = -1;
+                        }
+                    }
+
+                    // Left side: Collapse chevron + Title (draggable to reorder or move floating!)
                     let title_zone_w = (ui.available_width()).max(36.0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.set_max_width(title_zone_w);
@@ -583,9 +883,16 @@ pub fn sidebar_panel(
                         header_drag_started = drag_lbl.drag_started();
                         header_dragging = drag_lbl.dragged();
                         header_drag_stopped = drag_lbl.drag_stopped();
-                        let _ = drag_lbl
-                            .on_hover_cursor(CursorIcon::Grab)
-                            .on_hover_text("Drag to reorder or double-click to collapse");
+                        if header_dragging {
+                            header_drag_delta = drag_lbl.drag_delta();
+                        }
+                        let _ = drag_lbl.on_hover_cursor(CursorIcon::Grab).on_hover_text(
+                            if spec.floating {
+                                "Drag to move floating panel or double-click to collapse"
+                            } else {
+                                "Drag to reorder or double-click to collapse"
+                            },
+                        );
                     });
                     right_edge_x = close_btn.rect.right();
                 });
@@ -629,7 +936,7 @@ pub fn sidebar_panel(
         }
     });
 
-    if header_dragging {
+    if header_dragging && !spec.floating {
         ui.painter().rect_stroke(
             card_resp.response.rect,
             CornerRadius::same(DesignTokens::RADIUS_MD),
@@ -648,6 +955,7 @@ pub fn sidebar_panel(
         response: card_resp.response,
         close_clicked,
         pin_clicked,
+        float_toggle_clicked,
         options_clicked,
         options_anchor,
         options_rect,
@@ -656,6 +964,7 @@ pub fn sidebar_panel(
         header_drag_started,
         header_dragging,
         header_drag_stopped,
+        header_drag_delta,
         natural_height_pt,
     }
 }
@@ -741,7 +1050,66 @@ mod tests {
                 );
                 assert!(!r2.close_clicked);
                 assert!(!r2.pin_clicked);
+                assert!(!r2.float_toggle_clicked);
             });
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn floating_panel_defaults_header_toggle_and_hides_move_arrows() {
+        let mut dock = SidebarDockState::new_with_floating(
+            &["inspector", "color_adjust"],
+            &["inspector", "color_adjust"],
+        );
+        assert!(dock.is_floating("inspector"));
+        assert!(dock.is_floating("color_adjust"));
+        assert!(
+            dock.docked_visible_ids(&["inspector", "color_adjust"])
+                .is_empty()
+        );
+        assert_eq!(
+            dock.floating_visible_ids(&["inspector", "color_adjust"]),
+            vec!["inspector", "color_adjust"]
+        );
+
+        dock.set_floating("inspector", false);
+        assert_eq!(
+            dock.docked_visible_ids(&["inspector", "color_adjust"]),
+            vec!["inspector"]
+        );
+
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let mut collapsed = false;
+        let mut saved_rect = [400.0, 48.0, 276.0, 0.0];
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {
+            let f_out = floating_panel(
+                &ctx,
+                SidebarPanelSpec {
+                    id: "inspector",
+                    title: "Image Inspector",
+                    icon: Some(Icon::Info),
+                    has_options: false,
+                    allow_floating: true,
+                    floating: true,
+                    ..Default::default()
+                },
+                FloatingPanelPlacement {
+                    default_pos: Pos2::new(400.0, 48.0),
+                    default_width: 276.0,
+                    min_width: 240.0,
+                    max_height: 420.0,
+                    constrain_rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)),
+                },
+                Some(&mut saved_rect),
+                &mut collapsed,
+                |ui| {
+                    ui.label("Metadata");
+                },
+            );
+            assert!(!f_out.float_toggle_clicked);
+            assert_eq!(f_out.move_delta, 0);
         });
         out.textures_delta.clear();
     }

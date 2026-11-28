@@ -3,6 +3,8 @@
 //!
 //! Pure data definitions (`L3 protocol`) — zero GUI, image decoder, or runtime dependencies.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -240,6 +242,9 @@ pub struct FilmstripConfig {
     /// Defaults to `false` (OFF) so new profiles incur zero thumbnail work until toggled ON.
     #[serde(default)]
     pub default_visible: bool,
+    /// Overlay translucent preview strip over bottom of canvas instead of resizing viewport.
+    #[serde(default)]
+    pub overlay: bool,
     #[serde(default = "default_tile_height_pt")]
     pub tile_height_pt: u16,
 }
@@ -248,6 +253,7 @@ impl Default for FilmstripConfig {
     fn default() -> Self {
         Self {
             default_visible: false,
+            overlay: false,
             tile_height_pt: 96,
         }
     }
@@ -262,6 +268,7 @@ fn default_viewport_bg_rgb() -> [u8; 3] {
 pub enum ViewportBackground {
     #[default]
     ThemeDefault,
+    Checkerboard,
     Black,
     DarkGray,
     NeutralGray,
@@ -271,8 +278,9 @@ pub enum ViewportBackground {
 }
 
 impl ViewportBackground {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::ThemeDefault,
+        Self::Checkerboard,
         Self::Black,
         Self::DarkGray,
         Self::NeutralGray,
@@ -284,18 +292,23 @@ impl ViewportBackground {
     pub const fn label(self) -> &'static str {
         match self {
             Self::ThemeDefault => "Theme",
+            Self::Checkerboard => "Checkerboard",
             Self::Black => "Black",
-            Self::DarkGray => "Dark",
-            Self::NeutralGray => "Neutral",
-            Self::LightGray => "Light",
+            Self::DarkGray => "Dark Gray",
+            Self::NeutralGray => "Neutral Gray",
+            Self::LightGray => "Light Gray",
             Self::White => "White",
             Self::Custom => "Custom",
         }
     }
 
+    pub const fn is_checkerboard(self) -> bool {
+        matches!(self, Self::Checkerboard)
+    }
+
     pub const fn resolve_rgb(self, custom_rgb: [u8; 3]) -> Option<[u8; 3]> {
         match self {
-            Self::ThemeDefault => None,
+            Self::ThemeDefault | Self::Checkerboard => None,
             Self::Black => Some([0, 0, 0]),
             Self::DarkGray => Some([24, 24, 28]),
             Self::NeutralGray => Some([96, 96, 102]),
@@ -423,35 +436,125 @@ impl Default for ReaderConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickToolbarAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl QuickToolbarAlign {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Float Left",
+            Self::Center => "Center",
+            Self::Right => "Float Right",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewerQuickActionId {
+    #[serde(alias = "open")]
+    OpenFile,
+    OpenFolder,
+    Refresh,
+    Zoom,
+    Flip,
+    Rotate,
+    ViewModes,
+    Filmstrip,
+    ColorAdjust,
+    Inspector,
+    BackToBrowser,
+}
+
+impl ViewerQuickActionId {
+    pub const ALL: [Self; 11] = [
+        Self::OpenFile,
+        Self::OpenFolder,
+        Self::Refresh,
+        Self::Zoom,
+        Self::Flip,
+        Self::Rotate,
+        Self::ViewModes,
+        Self::Filmstrip,
+        Self::ColorAdjust,
+        Self::Inspector,
+        Self::BackToBrowser,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OpenFile => "Open File (Ctrl+O)",
+            Self::OpenFolder => "Open Folder (Ctrl+Shift+O)",
+            Self::Refresh => "Refresh (F5)",
+            Self::Zoom => "Zoom Group",
+            Self::Flip => "Flip H / V",
+            Self::Rotate => "Rotate Group",
+            Self::ViewModes => "Reader Modes",
+            Self::Filmstrip => "Filmstrip Toggle (F)",
+            Self::ColorAdjust => "Color & Light (A)",
+            Self::Inspector => "Image Inspector (I)",
+            Self::BackToBrowser => "Back to Browser",
+        }
+    }
+}
+
+fn default_viewer_quick_order() -> Vec<ViewerQuickActionId> {
+    vec![
+        ViewerQuickActionId::Refresh,
+        ViewerQuickActionId::Zoom,
+        ViewerQuickActionId::Flip,
+        ViewerQuickActionId::Rotate,
+        ViewerQuickActionId::ViewModes,
+        ViewerQuickActionId::Filmstrip,
+        ViewerQuickActionId::ColorAdjust,
+        ViewerQuickActionId::Inspector,
+        ViewerQuickActionId::BackToBrowser,
+    ]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ViewerQuickActionConfig {
-    pub show_open: bool,
-    pub show_refresh: bool,
-    pub show_zoom: bool,
-    pub show_flip: bool,
-    pub show_rotate: bool,
-    pub show_view_modes: bool,
-    pub show_filmstrip: bool,
-    pub show_color_adjust: bool,
-    pub show_inspector: bool,
-    pub show_back_to_browser: bool,
+    #[serde(default)]
+    pub align: QuickToolbarAlign,
+    #[serde(default = "default_true")]
+    pub show_left_open: bool,
+    #[serde(default = "default_viewer_quick_order")]
+    pub active: Vec<ViewerQuickActionId>,
 }
 
 impl Default for ViewerQuickActionConfig {
     fn default() -> Self {
         Self {
-            show_open: true,
-            show_refresh: true,
-            show_zoom: true,
-            show_flip: true,
-            show_rotate: true,
-            show_view_modes: true,
-            show_filmstrip: true,
-            show_color_adjust: true,
-            show_inspector: true,
-            show_back_to_browser: true,
+            align: QuickToolbarAlign::Center,
+            show_left_open: true,
+            active: default_viewer_quick_order(),
         }
+    }
+}
+
+impl ViewerQuickActionConfig {
+    pub fn sanitized(mut self) -> Self {
+        let mut dedup = Vec::with_capacity(self.active.len());
+        for id in self.active.drain(..) {
+            if !dedup.contains(&id) {
+                dedup.push(id);
+            }
+        }
+        self.active = dedup;
+        self
+    }
+
+    pub fn contains(&self, id: ViewerQuickActionId) -> bool {
+        self.active.contains(&id)
     }
 }
 
@@ -524,13 +627,14 @@ impl ViewerConfig {
             .fixed_height_pt
             .clamp(self.window.min_height_pt, 4320);
         self.reader.manga_page_gap_pt = self.reader.manga_page_gap_pt.clamp(0, 64);
+        self.quick_actions = self.quick_actions.sanitized();
         self
     }
 }
 
 /// Ephemeral per-instance window/panel session state (`ui_state.json`).
 /// Kept compatible with Phase 2 fields if an older `ui_state.json` exists.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ViewerUiState {
     #[serde(default = "default_window_w")]
     pub window_width: u32,
@@ -546,6 +650,11 @@ pub struct ViewerUiState {
     pub sidebar_order: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sidebar_collapsed: Vec<String>,
+    /// `None` lets Viewer apply built-in defaults (`inspector` + `color_adjust` float by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_floating: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sidebar_floating_rects: BTreeMap<String, [f32; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_monitor_w_pt: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -564,6 +673,8 @@ impl Default for ViewerUiState {
             show_color_panel: false,
             sidebar_order: Vec::new(),
             sidebar_collapsed: Vec::new(),
+            sidebar_floating: None,
+            sidebar_floating_rects: BTreeMap::new(),
             last_monitor_w_pt: None,
             last_monitor_h_pt: None,
             last_native_ppp_milli: None,

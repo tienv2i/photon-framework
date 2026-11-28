@@ -74,8 +74,14 @@ Mọi giao diện mới hoặc chỉnh sửa trên tầng **L2 (`comp-egui-kit`)
    - Bắt buộc render thành **một khối liền lạc duy nhất** có **viền bao quanh** (`border_strong`) và **separator dọc** giữa các đoạn (không tách thành nhiều nút rời rạc).
 2. **Ưu tiên Dropdown (`ComboBox`) cho tập tuỳ chọn lớn hoặc có Custom Option**:
    - Tuyệt đối KHÔNG dùng segmented control khi có nhiều lựa chọn (`>= 4` mục) hoặc chứa tuỳ chọn tuỳ chỉnh (`Custom...`); luôn ưu tiên **Dropdown (`ComboBox`)** trong `setting_row` (ví dụ `Display Font`, `Viewport Background`, `I/O Profile`, `Thumbnail Size`, `Sort Field`, `Startup Folder`).
-3. **Bố cục Settings dạng Grid 2 cột ngay ngắn**:
-   - Sử dụng thống nhất `setting_row`, `setting_toggle_row` và `setting_pair_row` để căn thẳng cột nhãn bên trái và cột control bên phải; loại bỏ hiệu ứng mở rộng/thu nhỏ (animate resize) dialog khi chuyển tab.
-4. **Modal Layering & Dialog Resize**:
-   - Nền mờ modal backdrop đặt ở `Order::Middle` (`move_to_top` trong `Middle`), luôn thấp hơn `Order::Foreground` của Dialog Window để khi bấm ra ngoài không bao giờ đẩy scrim lên che mờ chính dialog hay làm kẹt UI.
+3. **Bố cục Settings dạng Grid 2 cột & Canh phải đồng đều**:
+   - Mọi Settings item 1 dòng (`setting_row`, `setting_toggle_row`, `setting_dimensions_row`, `preset_color_dropdown`, giá trị `<num>` trên `labeled_scrubber`) phải đặt phần nhãn bên trái và **phần ô value / toggle switch / control canh về bên phải, dóng đều thẳng hàng một mép phải chung**; loại bỏ hiệu ứng mở rộng/thu nhỏ (animate resize) dialog khi chuyển tab.
+4. **Quy tắc Thiết kế Tuỳ chọn Màu sắc (`Color Option` Dropdown + Color Picker)**:
+   - Ô chọn màu (như `Viewport Background Color`) dùng dạng **Dropdown xổ xuống một ô duy nhất, KHÔNG vẽ thêm ô swatch màu rời bên ngoài**.
+   - Chọn mục `Custom…` trong dropdown sẽ mở component bảng chọn màu dùng chung (`color_picker_dialog` với Color Wheel HSV, thanh độ sáng, mã màu `#RRGGBB`, và nút pick màu `Pick`).
+   - Sau khi chọn màu xong, mục và giá trị hiển thị của dropdown trở thành **`Custom #RRGGBB`** (kèm ô màu nhỏ inline bên trong dropdown nếu hiển thị gọn).
+5. **Tuỳ chỉnh Quick Actions (Office Dual-List Style)**:
+   - Giao diện tuỳ chỉnh Quick Actions sử dụng mẫu 2 cột dùng chung (`dual_list_organizer`): danh sách bên trái liệt kê toàn bộ nút, danh sách bên phải chứa các nút đang kích hoạt, cặp nút `Add >` / `< Remove` ở giữa và cặp nút `Up` / `Down` để đổi thứ tự hiển thị.
+6. **Modal Layering & Dialog Resize**:
+   - Nền mờ modal backdrop đặt ở `Order::Middle` (`move_to_top` trong `Middle`), luôn thấp hơn `Order::Foreground` của Dialog Window để khi bấm ra ngoài không bao giờ đẩy scrim lên che mờ chính dialog hay làm kẹt UI; các modal con cấp 2 (như Color Picker bật từ Settings) dùng tầng `Order::Tooltip` trên nền Settings.
    - Dialog chỉ cho phép resize duy nhất qua grip tại **góc dưới bên phải**.

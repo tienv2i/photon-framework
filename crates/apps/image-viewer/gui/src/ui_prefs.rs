@@ -1,6 +1,7 @@
 //! Runtime GUI presentation state bridging durable per-app `ViewerConfig` (`config.json`)
 //! and per-instance `ViewerUiState` (`ui_state.json`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use comp_egui_kit::{
@@ -13,7 +14,7 @@ use viewer_protocol::{
     ViewerUiState, ViewportBackground,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ViewerUiPrefs {
     pub theme_mode: ThemeMode,
     pub ui_scale_pct: u16,
@@ -33,6 +34,8 @@ pub struct ViewerUiPrefs {
     pub show_color_panel: bool,
     pub sidebar_order: Vec<String>,
     pub sidebar_collapsed: Vec<String>,
+    pub sidebar_floating: Option<Vec<String>>,
+    pub sidebar_floating_rects: BTreeMap<String, [f32; 4]>,
     pub tile_height_pt: u16,
     pub show_settings_dialog: bool,
     pub settings_tab: usize,
@@ -94,6 +97,16 @@ impl ViewerUiPrefs {
             } else {
                 Vec::new()
             },
+            sidebar_floating: if cfg.window.remember_ui_state {
+                ui_state.sidebar_floating.clone()
+            } else {
+                None
+            },
+            sidebar_floating_rects: if cfg.window.remember_ui_state {
+                ui_state.sidebar_floating_rects.clone()
+            } else {
+                BTreeMap::new()
+            },
             tile_height_pt: cfg.filmstrip.tile_height_pt.clamp(64, 180),
             show_settings_dialog: false,
             settings_tab: 0,
@@ -129,6 +142,8 @@ impl ViewerUiPrefs {
                 show_color_panel: self.show_color_panel,
                 sidebar_order: self.sidebar_order.clone(),
                 sidebar_collapsed: self.sidebar_collapsed.clone(),
+                sidebar_floating: self.sidebar_floating.clone(),
+                sidebar_floating_rects: self.sidebar_floating_rects.clone(),
                 last_monitor_w_pt: self.last_monitor_w_pt,
                 last_monitor_h_pt: self.last_monitor_h_pt,
                 last_native_ppp_milli: self.last_native_ppp_milli,
@@ -142,6 +157,8 @@ impl ViewerUiPrefs {
                 show_color_panel: false,
                 sidebar_order: Vec::new(),
                 sidebar_collapsed: Vec::new(),
+                sidebar_floating: None,
+                sidebar_floating_rects: BTreeMap::new(),
                 last_monitor_w_pt: self.last_monitor_w_pt,
                 last_monitor_h_pt: self.last_monitor_h_pt,
                 last_native_ppp_milli: self.last_native_ppp_milli,

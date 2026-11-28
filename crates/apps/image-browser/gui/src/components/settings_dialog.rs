@@ -1,18 +1,17 @@
 //! App-local compact modal Settings dialog for `photon-image-browser` built directly on
 //! [`comp_egui_kit::settings_dialog`], [`comp_egui_kit::segmented_control_sized`],
-//! [`comp_egui_kit::setting_row`], [`comp_egui_kit::setting_toggle_row`],
-//! [`comp_egui_kit::setting_dimensions_row`], and [`comp_egui_kit::labeled_scrubber`] using a
-//! clean two-column grid.
+//! [`comp_egui_kit::dual_list_organizer`], and clean two-column right-aligned grid rows.
 
 use browser_protocol::{
-    BrowserConfig, BrowserSortField, BrowserSortOrder, BrowserThumbSize, BrowserViewMode,
-    IoModeSetting, StartupFolderMode,
+    BrowserConfig, BrowserQuickActionId, BrowserSortField, BrowserSortOrder, BrowserThumbSize,
+    BrowserViewMode, IoModeSetting, StartupFolderMode,
 };
 use comp_egui_kit::{
-    AntiAliasingMode, DesignTokens, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, FontChoice,
-    ScrubberSpec, SegmentOption, ThemeMode, UI_SCALE_PCT_MAX, UI_SCALE_PCT_MIN, active_palette,
-    labeled_scrubber, section_heading, segmented_control_sized, setting_dimensions_row,
-    setting_row, setting_toggle_row, settings_dialog, sized_button,
+    AntiAliasingMode, DesignTokens, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, FontChoice, Icon,
+    OrganizerItem, ScrubberSpec, SegmentOption, ThemeMode, UI_SCALE_PCT_MAX, UI_SCALE_PCT_MIN,
+    active_palette, dual_list_organizer, labeled_scrubber, section_heading,
+    segmented_control_sized, setting_dimensions_row, setting_row, setting_toggle_row,
+    settings_dialog, sized_button,
 };
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use egui::{ComboBox, Context, TextEdit};
@@ -60,6 +59,17 @@ fn io_mode_label(m: IoModeSetting) -> &'static str {
     }
 }
 
+fn browser_quick_icon(id: BrowserQuickActionId) -> Icon {
+    match id {
+        BrowserQuickActionId::OpenFolder => Icon::FolderOpen,
+        BrowserQuickActionId::Copy => Icon::Copy,
+        BrowserQuickActionId::Paste => Icon::Paste,
+        BrowserQuickActionId::Rename => Icon::Rename,
+        BrowserQuickActionId::Trash => Icon::Trash,
+        BrowserQuickActionId::Refresh => Icon::Refresh,
+    }
+}
+
 pub fn render_browser_settings_dialog(
     ctx: &Context,
     prefs: &mut BrowserUiPrefs,
@@ -84,7 +94,7 @@ pub fn render_browser_settings_dialog(
     let dlg_resp = settings_dialog(
         ctx,
         "Browser Settings",
-        480.0,
+        490.0,
         &SETTINGS_TABS,
         &mut tab_idx,
         &mut open,
@@ -429,45 +439,44 @@ pub fn render_browser_settings_dialog(
                 );
             }
             2 => {
-                section_heading(ui, "Toolbar Quick Actions");
+                section_heading(ui, "Customize Quick Actions");
                 ui.add_space(6.0);
-                setting_toggle_row(
+                let all_items: Vec<OrganizerItem<'_>> = BrowserQuickActionId::ALL
+                    .iter()
+                    .map(|&id| OrganizerItem {
+                        id: match id {
+                            BrowserQuickActionId::OpenFolder => "qa-open-folder",
+                            BrowserQuickActionId::Copy => "qa-copy",
+                            BrowserQuickActionId::Paste => "qa-paste",
+                            BrowserQuickActionId::Rename => "qa-rename",
+                            BrowserQuickActionId::Trash => "qa-trash",
+                            BrowserQuickActionId::Refresh => "qa-refresh",
+                        },
+                        label: id.label(),
+                        icon: Some(browser_quick_icon(id)),
+                    })
+                    .collect();
+                let mut active_indices: Vec<usize> = config
+                    .quick_actions
+                    .active
+                    .iter()
+                    .filter_map(|id| BrowserQuickActionId::ALL.iter().position(|c| c == id))
+                    .collect();
+                if dual_list_organizer(
                     ui,
-                    "Open Folder",
-                    &mut config.quick_actions.show_open_folder,
-                    "Ctrl+O",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Copy Files",
-                    &mut config.quick_actions.show_copy,
-                    "Ctrl+C",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Paste Files",
-                    &mut config.quick_actions.show_paste,
-                    "Ctrl+V",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Rename Entry",
-                    &mut config.quick_actions.show_rename,
-                    "F2",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Move to Trash",
-                    &mut config.quick_actions.show_trash,
-                    "Delete",
-                );
-                setting_toggle_row(
-                    ui,
-                    "Refresh Folder",
-                    &mut config.quick_actions.show_refresh,
-                    "F5",
-                );
-                ui.add_space(4.0);
+                    "browser_quick_actions_org",
+                    "All Quick Actions",
+                    "Active Toolbar",
+                    &all_items,
+                    &mut active_indices,
+                    252.0,
+                ) {
+                    config.quick_actions.active = active_indices
+                        .into_iter()
+                        .filter_map(|i| BrowserQuickActionId::ALL.get(i).copied())
+                        .collect();
+                }
+                ui.add_space(6.0);
                 ui.label(
                     egui::RichText::new(
                         "Appearance & Settings remains pinned on the right end of the bar.",
@@ -588,6 +597,20 @@ pub fn render_browser_settings_dialog(
     prefs.sync_to_config(config);
 
     if prefs.show_settings_dialog {
+        for (idx, rect) in dlg_resp.tab_rects.iter().enumerate() {
+            if let Some((_, label)) = SETTINGS_TABS.get(idx) {
+                semantics.push(ViewportSemanticNode {
+                    id: format!("settings-tab-{idx}"),
+                    role: "tab".to_owned(),
+                    label: (*label).to_owned(),
+                    rect: Some(*rect),
+                    enabled: true,
+                    selected: idx == prefs.settings_tab,
+                    visible: true,
+                    value: None,
+                });
+            }
+        }
         let mut s_rect = ctx.content_rect();
         let win_id = egui::Id::unique(("photon_custom_modal_win", "Browser Settings"));
         if let Some(layer_r) = ctx.memory(|m| m.area_rect(win_id)) {

@@ -6,7 +6,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use comp_egui_kit::{
-    BannerKind, active_palette, edge_nav_button, paint_drop_overlay, status_banner,
+    BannerKind, active_palette, edge_nav_button, paint_alpha_checkerboard, paint_drop_overlay,
+    status_banner,
 };
 use comp_egui_viewport::{
     EDGE_NAV_ZONE_WIDTH, GenerationTextureCache, ManhwaFitKind, OVERVIEW_TEXTURE_OPTIONS,
@@ -131,6 +132,7 @@ pub struct CanvasStageCtx<'a> {
     pub color_lut: Option<&'a ColorAdjustLut>,
     pub color_revision: u64,
     pub viewport_bg: egui::Color32,
+    pub viewport_checkerboard: bool,
     pub aa_filter: egui::TextureFilter,
 }
 
@@ -167,6 +169,7 @@ pub fn render_canvas_stage(
         color_lut,
         color_revision,
         viewport_bg,
+        viewport_checkerboard,
         aa_filter,
     } = stage;
     let ctx = ui.ctx().clone();
@@ -211,6 +214,9 @@ pub fn render_canvas_stage(
                 tex_cache.clear();
                 tiled_pool.clear();
                 let (canvas_rect, resp) = ui.allocate_exact_size(avail, Sense::hover());
+                if viewport_checkerboard {
+                    paint_alpha_checkerboard(ui.painter(), canvas_rect, 12.0);
+                }
 
                 if !block_canvas_pointer && resp.hovered() {
                     let (ctrl_held, scroll_y) =
@@ -567,7 +573,11 @@ pub fn render_canvas_stage(
                     };
 
                     let painter = ui.painter();
-                    painter.rect_filled(canvas_rect, 0.0, viewport_bg);
+                    if viewport_checkerboard {
+                        paint_alpha_checkerboard(painter, canvas_rect, 12.0);
+                    } else {
+                        painter.rect_filled(canvas_rect, 0.0, viewport_bg);
+                    }
                     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
                     if let Some(lf) = l_frame_ref {
@@ -752,13 +762,20 @@ pub fn render_canvas_stage(
                                 } else {
                                     Cow::Borrowed(frame_data.image.rgba8.as_slice())
                                 };
+                                if viewport_checkerboard {
+                                    paint_alpha_checkerboard(ui.painter(), canvas_rect, 12.0);
+                                }
                                 let report = tiled_pool.paint_tiled_image(
                                     TiledPaintCtx {
                                         ctx: &ctx,
                                         painter: ui.painter(),
                                         canvas_rect,
                                         image_rect: tf.image_rect,
-                                        backdrop: viewport_bg,
+                                        backdrop: if viewport_checkerboard {
+                                            egui::Color32::TRANSPARENT
+                                        } else {
+                                            viewport_bg
+                                        },
                                         generation: paint_gen,
                                         full_size,
                                         overview_size: [
@@ -836,7 +853,11 @@ pub fn render_canvas_stage(
                                     aa_filter,
                                 );
                                 let painter = ui.painter();
-                                painter.rect_filled(canvas_rect, 0.0, viewport_bg);
+                                if viewport_checkerboard {
+                                    paint_alpha_checkerboard(painter, canvas_rect, 12.0);
+                                } else {
+                                    painter.rect_filled(canvas_rect, 0.0, viewport_bg);
+                                }
                                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
                                 paint_transformed_texture_rect(
                                     painter,
@@ -869,6 +890,9 @@ pub fn render_canvas_stage(
                                     &upload_buf,
                                     aa_filter,
                                 );
+                                if viewport_checkerboard {
+                                    paint_alpha_checkerboard(ui.painter(), canvas_rect, 12.0);
+                                }
                                 let tf = paint_image_in_canvas_with_bg_fit_rect(
                                     ui.painter(),
                                     canvas_rect,
@@ -882,7 +906,11 @@ pub fn render_canvas_stage(
                                     state.flip_h,
                                     state.flip_v,
                                     rot_q,
-                                    viewport_bg,
+                                    if viewport_checkerboard {
+                                        egui::Color32::TRANSPARENT
+                                    } else {
+                                        viewport_bg
+                                    },
                                 );
                                 active_image_rect = Some(tf.image_rect);
                                 effective_pixel_scale_out = tf.effective_scale * ppp;

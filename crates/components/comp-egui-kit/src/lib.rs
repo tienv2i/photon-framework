@@ -19,9 +19,9 @@ pub mod theme;
 pub mod widgets;
 
 pub use dialogs::{
-    ClipboardService, FileFilterSpec, MenubarItemSpec, MenubarOutcome, PendingDialog,
-    PopupMenuEntry, PopupMenuItem, PopupMenuOutcome, SettingsDialogResponse,
-    compute_context_menu_pos, compute_dialog_transition_rect, confirm_dialog, copy_file_to_dir,
+    ClipboardService, ColorPickerOutcome, FileFilterSpec, MenubarItemSpec, MenubarOutcome,
+    PendingDialog, PopupMenuEntry, PopupMenuItem, PopupMenuOutcome, SettingsDialogResponse,
+    color_picker_dialog, compute_context_menu_pos, confirm_dialog, copy_file_to_dir,
     create_folder_safely, delete_file_permanently, duplicate_file_safely, menubar_row,
     modal_dialog, move_file_to_dir, move_to_trash, open_externally_system,
     open_with_system_app_picker, popover_window, popup_menu, popup_menu_with_rects,
@@ -38,20 +38,21 @@ pub use fonts::{
 };
 pub use icons::{Icon, paint_icon, set_use_svg_icons, use_svg_icons};
 pub use sidebar::{
-    SidebarDockState, SidebarPanelOutcome, SidebarPanelSpec, SidebarSide, sidebar_container,
-    sidebar_container_side, sidebar_panel, sidebar_splitter,
+    FloatingPanelPlacement, SidebarDockState, SidebarPanelOutcome, SidebarPanelSpec, SidebarSide,
+    floating_panel, sidebar_container, sidebar_container_side, sidebar_panel, sidebar_splitter,
 };
 pub use theme::{
     AntiAliasingMode, DesignTokens, PaletteTokens, ThemeController, ThemeMode, active_palette,
     apply_anti_aliasing,
 };
 pub use widgets::{
-    BannerKind, BreadcrumbOutcome, ButtonVariant, DetailsTableColumn, FilterBarOutcome,
-    ListRowSpec, ScrubberSpec, SegmentOption, SegmentedControlOutcome, ThumbnailCardSpec,
-    breadcrumbs_bar, button, details_table_header, details_table_row, edge_nav_button,
-    filter_search_bar, icon_button, key_value_row, labeled_scrubber, list_row,
-    paint_modal_lock_scrim, section_heading, segmented_control, segmented_control_sized,
+    BannerKind, BreadcrumbOutcome, ButtonVariant, ColorDropdownOutcome, ColorPresetOption,
+    DetailsTableColumn, FilterBarOutcome, ListRowSpec, OrganizerItem, ScrubberSpec, SegmentOption,
+    SegmentedControlOutcome, ThumbnailCardSpec, breadcrumbs_bar, button, details_table_header,
+    details_table_row, dual_list_organizer, edge_nav_button, filter_search_bar, icon_button,
+    key_value_row, labeled_scrubber, list_row, paint_alpha_checkerboard, paint_modal_lock_scrim,
+    preset_color_dropdown, section_heading, segmented_control, segmented_control_sized,
     setting_dimensions_row, setting_row, setting_toggle_row, sized_button, status_banner,
-    thumbnail_card, toolbar_icon_button, toolbar_separator, toolbar_separator_sized,
+    thumbnail_card, toggle_switch, toolbar_icon_button, toolbar_separator, toolbar_separator_sized,
     truncated_label,
 };
