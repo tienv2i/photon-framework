@@ -18,7 +18,7 @@ use crate::ui_prefs::ViewerUiPrefs;
 
 pub const TOOLBAR_BTN_SIZE: f32 = 24.0;
 const TOOLBAR_GAP: f32 = 2.0;
-const TOOLBAR_SEP_W: f32 = 6.0;
+const TOOLBAR_SEP_W: f32 = 4.0;
 const TOOLBAR_SEP_H: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,12 +44,14 @@ pub enum ToolbarAction {
     Filmstrip,
     ColorAdjust,
     Inspector,
+    BackToBrowser,
     Settings,
 }
 
 // Progressive 1-by-1 demotion order (`Prev`, `Fullscreen`, `Next` NEVER enter overflow!).
-const DEMOTION_ORDER: [ToolbarAction; 19] = [
+const DEMOTION_ORDER: [ToolbarAction; 20] = [
     ToolbarAction::ReaderOptions,
+    ToolbarAction::BackToBrowser,
     ToolbarAction::Refresh,
     ToolbarAction::FlipV,
     ToolbarAction::FlipH,
@@ -95,10 +97,11 @@ const VIEW_MODE_GROUP: [ToolbarAction; 4] = [
     ToolbarAction::ViewManhwa,
     ToolbarAction::ReaderOptions,
 ];
-const PANEL_GROUP: [ToolbarAction; 3] = [
+const PANEL_GROUP: [ToolbarAction; 4] = [
     ToolbarAction::Filmstrip,
     ToolbarAction::ColorAdjust,
     ToolbarAction::Inspector,
+    ToolbarAction::BackToBrowser,
 ];
 const RIGHT_SETTINGS_GROUP: [ToolbarAction; 1] = [ToolbarAction::Settings];
 
@@ -425,6 +428,15 @@ fn describe_action(
             enabled: true,
             value: None,
         },
+        ToolbarAction::BackToBrowser => ActionMeta {
+            semantic_id: "btn-back-browser",
+            label: "Back to Photon Browser",
+            shortcut: "",
+            icon: Icon::ArrowLeft,
+            active: false,
+            enabled: true,
+            value: None,
+        },
         ToolbarAction::Settings => ActionMeta {
             semantic_id: "btn-appearance",
             label: "Settings",
@@ -503,6 +515,7 @@ fn emit_intent(
         }
         ToolbarAction::ColorAdjust => intents.push(ViewerUiIntent::ToggleColorPanel),
         ToolbarAction::Inspector => intents.push(ViewerUiIntent::ToggleInspector),
+        ToolbarAction::BackToBrowser => intents.push(ViewerUiIntent::BackToBrowserRequested),
         ToolbarAction::Settings => intents.push(ViewerUiIntent::ToggleAppearance),
     }
 }
@@ -596,7 +609,7 @@ pub fn render_top_bar(
     let mut hidden_actions: Vec<ToolbarAction> = Vec::new();
 
     let area_resp = egui::Area::new(Id::unique("viewer_toolbar"))
-        .order(Order::Foreground)
+        .order(Order::Middle)
         .fixed_pos(zone.min)
         .constrain(false)
         .movable(false)

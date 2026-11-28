@@ -151,6 +151,7 @@ def main() -> None:
             "btn-reader-options",
             "btn-color-adjust",
             "btn-info",
+            "btn-back-browser",
             "btn-appearance",
             "status-bar",
         ):
@@ -167,8 +168,12 @@ def main() -> None:
             < nodes["btn-filmstrip"]["bounds"]["x"]
             < nodes["btn-color-adjust"]["bounds"]["x"]
         )
-        # Color & Inspector sit in center cluster strictly to the left of Settings
-        assert nodes["btn-info"]["bounds"]["x"] < nodes["btn-appearance"]["bounds"]["x"]
+        # Color & Inspector + Back-to-Browser sit in center cluster strictly to the left of Settings
+        assert (
+            nodes["btn-info"]["bounds"]["x"]
+            < nodes["btn-back-browser"]["bounds"]["x"]
+            < nodes["btn-appearance"]["bounds"]["x"]
+        )
 
         # 2. Zoom way in -> top toolbar & bottom status bar auto-hide cleanly
         assert ctl(sb, "p6", ["zoom", "4.0"])[0] == 0
@@ -198,9 +203,11 @@ def main() -> None:
 
         # 3. Toggle Sidebar panels: Inspector & Color & Light + Flip H + screenshot
         assert ctl(sb, "p6", ["debug", "action", "--target-id", "btn-info", "--action", "click"])[0] == 0
+        time.sleep(0.08)
         assert ctl(sb, "p6", ["debug", "action", "--target-id", "btn-color-adjust", "--action", "click"])[0] == 0
+        time.sleep(0.08)
         assert ctl(sb, "p6", ["flip-horizontal"])[0] == 0
-        time.sleep(0.15)
+        time.sleep(0.2)
         rc, tree_side = ctl(sb, "p6", ["debug", "ui-tree"])
         assert rc == 0
         side_ids = {n["id"] for n in tree_side["nodes"]}
@@ -210,7 +217,9 @@ def main() -> None:
         assert ctl(sb, "p6", ["debug", "screenshot", "--output", str(shot_side)])[0] == 0
         # Close panels before testing Dual & Manhwa
         assert ctl(sb, "p6", ["debug", "action", "--target-id", "btn-info", "--action", "click"])[0] == 0
+        time.sleep(0.08)
         assert ctl(sb, "p6", ["debug", "action", "--target-id", "btn-color-adjust", "--action", "click"])[0] == 0
+        time.sleep(0.08)
         assert ctl(sb, "p6", ["flip-horizontal"])[0] == 0
 
         # 4. Dual View (Manga style): step Next from Cover -> Spread [p1, p2] (RTL: Blue | Red)!

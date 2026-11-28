@@ -23,13 +23,15 @@ pub const MIN_SIDEBAR_PANEL_HEIGHT: f32 = 30.0;
 
 /// Tracks panel vertical stacking order, collapsed state, pinned panels, live drag-reorder state,
 /// and per-panel upper split heights.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SidebarDockState {
     order: Vec<String>,
     collapsed: BTreeSet<String>,
     pinned: BTreeSet<String>,
     split_heights: BTreeMap<String, f32>,
     natural_heights: BTreeMap<String, f32>,
+    #[serde(skip)]
     dragging_id: Option<String>,
 }
 
@@ -262,7 +264,14 @@ fn header_micro_btn(
     }
 }
 
-/// Render the borderless, background-transparent outer Right Sidebar dock (`top_inset_pt` /
+/// Side edge where a dockable sidebar container attaches (`Left` or `Right`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarSide {
+    Left,
+    Right,
+}
+
+/// Render a borderless, background-transparent outer Right Sidebar dock (`top_inset_pt` /
 /// `bottom_inset_pt` dynamically adjust as overlay bars show or auto-hide).
 pub fn sidebar_container(
     ui: &mut Ui,
@@ -270,6 +279,30 @@ pub fn sidebar_container(
     top_inset_pt: f32,
     bottom_inset_pt: f32,
     default_width_pt: f32,
+    add_panels: impl FnOnce(&mut Ui),
+) -> Response {
+    sidebar_container_side(
+        ui,
+        id_salt,
+        SidebarSide::Right,
+        top_inset_pt,
+        bottom_inset_pt,
+        default_width_pt,
+        235.0..=400.0,
+        add_panels,
+    )
+}
+
+/// Shared borderless, background-transparent Sidebar dock supporting both Left and Right window edges.
+#[allow(clippy::too_many_arguments)]
+pub fn sidebar_container_side(
+    ui: &mut Ui,
+    id_salt: &str,
+    side: SidebarSide,
+    top_inset_pt: f32,
+    bottom_inset_pt: f32,
+    default_width_pt: f32,
+    width_range: std::ops::RangeInclusive<f32>,
     add_panels: impl FnOnce(&mut Ui),
 ) -> Response {
     let frame = Frame::NONE
@@ -282,9 +315,13 @@ pub fn sidebar_container(
         })
         .stroke(Stroke::NONE);
 
-    let resp = egui::Panel::right(id_salt)
+    let panel = match side {
+        SidebarSide::Left => egui::Panel::left(id_salt),
+        SidebarSide::Right => egui::Panel::right(id_salt),
+    };
+    let resp = panel
         .default_size(default_width_pt)
-        .size_range(235.0..=400.0)
+        .size_range(width_range)
         .frame(frame)
         .show_separator_line(false)
         .show(ui, |ui| {
@@ -348,7 +385,7 @@ pub fn sidebar_panel(
 ) -> SidebarPanelOutcome {
     let pal = active_palette(ui.ctx());
     let mut close_clicked = false;
-    let mut pin_clicked = false;
+    let pin_clicked = false;
     let mut options_clicked = false;
     let mut options_anchor: Option<Pos2> = None;
     let mut move_delta: isize = 0;
@@ -437,16 +474,8 @@ pub fn sidebar_panel(
                     {
                         move_delta = -1;
                     }
-                    let pin_tip = if spec.pinned {
-                        "Unpin panel"
-                    } else {
-                        "Pin panel to top"
-                    };
-                    if header_micro_btn(ui, Icon::Pin, spec.pinned, true, pin_tip).clicked() {
-                        pin_clicked = true;
-                    }
 
-                    // Left side: Collapse chevron + Icon + Title (draggable to reorder!)
+                    // Left side: Collapse chevron + Title (draggable to reorder!)
                     let title_zone_w = (ui.available_width()).max(36.0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.set_max_width(title_zone_w);
@@ -465,11 +494,6 @@ pub fn sidebar_panel(
                         .clicked()
                         {
                             *collapsed = !*collapsed;
-                        }
-                        if let Some(ic) = spec.icon {
-                            let (ic_r, _) =
-                                ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            paint_icon(ui.painter(), ic_r, ic, pal.text_secondary);
                         }
                         let drag_lbl = ui.add(
                             egui::Label::new(
@@ -490,7 +514,7 @@ pub fn sidebar_panel(
                     });
                     right_edge_x = close_btn.rect.right();
                 });
-                let _ = (right_edge_x, spec.id);
+                let _ = (right_edge_x, spec.id, spec.icon);
             });
         });
         header_rect = hdr_out.response.rect;
@@ -515,9 +539,12 @@ pub fn sidebar_panel(
                     scroll = scroll.max_height(mh);
                 }
                 let scroll_out = scroll.show(ui, |ui| {
-                    let body_resp = Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
-                        add_body(ui);
-                    });
+                    let body_resp =
+                        Frame::NONE
+                            .inner_margin(Margin::symmetric(8, 8))
+                            .show(ui, |ui| {
+                                add_body(ui);
+                            });
                     natural_body_h = body_resp.response.rect.height();
                 });
                 if natural_body_h <= 0.0 {

@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Photon Image Browser
+Name[vi]=Photon Image Browser
+GenericName=Image Browser
+GenericName[vi]=Trình duyệt thư viện ảnh
+Comment=Fast standalone image browser built on Photon Framework
+Comment[vi]=Trình duyệt thư viện ảnh độc lập tốc độ cao trên nền Photon Framework
+Exec=@BINDIR@/photon-image-browser %U
+TryExec=@BINDIR@/photon-image-browser
+Icon=io.github.tienv2i.Photon.ImageBrowser
+Terminal=false
+Categories=Graphics;Viewer;Photography;FileManager;
+Keywords=photo;image;browser;gallery;thumbnails;folder;
+Actions=new-window;
+StartupWMClass=io.github.tienv2i.Photon.ImageBrowser
+StartupNotify=true
+
+[Desktop Action new-window]
+Name=Open New Window
+Name[vi]=Mở cửa sổ mới
+Exec=@BINDIR@/photon-image-browser --new-window %U

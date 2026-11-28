@@ -14,11 +14,14 @@ native-dialogs = ["dep:rfd"]
 
 [dependencies]
 arboard = { workspace = true }
+comp-dir-scan = { workspace = true }
 egui = { workspace = true }
 egui_system_font_provider = { workspace = true, optional = true }
 fontique = { workspace = true, optional = true }
+resvg = { workspace = true }
 rfd = { workspace = true, optional = true }
 serde = { workspace = true }
+usvg = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

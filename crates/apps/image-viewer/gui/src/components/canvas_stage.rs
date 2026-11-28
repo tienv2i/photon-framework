@@ -34,8 +34,8 @@ const MAX_READER_GPU_TEXTURES: usize = 16;
 #[derive(Default)]
 pub struct ReaderTextureCache {
     epoch: u64,
-    textures: HashMap<(u64, u64), TextureHandle>,
-    order: VecDeque<(u64, u64)>,
+    textures: HashMap<(u64, u64, bool), TextureHandle>,
+    order: VecDeque<(u64, u64, bool)>,
     upload_count: u64,
 }
 
@@ -52,6 +52,7 @@ impl ReaderTextureCache {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn get_or_upload_frame(
         &mut self,
         ctx: &egui::Context,
@@ -59,6 +60,7 @@ impl ReaderTextureCache {
         frame: &ActiveDecodedFrame,
         color_lut: Option<&ColorAdjustLut>,
         color_revision: u64,
+        filter: egui::TextureFilter,
         tag_prefix: &str,
     ) -> &TextureHandle {
         let color_key = if color_lut.is_some() {
@@ -66,7 +68,8 @@ impl ReaderTextureCache {
         } else {
             0
         };
-        let key = (item_id, color_key);
+        let is_nearest = filter == egui::TextureFilter::Nearest;
+        let key = (item_id, color_key, is_nearest);
         if !self.textures.contains_key(&key) {
             let (w, h, raw_slice): (u32, u32, &[u8]) = if frame.image.is_streamed_overview {
                 (
@@ -87,8 +90,13 @@ impl ReaderTextureCache {
                 Cow::Borrowed(raw_slice)
             };
             let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels);
-            let name = format!("{tag_prefix}-{item_id}-{color_key}");
-            let handle = ctx.load_texture(name, img, OVERVIEW_TEXTURE_OPTIONS);
+            let name = format!("{tag_prefix}-{item_id}-{color_key}-{is_nearest}");
+            let opts = if is_nearest {
+                egui::TextureOptions::NEAREST
+            } else {
+                OVERVIEW_TEXTURE_OPTIONS
+            };
+            let handle = ctx.load_texture(name, img, opts);
             while self.textures.len() >= MAX_READER_GPU_TEXTURES {
                 if let Some(old_k) = self.order.pop_front() {
                     self.textures.remove(&old_k);
@@ -122,6 +130,8 @@ pub struct CanvasStageCtx<'a> {
     pub prev_rendered_generation: u64,
     pub color_lut: Option<&'a ColorAdjustLut>,
     pub color_revision: u64,
+    pub viewport_bg: egui::Color32,
+    pub aa_filter: egui::TextureFilter,
 }
 
 pub struct CanvasStageOutcome {
@@ -156,6 +166,8 @@ pub fn render_canvas_stage(
         prev_rendered_generation,
         color_lut,
         color_revision,
+        viewport_bg,
+        aa_filter,
     } = stage;
     let ctx = ui.ctx().clone();
     let pal = active_palette(&ctx);
@@ -190,7 +202,7 @@ pub fn render_canvas_stage(
     let mut active_image_rect: Option<Rect> = None;
 
     egui::CentralPanel::default()
-        .frame(Frame::NONE.fill(pal.bg_canvas))
+        .frame(Frame::NONE.fill(viewport_bg))
         .show(ui, |ui| {
             let avail = ui.available_size();
 
@@ -348,6 +360,7 @@ pub fn render_canvas_stage(
                                         fd,
                                         color_lut,
                                         color_revision,
+                                        aa_filter,
                                         "manhwa-page",
                                     );
                                     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -554,7 +567,7 @@ pub fn render_canvas_stage(
                     };
 
                     let painter = ui.painter();
-                    painter.rect_filled(canvas_rect, 0.0, pal.bg_canvas);
+                    painter.rect_filled(canvas_rect, 0.0, viewport_bg);
                     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
                     if let Some(lf) = l_frame_ref {
@@ -564,6 +577,7 @@ pub fn render_canvas_stage(
                             lf,
                             color_lut,
                             color_revision,
+                            aa_filter,
                             "dual-page",
                         );
                         paint_transformed_texture_rect(
@@ -609,6 +623,7 @@ pub fn render_canvas_stage(
                                 rf,
                                 color_lut,
                                 color_revision,
+                                aa_filter,
                                 "dual-page",
                             );
                             paint_transformed_texture_rect(
@@ -743,7 +758,7 @@ pub fn render_canvas_stage(
                                         painter: ui.painter(),
                                         canvas_rect,
                                         image_rect: tf.image_rect,
-                                        backdrop: pal.bg_canvas,
+                                        backdrop: viewport_bg,
                                         generation: paint_gen,
                                         full_size,
                                         overview_size: [
@@ -809,7 +824,7 @@ pub fn render_canvas_stage(
                                 } else {
                                     Cow::Borrowed(frame_data.image.rgba8.as_slice())
                                 };
-                                let tex = tex_cache.get_or_upload(
+                                let tex = tex_cache.get_or_upload_with_filter(
                                     &ctx,
                                     "active-viewer-overview",
                                     paint_gen,
@@ -818,9 +833,10 @@ pub fn render_canvas_stage(
                                         frame_data.image.overview_height,
                                     ],
                                     &upload_buf,
+                                    aa_filter,
                                 );
                                 let painter = ui.painter();
-                                painter.rect_filled(canvas_rect, 0.0, pal.bg_canvas);
+                                painter.rect_filled(canvas_rect, 0.0, viewport_bg);
                                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
                                 paint_transformed_texture_rect(
                                     painter,
@@ -845,12 +861,13 @@ pub fn render_canvas_stage(
                                 } else {
                                     Cow::Borrowed(frame_data.image.rgba8.as_slice())
                                 };
-                                let tex = tex_cache.get_or_upload(
+                                let tex = tex_cache.get_or_upload_with_filter(
                                     &ctx,
                                     "active-viewer-image",
                                     paint_gen,
                                     full_size,
                                     &upload_buf,
+                                    aa_filter,
                                 );
                                 let tf = paint_image_in_canvas_with_bg_fit_rect(
                                     ui.painter(),
@@ -865,7 +882,7 @@ pub fn render_canvas_stage(
                                     state.flip_h,
                                     state.flip_v,
                                     rot_q,
-                                    pal.bg_canvas,
+                                    viewport_bg,
                                 );
                                 active_image_rect = Some(tf.image_rect);
                                 effective_pixel_scale_out = tf.effective_scale * ppp;

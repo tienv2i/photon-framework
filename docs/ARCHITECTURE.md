@@ -1,6 +1,6 @@
-# Kiến trúc Photon Framework Workspace (`0.1.3-dev`)
+# Kiến trúc Photon Framework Workspace (`0.1.4-dev`)
 
-> **Ghi chú giai đoạn**: Dự án đã hoàn thành **Phase 1 → Phase 6** trên **`image-viewer`**: bổ sung `sidebar` hợp nhất dùng chung (`sidebar_container`/`sidebar_panel`), `labeled_scrubber` + LUT chỉnh màu tạm thời (`ColorAdjustLut`), nâng cấp `dialogs::custom` (draggable, resizable, tự thu gọn vừa nội dung, neo chuyển tab), `popup_menu` + `dialogs::system` (`Open With...`, `ClipboardService`, Trash/Delete), cùng hai chế độ đọc **Dual View (Manga RTL/LTR)** và **Vertical Strip (Manhwa)** dựa trên [`docs/COMPONENTS.md`](COMPONENTS.md). Hai ứng dụng `image-browser` và `image-editor` nằm trong lộ trình tiếp theo.
+> **Ghi chú giai đoạn**: Dự án đã hoàn thành **Phase 1 → Phase 7**: hoàn thiện **`image-viewer`** (bổ sung tuỳ chọn `ViewportBackground` trong Settings) và xây dựng mới hoàn chỉnh **`image-browser`** (`Grid | List | Details`, Quick Access, Explorer, Preview & Info, Menu Bar + Quick Actions + Unified Browser Canvas, `browser-{protocol,core,host,headless,cli,gui}`), đồng thời mở rộng mạnh tầng L2 (`comp-dir-scan::{browser,fs_ops}`, `comp-image::thumb_cache`, `comp-egui-viewport::thumb_pool`, `comp-egui-kit` widgets/menu/sidebars không icon tiêu đề). Ứng dụng `image-editor` nằm trong lộ trình tiếp theo.
 
 ## 1. Mô hình Ba Tầng & Ranh giới Crate
 

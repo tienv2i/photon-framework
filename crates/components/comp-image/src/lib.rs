@@ -12,6 +12,7 @@ pub mod color_adjust;
 pub mod extended;
 pub mod lazy_ffi;
 pub mod orientation;
+pub mod thumb_cache;
 pub mod thumbnail;
 pub mod tiled;
 
@@ -30,6 +31,7 @@ pub use orientation::{
     apply_exif_orientation, apply_exif_orientation_rgba, oriented_dimensions,
     parse_exif_orientation_bytes, probe_file_orientation, rotate_rgba8_quarters, transform_rgba8,
 };
+pub use thumb_cache::ThumbnailDiskCache;
 pub use thumbnail::{
     DecodedThumbnail, THUMBNAIL_BUCKETS_PX, decode_thumbnail, quantize_thumbnail_bucket,
 };

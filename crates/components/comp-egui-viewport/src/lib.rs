@@ -7,6 +7,7 @@
 //! Zero framework (`fw-*`), app (`viewer-*`), or `eframe` shell wrapper dependencies.
 
 pub mod reader;
+pub mod thumb_pool;
 pub mod tiled;
 
 use egui::{
@@ -17,6 +18,7 @@ pub use reader::{
     DualSpreadLayout, ManhwaFitKind, ManhwaPageSlot, compute_dual_page_rects, compute_dual_spreads,
     compute_manhwa_strip_layout, dual_spread_slots, manhwa_index_at_y, step_dual_spread_index,
 };
+pub use thumb_pool::{DEFAULT_THUMB_UPLOADS_PER_FRAME, ThumbTextureKey, ThumbnailTexturePool};
 pub use tiled::{
     MAX_TILE_UPLOADS_PER_FRAME, OVERVIEW_TEXTURE_OPTIONS, PaddedTileUpload, TILE_TEXTURE_OPTIONS,
     TiledPaintCtx, TiledRenderReport, TiledViewportPool, VIEWPORT_TILE_CONTENT_PX,
@@ -188,7 +190,7 @@ pub fn compute_viewport_transform(
 /// Dropping or replacing the handle automatically frees the previous GPU texture in `egui`.
 #[derive(Default)]
 pub struct GenerationTextureCache {
-    cached: Option<(u64, [u32; 2], TextureHandle)>,
+    cached: Option<(u64, [u32; 2], TextureFilter, TextureHandle)>,
     upload_count: u64,
 }
 
@@ -202,7 +204,7 @@ impl GenerationTextureCache {
     }
 
     pub fn current_generation(&self) -> Option<u64> {
-        self.cached.as_ref().map(|(g, _, _)| *g)
+        self.cached.as_ref().map(|(g, _, _, _)| *g)
     }
 
     pub fn clear(&mut self) {
@@ -217,17 +219,42 @@ impl GenerationTextureCache {
         size: [u32; 2],
         rgba8: &[u8],
     ) -> &TextureHandle {
-        let needs_upload =
-            !matches!(&self.cached, Some((g, sz, _)) if *g == generation && *sz == size);
+        self.get_or_upload_with_filter(
+            ctx,
+            texture_name,
+            generation,
+            size,
+            rgba8,
+            TextureFilter::Linear,
+        )
+    }
+
+    pub fn get_or_upload_with_filter(
+        &mut self,
+        ctx: &Context,
+        texture_name: &str,
+        generation: u64,
+        size: [u32; 2],
+        rgba8: &[u8],
+        filter: TextureFilter,
+    ) -> &TextureHandle {
+        let needs_upload = !matches!(
+            &self.cached,
+            Some((g, sz, f, _)) if *g == generation && *sz == size && *f == filter
+        );
         if needs_upload {
             let color_image =
                 ColorImage::from_rgba_unmultiplied([size[0] as usize, size[1] as usize], rgba8);
-            // Enable hardware mipmaps (glGenerateMipmap + GL_LINEAR_MIPMAP_LINEAR) when downscaling!
-            let handle = ctx.load_texture(texture_name, color_image, OVERVIEW_TEXTURE_OPTIONS);
-            self.cached = Some((generation, size, handle));
+            let opts = if filter == TextureFilter::Nearest {
+                TextureOptions::NEAREST
+            } else {
+                OVERVIEW_TEXTURE_OPTIONS
+            };
+            let handle = ctx.load_texture(texture_name, color_image, opts);
+            self.cached = Some((generation, size, filter, handle));
             self.upload_count += 1;
         }
-        &self.cached.as_ref().expect("texture uploaded").2
+        &self.cached.as_ref().expect("texture uploaded").3
     }
 
     /// Update magnification filter on `Nearest` (`>= 4x` pixel inspection) vs `Linear` without

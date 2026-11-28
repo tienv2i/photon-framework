@@ -41,6 +41,54 @@ impl ThemeMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AntiAliasingMode {
+    Off,
+    #[default]
+    Smooth,
+    HighQuality,
+}
+
+impl AntiAliasingMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Smooth, Self::HighQuality];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Smooth => "Smooth",
+            Self::HighQuality => "High Quality",
+        }
+    }
+
+    pub const fn texture_filter(self) -> egui::TextureFilter {
+        match self {
+            Self::Off => egui::TextureFilter::Nearest,
+            Self::Smooth | Self::HighQuality => egui::TextureFilter::Linear,
+        }
+    }
+}
+
+/// Apply live tessellation feathering (UI vector anti-aliasing) cleanly on `ctx`.
+pub fn apply_anti_aliasing(ctx: &Context, mode: AntiAliasingMode) {
+    let want_feather = mode != AntiAliasingMode::Off;
+    let want_size = match mode {
+        AntiAliasingMode::Off => 0.0_f32,
+        AntiAliasingMode::Smooth => 1.0,
+        AntiAliasingMode::HighQuality => 1.5,
+    };
+    let needs_update = ctx.options(|opts| {
+        opts.tessellation_options.feathering != want_feather
+            || (opts.tessellation_options.feathering_size_in_pixels - want_size).abs() > 0.01
+    });
+    if needs_update {
+        ctx.options_mut(|opts| {
+            opts.tessellation_options.feathering = want_feather;
+            opts.tessellation_options.feathering_size_in_pixels = want_size;
+        });
+    }
+}
+
 /// Canonical layout, spacing, corner-radius, and base typography tokens (logical points).
 pub struct DesignTokens;
 
@@ -335,5 +383,10 @@ mod tests {
         assert!(
             (ctx.style_of(Theme::Light).text_styles[&TextStyle::Button].size - 12.0).abs() < 1e-4
         );
+
+        apply_anti_aliasing(&ctx, AntiAliasingMode::Off);
+        assert!(!ctx.options(|o| o.tessellation_options.feathering));
+        apply_anti_aliasing(&ctx, AntiAliasingMode::HighQuality);
+        assert!(ctx.options(|o| o.tessellation_options.feathering));
     }
 }

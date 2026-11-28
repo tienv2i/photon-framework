@@ -19,10 +19,12 @@ pub mod theme;
 pub mod widgets;
 
 pub use dialogs::{
-    ClipboardService, FileFilterSpec, PendingDialog, PopupMenuEntry, PopupMenuItem,
-    SettingsDialogResponse, compute_context_menu_pos, compute_dialog_transition_rect,
-    confirm_dialog, copy_file_to_dir, delete_file_permanently, modal_dialog, move_file_to_dir,
-    move_to_trash, open_with_system_app_picker, popover_window, popup_menu, settings_dialog,
+    ClipboardService, FileFilterSpec, MenubarItemSpec, MenubarOutcome, PendingDialog,
+    PopupMenuEntry, PopupMenuItem, SettingsDialogResponse, compute_context_menu_pos,
+    compute_dialog_transition_rect, confirm_dialog, copy_file_to_dir, create_folder_safely,
+    delete_file_permanently, duplicate_file_safely, menubar_row, modal_dialog, move_file_to_dir,
+    move_to_trash, open_externally_system, open_with_system_app_picker, popover_window, popup_menu,
+    rename_path_safely, reveal_in_file_manager, settings_dialog,
 };
 pub use dpi::{
     DesktopEnvironment, DpiController, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, PlatformDpiProbe,
@@ -33,14 +35,20 @@ pub use fonts::{
     ActiveFontInfo, BUILTIN_NOTO_FONT_KEY, FontChoice, FontManager, FontSourcePolicy,
     NOTO_SANS_REGULAR_BYTES, builtin_noto_font_definitions, install_builtin_noto,
 };
-pub use icons::{Icon, paint_icon};
+pub use icons::{Icon, paint_icon, set_use_svg_icons, use_svg_icons};
 pub use sidebar::{
-    SidebarDockState, SidebarPanelOutcome, SidebarPanelSpec, sidebar_container, sidebar_panel,
-    sidebar_splitter,
+    SidebarDockState, SidebarPanelOutcome, SidebarPanelSpec, SidebarSide, sidebar_container,
+    sidebar_container_side, sidebar_panel, sidebar_splitter,
 };
-pub use theme::{DesignTokens, PaletteTokens, ThemeController, ThemeMode, active_palette};
+pub use theme::{
+    AntiAliasingMode, DesignTokens, PaletteTokens, ThemeController, ThemeMode, active_palette,
+    apply_anti_aliasing,
+};
 pub use widgets::{
-    BannerKind, ButtonVariant, ScrubberSpec, button, edge_nav_button, icon_button, key_value_row,
-    labeled_scrubber, paint_modal_lock_scrim, section_heading, status_banner, toolbar_icon_button,
-    toolbar_separator, toolbar_separator_sized, truncated_label,
+    BannerKind, BreadcrumbOutcome, ButtonVariant, DetailsTableColumn, FilterBarOutcome,
+    ListRowSpec, ScrubberSpec, ThumbnailCardSpec, breadcrumbs_bar, button, details_table_header,
+    details_table_row, edge_nav_button, filter_search_bar, icon_button, key_value_row,
+    labeled_scrubber, list_row, paint_modal_lock_scrim, section_heading, setting_row, sized_button,
+    status_banner, thumbnail_card, toolbar_icon_button, toolbar_separator, toolbar_separator_sized,
+    truncated_label,
 };

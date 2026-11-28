@@ -41,5 +41,6 @@ pub enum ViewerUiIntent {
     ToggleColorPanel,
     ToggleAppearance,
     ToggleInspector,
+    BackToBrowserRequested,
     QuitRequested,
 }

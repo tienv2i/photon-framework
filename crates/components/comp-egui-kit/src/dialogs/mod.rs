@@ -9,11 +9,13 @@ pub mod custom;
 pub mod system;
 
 pub use custom::{
-    PopupMenuEntry, PopupMenuItem, SettingsDialogResponse, compute_context_menu_pos,
-    compute_dialog_transition_rect, confirm_dialog, modal_dialog, popover_window, popup_menu,
-    settings_dialog,
+    MenubarItemSpec, MenubarOutcome, PopupMenuEntry, PopupMenuItem, SettingsDialogResponse,
+    compute_context_menu_pos, compute_dialog_transition_rect, confirm_dialog, menubar_row,
+    modal_dialog, popover_window, popup_menu, settings_dialog,
 };
 pub use system::{
-    ClipboardService, FileFilterSpec, PendingDialog, copy_file_to_dir, delete_file_permanently,
-    move_file_to_dir, move_to_trash, open_with_system_app_picker,
+    ClipboardService, FileFilterSpec, PendingDialog, copy_file_to_dir, create_folder_safely,
+    delete_file_permanently, duplicate_file_safely, move_file_to_dir, move_to_trash,
+    open_externally_system, open_with_system_app_picker, rename_path_safely,
+    reveal_in_file_manager,
 };

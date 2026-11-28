@@ -139,32 +139,51 @@ def main() -> int:
             if bad_img:
                 errors.append(f"[L2 pure] {pkg} depends on image crates: {sorted(bad_img)}")
 
-    # 4. L3 isolation: viewer-headless & viewer-core & viewer-protocol must have ZERO GUI deps
-    for non_gui_app_pkg in ("viewer-protocol", "viewer-core", "viewer-host", "viewer-headless"):
+    # 4. L3 isolation: non-GUI protocol/core/host/headless must have ZERO GUI deps
+    for non_gui_app_pkg in (
+        "viewer-protocol",
+        "viewer-core",
+        "viewer-host",
+        "viewer-headless",
+        "browser-protocol",
+        "browser-core",
+        "browser-host",
+        "browser-headless",
+    ):
         if non_gui_app_pkg in l3_pkgs:
             closure = cargo_tree_packages(non_gui_app_pkg, "normal,build") - {non_gui_app_pkg}
-            bad_gui = closure & (FORBIDDEN_GUI_CRATES | {"comp-egui-viewport", "viewer-gui"})
+            bad_gui = closure & (FORBIDDEN_GUI_CRATES | {"comp-egui-viewport", "viewer-gui", "browser-gui"})
             if bad_gui:
                 errors.append(
                     f"[L3 non-GUI] {non_gui_app_pkg} pulls GUI crates: {sorted(bad_gui)}"
                 )
 
-    # 5. L3 viewer-cli must have ZERO GUI, ZERO image decoder, ZERO AppCore runtime
-    if "viewer-cli" in l3_pkgs:
-        cli_closure = cargo_tree_packages("viewer-cli", "normal,build") - {"viewer-cli"}
-        bad_cli = cli_closure & (
-            FORBIDDEN_GUI_CRATES
-            | FORBIDDEN_IMAGE_CRATES
-            | {"fw-runtime", "viewer-core", "viewer-host", "viewer-gui", "comp-egui-viewport"}
-        )
-        if bad_cli:
-            errors.append(
-                f"[L3 CLI] viewer-cli pulls forbidden GUI/decoder/actor deps: {sorted(bad_cli)}"
+    # 5. L3 lightweight CLIs must have ZERO GUI, ZERO image decoder, ZERO AppCore runtime
+    for cli_pkg in ("viewer-cli", "browser-cli"):
+        if cli_pkg in l3_pkgs:
+            cli_closure = cargo_tree_packages(cli_pkg, "normal,build") - {cli_pkg}
+            bad_cli = cli_closure & (
+                FORBIDDEN_GUI_CRATES
+                | FORBIDDEN_IMAGE_CRATES
+                | {
+                    "fw-runtime",
+                    "viewer-core",
+                    "viewer-host",
+                    "viewer-gui",
+                    "browser-core",
+                    "browser-host",
+                    "browser-gui",
+                    "comp-egui-viewport",
+                }
             )
+            if bad_cli:
+                errors.append(
+                    f"[L3 CLI] {cli_pkg} pulls forbidden GUI/decoder/actor deps: {sorted(bad_cli)}"
+                )
 
-    # 6. Ensure no empty/premature Browser or Editor crates exist in Phase 1
+    # 6. Ensure no empty/premature Editor crates exist yet
     premature = [
-        name for name in (l1_pkgs + l2_pkgs + l3_pkgs) if "browser" in name or "editor" in name
+        name for name in (l1_pkgs + l2_pkgs + l3_pkgs) if "editor" in name
     ]
     if premature:
         errors.append(f"[Scope] Premature roadmap crates found: {premature}")

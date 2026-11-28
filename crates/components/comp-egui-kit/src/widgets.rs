@@ -45,7 +45,7 @@ pub fn button(
     sized_button(ui, label, icon, variant, enabled, height, 10.0)
 }
 
-fn sized_button(
+pub fn sized_button(
     ui: &mut Ui,
     label: &str,
     icon: Option<Icon>,
@@ -418,6 +418,36 @@ pub fn section_heading(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).strong().color(pal.text_secondary));
 }
 
+/// Shared two-column aligned Settings / Inspector row (`label_w = 148 pt` left, remaining
+/// `ctrl_w` justified on the right) so dropdowns align flush with full-width [`labeled_scrubber`]s.
+pub fn setting_row(ui: &mut Ui, label: &str, add_control: impl FnOnce(&mut Ui, f32)) {
+    let pal = active_palette(ui.ctx());
+    let row_w = ui.available_width().max(220.0);
+    let label_w = 148.0_f32;
+    let gap = 8.0_f32;
+    let ctrl_w = (row_w - label_w - gap).max(110.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_w, DesignTokens::CONTROL_HEIGHT),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(
+                Vec2::new(label_w, DesignTokens::CONTROL_HEIGHT),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.label(RichText::new(label).color(pal.text_secondary));
+                },
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(ctrl_w, DesignTokens::CONTROL_HEIGHT),
+                Layout::top_down_justified(Align::Min),
+                |ui| add_control(ui, ctrl_w),
+            );
+        },
+    );
+    ui.add_space(4.0);
+}
+
 /// Single-line label that strictly bounds itself to `max_width_pt` and elides overflow with `...`,
 /// preventing horizontal collisions inside dense multi-column or key/value rows.
 pub fn truncated_label(
@@ -540,13 +570,564 @@ pub fn status_banner(ui: &mut Ui, rect: Rect, title: &str, detail: Option<&str>,
     });
 }
 
+/// Shared breadcrumb navigation outcome: returns index of clicked segment (or edit toggle).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BreadcrumbOutcome {
+    pub clicked_index: Option<usize>,
+    pub edit_requested: bool,
+}
+
+/// Horizontal clickable breadcrumb trail (`/` `>` `home` `>` `Pictures`...) with horizontal
+/// scroll overflow and optional pencil/edit-path trigger.
+pub fn breadcrumbs_bar(ui: &mut Ui, labels: &[&str], show_edit_btn: bool) -> BreadcrumbOutcome {
+    let pal = active_palette(ui.ctx());
+    let mut outcome = BreadcrumbOutcome::default();
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let len = labels.len();
+        egui::ScrollArea::horizontal()
+            .id_salt("photon_breadcrumbs_scroll")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .max_width((ui.available_width() - if show_edit_btn { 32.0 } else { 0.0 }).max(80.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    for (idx, &seg) in labels.iter().enumerate() {
+                        if idx > 0 {
+                            ui.label(
+                                RichText::new(">")
+                                    .size(DesignTokens::TEXT_CAPTION)
+                                    .color(pal.text_muted),
+                            );
+                        }
+                        let is_last = idx + 1 == len;
+                        let variant = if is_last {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        };
+                        if sized_button(ui, seg, None, variant, true, 24.0, 6.0).clicked() {
+                            outcome.clicked_index = Some(idx);
+                        }
+                    }
+                });
+            });
+        if show_edit_btn
+            && toolbar_icon_button(ui, Icon::Rename, false, true, "Edit Path (Ctrl+L)", 24.0)
+                .clicked()
+        {
+            outcome.edit_requested = true;
+        }
+    });
+    outcome
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FilterBarOutcome {
+    pub changed: bool,
+    pub clear_or_close: bool,
+}
+
+/// Reusable inline `Ctrl+F` filename search/filter bar with `Aa` case sensitivity and `.*` regex
+/// toggles, count/error badge, and clear/close action.
+#[allow(clippy::too_many_arguments)]
+pub fn filter_search_bar(
+    ui: &mut Ui,
+    id_salt: &str,
+    query: &mut String,
+    case_sensitive: &mut bool,
+    use_regex: &mut bool,
+    status_label: &str,
+    regex_error: bool,
+    request_focus: bool,
+) -> FilterBarOutcome {
+    let pal = active_palette(ui.ctx());
+    let mut outcome = FilterBarOutcome::default();
+
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            let row_w = ui.available_width().max(120.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(row_w, DesignTokens::CONTROL_HEIGHT),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    let clear_tip = if query.is_empty() {
+                        "Close filter bar (Esc)"
+                    } else {
+                        "Clear filter"
+                    };
+                    if toolbar_icon_button(ui, Icon::Close, false, true, clear_tip, 24.0).clicked()
+                    {
+                        if query.is_empty() {
+                            outcome.clear_or_close = true;
+                        } else {
+                            query.clear();
+                            outcome.changed = true;
+                        }
+                    }
+                    let badge_color = if regex_error {
+                        pal.danger
+                    } else {
+                        pal.text_muted
+                    };
+                    ui.label(
+                        RichText::new(status_label)
+                            .size(DesignTokens::TEXT_CAPTION)
+                            .color(badge_color),
+                    );
+                    if sized_button(
+                        ui,
+                        ".*",
+                        None,
+                        ButtonVariant::Toggle { active: *use_regex },
+                        true,
+                        24.0,
+                        7.0,
+                    )
+                    .on_hover_text("Regex filter")
+                    .clicked()
+                    {
+                        *use_regex = !*use_regex;
+                        outcome.changed = true;
+                    }
+                    if sized_button(
+                        ui,
+                        "Aa",
+                        None,
+                        ButtonVariant::Toggle {
+                            active: *case_sensitive,
+                        },
+                        true,
+                        24.0,
+                        7.0,
+                    )
+                    .on_hover_text("Match case")
+                    .clicked()
+                    {
+                        *case_sensitive = !*case_sensitive;
+                        outcome.changed = true;
+                    }
+
+                    let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    // Measure remaining width for search text edit
+                    let avail_w = (ui.available_width() - 6.0).max(80.0);
+                    let te_id = ui.make_persistent_id(("photon_filter_input", id_salt));
+                    let te = egui::TextEdit::singleline(query)
+                        .id(te_id)
+                        .hint_text("Filter by name…")
+                        .desired_width(avail_w);
+                    let resp = ui.add(te);
+                    if request_focus {
+                        resp.request_focus();
+                    }
+                    if resp.changed() {
+                        outcome.changed = true;
+                    }
+                    paint_icon(
+                        ui.painter(),
+                        Rect::from_center_size(ic_r.center(), Vec2::splat(13.0)),
+                        Icon::Search,
+                        pal.text_muted,
+                    );
+                },
+            );
+        });
+
+    outcome
+}
+
+pub struct ThumbnailCardSpec<'a> {
+    pub card_width: f32,
+    pub preview_height: f32,
+    pub label: &'a str,
+    pub subtitle: Option<&'a str>,
+    pub texture: Option<(egui::TextureId, [u32; 2])>,
+    pub fallback_icon: Icon,
+    pub selected: bool,
+    pub is_dir: bool,
+}
+
+/// Shared virtualized browser grid card: aspect-fitted thumbnail (or crisp vector icon fallback),
+/// selected border highlight, truncated filename (`...` + hover tooltip), and muted subtitle.
+pub fn thumbnail_card(ui: &mut Ui, spec: ThumbnailCardSpec<'_>) -> Response {
+    let pal = active_palette(ui.ctx());
+    let total_h = spec.preview_height + 46.0;
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(spec.card_width.max(72.0), total_h),
+        Sense::click(),
+    );
+
+    if ui.is_rect_visible(rect) {
+        let cr = CornerRadius::same(DesignTokens::RADIUS_MD);
+        let bg = if spec.selected {
+            pal.bg_selected
+        } else if resp.is_pointer_button_down_on() {
+            pal.bg_pressed
+        } else if resp.hovered() {
+            pal.bg_hover
+        } else {
+            pal.bg_app
+        };
+        let border = if spec.selected {
+            Stroke::new(1.5, pal.accent)
+        } else if resp.hovered() {
+            Stroke::new(1.0, pal.border_strong)
+        } else {
+            Stroke::new(1.0, pal.border)
+        };
+        ui.painter().rect_filled(rect, cr, bg);
+        ui.painter()
+            .rect_stroke(rect, cr, border, StrokeKind::Inside);
+
+        let pad = 6.0;
+        let media_rect = Rect::from_min_max(
+            Pos2::new(rect.left() + pad, rect.top() + pad),
+            Pos2::new(rect.right() - pad, rect.top() + pad + spec.preview_height),
+        );
+        ui.painter().rect_filled(
+            media_rect,
+            CornerRadius::same(DesignTokens::RADIUS_SM),
+            pal.bg_canvas,
+        );
+
+        if let Some((tex_id, [tw, th])) = spec.texture
+            && tw > 0
+            && th > 0
+        {
+            let aspect = tw as f32 / th as f32;
+            let avail = media_rect.size();
+            let draw_size = if avail.x / avail.y.max(1.0) > aspect {
+                Vec2::new(avail.y * aspect, avail.y)
+            } else {
+                Vec2::new(avail.x, avail.x / aspect)
+            };
+            let draw_rect = Rect::from_center_size(media_rect.center(), draw_size.min(avail));
+            ui.painter().image(
+                tex_id,
+                draw_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            let ic_side = (spec.preview_height * 0.34).clamp(20.0, 38.0);
+            let ic_rect = Rect::from_center_size(media_rect.center(), Vec2::splat(ic_side));
+            let ic_color = if spec.is_dir {
+                pal.accent
+            } else {
+                pal.text_muted
+            };
+            paint_icon(ui.painter(), ic_rect, spec.fallback_icon, ic_color);
+        }
+
+        let text_max_w = (rect.width() - pad * 2.0).max(20.0);
+        let title_font = FontId::proportional(DesignTokens::TEXT_CONTROL);
+        let sub_font = FontId::proportional(DesignTokens::TEXT_CAPTION);
+
+        let name_layout = egui::text::LayoutJob::single_section(
+            spec.label.to_owned(),
+            egui::TextFormat::simple(title_font, pal.text_primary),
+        );
+        let mut job = name_layout;
+        job.wrap = egui::text::TextWrapping {
+            max_width: text_max_w,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let name_galley = ui.painter().layout_job(job);
+        let title_y = media_rect.bottom() + 6.0;
+        ui.painter().galley(
+            Pos2::new(rect.left() + pad, title_y),
+            name_galley,
+            pal.text_primary,
+        );
+
+        if let Some(sub) = spec.subtitle {
+            let sub_galley = ui
+                .painter()
+                .layout_no_wrap(sub.to_owned(), sub_font, pal.text_muted);
+            ui.painter().galley(
+                Pos2::new(rect.left() + pad, title_y + 17.0),
+                sub_galley,
+                pal.text_muted,
+            );
+        }
+    }
+
+    if resp.hovered() && spec.label.len() > 16 {
+        resp.clone().on_hover_text(spec.label);
+    }
+    resp
+}
+
+pub struct ListRowSpec<'a> {
+    pub icon: Icon,
+    pub label: &'a str,
+    pub trailing: Option<&'a str>,
+    pub active: bool,
+    pub accent_icon: bool,
+    pub height: f32,
+}
+
+/// Reusable single-line interactive row for List view, Quick Access items, and Explorer tree entries
+/// with bounded non-overlapping text truncation (`...`) and hover tooltip when clipped.
+pub fn list_row(ui: &mut Ui, spec: ListRowSpec<'_>) -> Response {
+    let pal = active_palette(ui.ctx());
+    let avail_w = ui.available_width().max(48.0);
+    let h = spec.height.max(24.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, h), Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let cr = CornerRadius::same(DesignTokens::RADIUS_SM);
+        let bg = if spec.active {
+            pal.bg_selected
+        } else if resp.is_pointer_button_down_on() {
+            pal.bg_pressed
+        } else if resp.hovered() {
+            pal.bg_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        if bg != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, cr, bg);
+        }
+        if spec.active {
+            ui.painter()
+                .rect_stroke(rect, cr, Stroke::new(1.0, pal.accent), StrokeKind::Inside);
+        }
+
+        let ic_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 12.0, rect.center().y),
+            Vec2::splat(14.0),
+        );
+        let ic_color = if spec.active || spec.accent_icon {
+            pal.accent
+        } else {
+            pal.text_secondary
+        };
+        paint_icon(ui.painter(), ic_rect, spec.icon, ic_color);
+
+        let mut right_edge = rect.right() - 8.0;
+        if let Some(trailing) = spec.trailing
+            && !trailing.is_empty()
+        {
+            let sub_galley = ui.painter().layout_no_wrap(
+                trailing.to_owned(),
+                FontId::proportional(DesignTokens::TEXT_CAPTION),
+                pal.text_muted,
+            );
+            let sub_w = sub_galley.size().x;
+            ui.painter().galley(
+                Pos2::new(
+                    right_edge - sub_w,
+                    rect.center().y - sub_galley.size().y * 0.5,
+                ),
+                sub_galley,
+                pal.text_muted,
+            );
+            right_edge -= sub_w + 10.0;
+        }
+
+        let label_left = rect.left() + 24.0;
+        let label_max_w = (right_edge - label_left).max(16.0);
+        let mut job = egui::text::LayoutJob::single_section(
+            spec.label.to_owned(),
+            egui::TextFormat::simple(
+                FontId::proportional(DesignTokens::TEXT_CONTROL),
+                pal.text_primary,
+            ),
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_width: label_max_w,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let label_galley = ui.painter().layout_job(job);
+        ui.painter().galley(
+            Pos2::new(label_left, rect.center().y - label_galley.size().y * 0.5),
+            label_galley,
+            pal.text_primary,
+        );
+    }
+
+    resp
+}
+
+pub struct DetailsTableColumn<'a> {
+    pub label: &'a str,
+    pub fixed_width: Option<f32>,
+    pub align_right: bool,
+    /// `Some(true)` = ascending, `Some(false)` = descending, `None` = inactive.
+    pub sorted: Option<bool>,
+}
+
+/// Sortable table header bar (`Name`, `Type`, `Size`, `Modified`); returns index of clicked column.
+pub fn details_table_header(ui: &mut Ui, cols: &[DetailsTableColumn<'_>]) -> Option<usize> {
+    let pal = active_palette(ui.ctx());
+    let mut clicked = None;
+    let total_w = ui.available_width().max(240.0);
+    let fixed_sum: f32 = cols.iter().filter_map(|c| c.fixed_width).sum();
+    let flex_count = cols
+        .iter()
+        .filter(|c| c.fixed_width.is_none())
+        .count()
+        .max(1);
+    let flex_w = ((total_w - fixed_sum - 24.0) / flex_count as f32).max(90.0);
+
+    let hdr_resp = egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(12, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (idx, col) in cols.iter().enumerate() {
+                    let w = col.fixed_width.unwrap_or(flex_w);
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click());
+                    if ui.is_rect_visible(r) {
+                        if resp.hovered() {
+                            ui.painter().rect_filled(
+                                r,
+                                CornerRadius::same(DesignTokens::RADIUS_SM),
+                                pal.bg_hover,
+                            );
+                        }
+                        let fg = if col.sorted.is_some() {
+                            pal.accent
+                        } else {
+                            pal.text_secondary
+                        };
+                        let g = ui.painter().layout_no_wrap(
+                            col.label.to_owned(),
+                            FontId::proportional(DesignTokens::TEXT_CAPTION),
+                            fg,
+                        );
+                        let icon_w = if col.sorted.is_some() { 13.0 } else { 0.0 };
+                        let total_w = g.size().x + icon_w;
+                        let x = if col.align_right {
+                            (r.right() - 6.0 - total_w).max(r.left() + 4.0)
+                        } else {
+                            r.left() + 6.0
+                        };
+                        let label_w = g.size().x;
+                        ui.painter()
+                            .galley(Pos2::new(x, r.center().y - g.size().y * 0.5), g, fg);
+                        if let Some(asc) = col.sorted {
+                            let ic = if asc { Icon::ArrowUp } else { Icon::ArrowDown };
+                            let ic_rect = Rect::from_center_size(
+                                Pos2::new(x + label_w + 8.0, r.center().y),
+                                Vec2::splat(10.0),
+                            );
+                            paint_icon(ui.painter(), ic_rect, ic, fg);
+                        }
+                    }
+                    if resp.clicked() {
+                        clicked = Some(idx);
+                    }
+                }
+            });
+        });
+    let r = hdr_resp.response.rect;
+    ui.painter().line_segment(
+        [
+            Pos2::new(r.left() + 8.0, r.bottom()),
+            Pos2::new(r.right() - 8.0, r.bottom()),
+        ],
+        Stroke::new(1.0, pal.border.gamma_multiply(0.55)),
+    );
+    clicked
+}
+
+/// Multi-column single-line details row aligned to [`details_table_header`].
+pub fn details_table_row(
+    ui: &mut Ui,
+    icon: Icon,
+    accent_icon: bool,
+    cells: &[(&str, Option<f32>, bool)],
+    selected: bool,
+    height: f32,
+) -> Response {
+    let pal = active_palette(ui.ctx());
+    let total_w = ui.available_width().max(240.0);
+    let fixed_sum: f32 = cells.iter().filter_map(|(_, w, _)| *w).sum();
+    let flex_count = cells.iter().filter(|(_, w, _)| w.is_none()).count().max(1);
+    let flex_w = ((total_w - fixed_sum - 24.0) / flex_count as f32).max(90.0);
+
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w, height.max(24.0)), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let cr = CornerRadius::same(DesignTokens::RADIUS_SM);
+        let bg = if selected {
+            pal.bg_selected
+        } else if resp.hovered() {
+            pal.bg_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        if bg != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, cr, bg);
+        }
+        if selected {
+            ui.painter()
+                .rect_stroke(rect, cr, Stroke::new(1.0, pal.accent), StrokeKind::Inside);
+        }
+
+        let mut x = rect.left() + 8.0;
+        for (idx, &(text, fixed_w, align_right)) in cells.iter().enumerate() {
+            let col_w = fixed_w.unwrap_or(flex_w);
+            let mut cell_left = x + 6.0;
+            if idx == 0 {
+                let ic_r =
+                    Rect::from_center_size(Pos2::new(x + 10.0, rect.center().y), Vec2::splat(14.0));
+                paint_icon(
+                    ui.painter(),
+                    ic_r,
+                    icon,
+                    if accent_icon || selected {
+                        pal.accent
+                    } else {
+                        pal.text_secondary
+                    },
+                );
+                cell_left = x + 24.0;
+            }
+            let max_w = (x + col_w - 6.0 - cell_left).max(16.0);
+            let fg = if idx == 0 {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            };
+            let mut job = egui::text::LayoutJob::single_section(
+                text.to_owned(),
+                egui::TextFormat::simple(FontId::proportional(DesignTokens::TEXT_CONTROL), fg),
+            );
+            job.wrap = egui::text::TextWrapping {
+                max_width: max_w,
+                max_rows: 1,
+                break_anywhere: true,
+                overflow_character: Some('…'),
+            };
+            let g = ui.painter().layout_job(job);
+            let draw_x = if align_right {
+                (x + col_w - 6.0 - g.size().x).max(cell_left)
+            } else {
+                cell_left
+            };
+            ui.painter()
+                .galley(Pos2::new(draw_x, rect.center().y - g.size().y * 0.5), g, fg);
+            x += col_w + 4.0;
+        }
+    }
+    resp
+}
+
 /// Lock the entire `egui` window behind a translucent scrim while an OS modal dialog or blocking
 /// modal overlay is active, swallowing pointer clicks/drags/scroll deltas.
 pub fn paint_modal_lock_scrim(ctx: &egui::Context, message: &str) {
     let rect = ctx.content_rect();
     let pal = active_palette(ctx);
     egui::Area::new(egui::Id::unique("photon_modal_lock_scrim"))
-        .order(egui::Order::Foreground)
+        .order(egui::Order::Tooltip)
         .fixed_pos(rect.min)
         .interactable(true)
         .show(ctx, |ui| {
@@ -740,5 +1321,67 @@ mod tests {
             paint_modal_lock_scrim(ui.ctx(), "Waiting for dialog...");
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn filter_search_bar_stays_compact_height_in_tall_panel() {
+        let ctx = Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let mut q = String::new();
+        let mut cs = false;
+        let mut rx = false;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 680.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let before = ui.cursor().top();
+            let _ = filter_search_bar(
+                ui,
+                "test-filter",
+                &mut q,
+                &mut cs,
+                &mut rx,
+                "10 / 10",
+                false,
+                false,
+            );
+            let used_h = ui.cursor().top() - before;
+            assert!(
+                used_h <= 48.0,
+                "filter_search_bar must never expand vertically (got {used_h} pt)"
+            );
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn setting_row_stretches_combobox_to_full_control_width() {
+        let ctx = Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let mut choice = 0usize;
+        let mut btn_w = 0.0_f32;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(380.0, 200.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            ui.set_width(376.0);
+            setting_row(ui, "Theme", |ui, ctrl_w| {
+                let r = egui::ComboBox::from_id_salt("test_combo")
+                    .selected_text("Dark")
+                    .width(ctrl_w)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut choice, 0, "Dark");
+                        ui.selectable_value(&mut choice, 1, "Light");
+                    });
+                btn_w = r.response.rect.width();
+            });
+        });
+        out.textures_delta.clear();
+        assert!(
+            btn_w >= 210.0,
+            "ComboBox closed button should stretch flush to ctrl_w (~220pt), got {btn_w}"
+        );
     }
 }

@@ -1,6 +1,6 @@
 # Đặc tả CLI, Per-App Config & MCP Contract (`CLI.md`)
 
-> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho bộ thực thi của Image Viewer (`0.1.3-dev`): `photon-image-viewer` (GUI), `photon-image-viewer-headless` (Headless service) và `photon-image-viewerctl` (CLI, Offline Config Manager & MCP bridge). Khi cài kênh Dev qua `just install-dev viewer`, các lệnh tương ứng có hậu tố `-dev` (`photon-image-viewer-dev`, `photon-image-viewerctl-dev`) và mặc định dùng `profile = dev`.
+> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho cả Image Viewer (`photon-image-viewer*`) và Image Browser (`photon-image-browser*`) ở phiên bản **`0.1.4-dev`**. Khi cài kênh Dev qua `just install-dev viewer` / `just install-dev browser`, các lệnh tương ứng mang hậu tố `-dev` và mặc định `profile = dev` với tệp cấu hình riêng từng app.
 
 ## 1. Khởi chạy Instance (`GUI` & `Headless`)
 
@@ -106,3 +106,28 @@ photon-image-viewerctl quit
 - `viewer_screenshot`: Chụp khung hình OpenGL thật (hỗ trợ `min_revision`, `min_generation`, `wait_thumbnails`).
 - `viewer_ui_tree`: Trả về cây ngữ nghĩa (`SemanticNode`) của các phần tử đang hiển thị trong viewport.
 - `viewer_diagnostics`: Tổng hợp trạng thái runtime, IPC, readiness milestones và lỗi gần nhất.
+
+---
+
+## 4. CLI & MCP cho `photon-image-browserctl`
+
+```bash
+# Khởi chạy Browser GUI hoặc Headless
+photon-image-browser /path/to/library
+photon-image-browser-headless --profile sandbox --sandbox-dir /tmp/sb --instance hl /path/to/library
+
+# Điều hướng, hiển thị, sắp xếp & truy vấn Browser
+photon-image-browserctl status
+photon-image-browserctl query state
+photon-image-browserctl query thumb-diagnostics
+photon-image-browserctl open-folder /path/to/folder
+photon-image-browserctl select /path/to/image.png
+photon-image-browserctl view-mode grid | list | details
+photon-image-browserctl sort name|modified|size|kind --order asc|desc
+photon-image-browserctl thumb-size xs|s|m|l|xl
+photon-image-browserctl debug ui-tree
+photon-image-browserctl debug action --target-id btn-settings --action click
+photon-image-browserctl debug screenshot --output shot.png
+photon-image-browserctl mcp     # MCP 2024-11-05 tools: browser_status, browser_query, browser_dispatch, browser_screenshot, browser_ui_tree
+photon-image-browserctl quit
+```

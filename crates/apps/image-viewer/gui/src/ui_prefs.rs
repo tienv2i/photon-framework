@@ -4,12 +4,13 @@
 use std::path::{Path, PathBuf};
 
 use comp_egui_kit::{
-    FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, FontChoice, FontSourcePolicy, ThemeMode,
-    UI_SCALE_PCT_MAX, UI_SCALE_PCT_MIN,
+    AntiAliasingMode, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, FontChoice, FontSourcePolicy,
+    ThemeMode, UI_SCALE_PCT_MAX, UI_SCALE_PCT_MIN,
 };
 use viewer_host::{load_viewer_ui_state, save_viewer_config, save_viewer_ui_state};
 use viewer_protocol::{
-    AppearanceConfig, ConfigFontChoice, ConfigThemeMode, ViewerConfig, ViewerUiState,
+    AppearanceConfig, ConfigAntiAliasingMode, ConfigFontChoice, ConfigThemeMode, ViewerConfig,
+    ViewerUiState, ViewportBackground,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +21,11 @@ pub struct ViewerUiPrefs {
     pub font_choice: FontChoice,
     pub custom_font_path: Option<String>,
     pub custom_mono_font_path: Option<String>,
+    pub viewport_bg: ViewportBackground,
+    pub viewport_custom_rgb: [u8; 3],
+    pub use_svg_icons: bool,
+    pub hardware_acceleration: bool,
+    pub anti_aliasing: AntiAliasingMode,
     pub window_width: u32,
     pub window_height: u32,
     pub show_inspector: bool,
@@ -53,6 +59,11 @@ impl ViewerUiPrefs {
             font_choice: to_kit_font(cfg.appearance.font_choice),
             custom_font_path: cfg.appearance.custom_font_path.clone(),
             custom_mono_font_path: cfg.appearance.custom_mono_font_path.clone(),
+            viewport_bg: cfg.appearance.viewport_bg,
+            viewport_custom_rgb: cfg.appearance.viewport_custom_rgb,
+            use_svg_icons: cfg.appearance.use_svg_icons,
+            hardware_acceleration: cfg.appearance.hardware_acceleration,
+            anti_aliasing: to_kit_aa(cfg.appearance.anti_aliasing),
             window_width: ui_state.window_width.clamp(480, 7680),
             window_height: ui_state.window_height.clamp(360, 4320),
             // Panel visibility is session-only; never restore closed/open panels across restarts.
@@ -96,6 +107,13 @@ impl ViewerUiPrefs {
         save_viewer_ui_state(&state, ui_state_path);
     }
 
+    pub fn resolved_viewport_bg(&self, theme_canvas: egui::Color32) -> egui::Color32 {
+        match self.viewport_bg.resolve_rgb(self.viewport_custom_rgb) {
+            Some([r, g, b]) => egui::Color32::from_rgb(r, g, b),
+            None => theme_canvas,
+        }
+    }
+
     pub fn sync_into_config_and_save(&self, cfg: &mut ViewerConfig, config_path: &Path) {
         cfg.appearance = AppearanceConfig {
             theme_mode: from_kit_theme(self.theme_mode),
@@ -106,8 +124,29 @@ impl ViewerUiPrefs {
             font_choice: from_kit_font(self.font_choice),
             custom_font_path: self.custom_font_path.clone(),
             custom_mono_font_path: self.custom_mono_font_path.clone(),
+            viewport_bg: self.viewport_bg,
+            viewport_custom_rgb: self.viewport_custom_rgb,
+            use_svg_icons: self.use_svg_icons,
+            hardware_acceleration: self.hardware_acceleration,
+            anti_aliasing: from_kit_aa(self.anti_aliasing),
         };
         let _ = save_viewer_config(cfg, config_path);
+    }
+}
+
+fn to_kit_aa(a: ConfigAntiAliasingMode) -> AntiAliasingMode {
+    match a {
+        ConfigAntiAliasingMode::Off => AntiAliasingMode::Off,
+        ConfigAntiAliasingMode::Smooth => AntiAliasingMode::Smooth,
+        ConfigAntiAliasingMode::HighQuality => AntiAliasingMode::HighQuality,
+    }
+}
+
+fn from_kit_aa(a: AntiAliasingMode) -> ConfigAntiAliasingMode {
+    match a {
+        AntiAliasingMode::Off => ConfigAntiAliasingMode::Off,
+        AntiAliasingMode::Smooth => ConfigAntiAliasingMode::Smooth,
+        AntiAliasingMode::HighQuality => ConfigAntiAliasingMode::HighQuality,
     }
 }
 

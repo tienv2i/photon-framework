@@ -5,5 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+regex-automata = { workspace = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

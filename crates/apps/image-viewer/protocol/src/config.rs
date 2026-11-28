@@ -250,6 +250,68 @@ impl Default for FilmstripConfig {
     }
 }
 
+fn default_viewport_bg_rgb() -> [u8; 3] {
+    [18, 20, 24]
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewportBackground {
+    #[default]
+    ThemeDefault,
+    Black,
+    DarkGray,
+    NeutralGray,
+    LightGray,
+    White,
+    Custom,
+}
+
+impl ViewportBackground {
+    pub const ALL: [Self; 7] = [
+        Self::ThemeDefault,
+        Self::Black,
+        Self::DarkGray,
+        Self::NeutralGray,
+        Self::LightGray,
+        Self::White,
+        Self::Custom,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ThemeDefault => "Theme",
+            Self::Black => "Black",
+            Self::DarkGray => "Dark",
+            Self::NeutralGray => "Neutral",
+            Self::LightGray => "Light",
+            Self::White => "White",
+            Self::Custom => "Custom",
+        }
+    }
+
+    pub const fn resolve_rgb(self, custom_rgb: [u8; 3]) -> Option<[u8; 3]> {
+        match self {
+            Self::ThemeDefault => None,
+            Self::Black => Some([0, 0, 0]),
+            Self::DarkGray => Some([24, 24, 28]),
+            Self::NeutralGray => Some([96, 96, 102]),
+            Self::LightGray => Some([212, 214, 220]),
+            Self::White => Some([255, 255, 255]),
+            Self::Custom => Some(custom_rgb),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigAntiAliasingMode {
+    Off,
+    #[default]
+    Smooth,
+    HighQuality,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AppearanceConfig {
     #[serde(default)]
@@ -264,6 +326,16 @@ pub struct AppearanceConfig {
     pub custom_font_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_mono_font_path: Option<String>,
+    #[serde(default)]
+    pub viewport_bg: ViewportBackground,
+    #[serde(default = "default_viewport_bg_rgb")]
+    pub viewport_custom_rgb: [u8; 3],
+    #[serde(default)]
+    pub use_svg_icons: bool,
+    #[serde(default = "default_true")]
+    pub hardware_acceleration: bool,
+    #[serde(default)]
+    pub anti_aliasing: ConfigAntiAliasingMode,
 }
 
 impl Default for AppearanceConfig {
@@ -275,6 +347,11 @@ impl Default for AppearanceConfig {
             font_choice: ConfigFontChoice::BuiltinNoto,
             custom_font_path: None,
             custom_mono_font_path: None,
+            viewport_bg: ViewportBackground::ThemeDefault,
+            viewport_custom_rgb: default_viewport_bg_rgb(),
+            use_svg_icons: false,
+            hardware_acceleration: true,
+            anti_aliasing: ConfigAntiAliasingMode::Smooth,
         }
     }
 }

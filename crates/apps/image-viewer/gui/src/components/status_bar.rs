@@ -38,7 +38,7 @@ pub fn render_status_bar(
         .stroke(Stroke::new(1.0, pal.border));
 
     egui::Area::new(Id::unique("viewer_status"))
-        .order(Order::Foreground)
+        .order(Order::Middle)
         .fixed_pos(zone.min)
         .constrain(false)
         .movable(false)

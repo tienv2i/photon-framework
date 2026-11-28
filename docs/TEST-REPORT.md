@@ -1,6 +1,6 @@
 # Báo cáo Kiểm thử, Đồ thị Phụ thuộc & Đối chiếu Benchmark (`TEST-REPORT.md`)
 
-> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy và đối chiếu hiệu năng qua **Phase 1 → Phase 6 (`0.1.3-dev`)** trên cùng máy kiểm chứng KDE Plasma Wayland (`Native PPP = 1.25`). Quy ước kiểm chứng thường nhật sử dụng **bản `dev` (`target/debug`)**; bản `--release` chỉ build và benchmark khi có yêu cầu phát hành.
+> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy và đối chiếu hiệu năng qua **Phase 1 → Phase 7 (`0.1.4-dev`)** trên cùng máy kiểm chứng KDE Plasma Wayland (`Native PPP = 1.25`). Quy ước kiểm chứng thường nhật sử dụng **bản `dev` (`target/debug`)**; bản `--release` chỉ build và benchmark khi có yêu cầu phát hành.
 
 ## 1. Môi trường Máy & Phần cứng Lưu trữ Kiểm chứng
 - **Kho nguồn tham chiếu (`/home/huynhat/Projects/photon`)**: commit `8422969dab4ec73d9a2a9b1e618b84dafb8b1d31` *(giữ nguyên vẹn 100%)*.
@@ -109,3 +109,14 @@ Kiểm chứng căn chỉnh **`AutoFit` Startup Window Sizing trên KDE Plasma W
 | **Dialog kéo/resize/tự thu gọn & neo chuyển tab** | Unit tests `custom.rs` + `artifacts/verified_phase6_settings_dialog.png` | **PASS** — Settings dialog căn giữa chuẩn, vừa khít nội dung (`~345 pt`), có handle resize; unit test xác nhận thu về phía trên khi dư height và bung hai chiều/giữ tâm ngang khi chuyển tab |
 | **Dual View (Manga RTL/LTR) & Manhwa Strip** | `verify_phase6_ux_reader_modes.py` + screenshots `verified_phase6_dual_manga.png` & `verified_phase6_manhwa_strip.png` | **PASS** — Trang bìa tách riêng, hai trang chân dung ghép đôi đúng thứ tự RTL (`03_page_blue` \| `02_page_red`), trang ngang hiển thị đơn; `Manhwa` cuộn dọc liên tục chuẩn (`render_tier = manhwa_strip`) |
 | **Hiệu năng E2E bản `dev` (`verify_e2e_and_bench.py`)** | `10` runs headless & Glow | Headless Peak RSS `22.72 MiB`, GUI Peak RSS `77.45 MiB`, `content_ready 7.08 ms`, `gui_frame_ready 114.86 ms`, `--reuse-window 6.57 ms`, `os_font_cache_opens = 0`, `libheif_loaded_during_png_open = false` |
+
+---
+
+## 8. Kết quả Phase 7 (`0.1.4-dev`, Bản `dev`): `photon-image-browser`, Sidebar Header Polish & Viewer Viewport Background
+
+| Kiểm chứng | Phương thức | Kết quả thực tế |
+|---|---|---|
+| **Cổng phụ thuộc, Clippy & Workspace Tests (25 crates)** | `just check` | **PASS** — `8` L1 + `5` L2 + `12` L3 (`viewer-*`, `browser-*`) đạt chuẩn isolation (`0` warning Clippy `-D warnings`, gồm `19/19` `comp-egui-kit` unit tests cho SVG icons, compact filter bar, stretched `setting_row` & tiny-viewport dialog scroll, cùng `fw-ipc --features server`) |
+| **Browser Headless, Replay & E2E GUI (`verify_phase7_browser.py`)** | `photon-image-browser-headless` + `photon-image-browser` + `photon-image-browserctl` | **PASS** — Journal replay `0` divergences, **QOI `.phth` disk cache (`7` files)**, RAM/GPU thumb cache (`3` / `3`), filter `gap_y` compact + toggle `btn-explorer-root-toggle` hoạt động chuẩn |
+| **Giao diện Browser (`Menu Bar + Quick Actions`, Panel nổi `bg_surface`, Cây `/` & Settings)** | `ui-tree` + Screenshots `verified_phase7_browser_{grid,list,details,menu,filter,settings}.png` | **PASS** — Menu bar sát mép trên (không nút `Fullscreen` dư), menu xổ đủ dòng không scrollbar lỗi, Address Bar + Filter `Ctrl+F` + Browser Stage nằm chung trong khung `bg_surface` nổi đồng bộ Sidebar, Explorer có toggle cây từ `/`, Settings căn thẳng cột & giữ footer khi cửa sổ nhỏ |
+| **Viewer Hồi Quy, Reader Modes, Back-to-Browser & Settings mới** | `verify_phase6_ux_reader_modes.py` + `verify_e2e_and_bench.py` (`verified_phase6_{sidebar_color,settings_dialog}.png`) | **PASS** — Toàn bộ kịch bản Reader/Inspector/E2E (`scenario_a_c`, `scenario_b`, `scenario_d` 9 faults, Headless RSS **`22.74 MiB`**, GUI RSS **`78.07 MiB`**, `gui_frame_ready 71.54 ms`) pass; nút `<-` (`btn-back-browser`) cuối cụm giữa, Sidebar gọn không icon/pin, Settings Viewer nổi `Order::Foreground` với `ViewportBackground`, `SVG Icons`, `Anti-Aliasing` & `Hardware Acceleration` |

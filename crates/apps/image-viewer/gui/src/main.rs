@@ -481,6 +481,16 @@ impl ViewerEguiApp {
                 ViewerUiIntent::ToggleInspector => {
                     self.prefs.show_inspector = !self.prefs.show_inspector;
                 }
+                ViewerUiIntent::BackToBrowserRequested => {
+                    let parent = self
+                        .state_rx
+                        .borrow()
+                        .current_path
+                        .as_deref()
+                        .and_then(|p| Path::new(p).parent())
+                        .map(|d| d.to_string_lossy().into_owned());
+                    launch_browser_sibling(parent.as_deref());
+                }
                 ViewerUiIntent::QuitRequested => {
                     self.thumb_coord.shutdown();
                     let _ = self.quit_tx.send(true);
@@ -946,6 +956,8 @@ impl eframe::App for ViewerEguiApp {
             scale_state.effective_font_scale,
             &self.active_font.egui_family,
         );
+        comp_egui_kit::set_use_svg_icons(&ctx, self.prefs.use_svg_icons);
+        comp_egui_kit::apply_anti_aliasing(&ctx, self.prefs.anti_aliasing);
 
         let mut intents = Vec::new();
 
@@ -1590,6 +1602,9 @@ impl eframe::App for ViewerEguiApp {
             } else {
                 DesignTokens::STATUSBAR_HEIGHT + 2.0
             };
+            let canvas_bg = self
+                .prefs
+                .resolved_viewport_bg(comp_egui_kit::active_palette(&ctx).bg_canvas);
             let stage_out = render_canvas_stage(
                 ui,
                 CanvasStageCtx {
@@ -1610,6 +1625,8 @@ impl eframe::App for ViewerEguiApp {
                     prev_rendered_generation: self.rendered_generation,
                     color_lut: active_color_lut.as_ref(),
                     color_revision: self.color_revision,
+                    viewport_bg: canvas_bg,
+                    aa_filter: self.prefs.anti_aliasing.texture_filter(),
                 },
                 &mut self.semantics,
                 &mut intents,
@@ -2104,7 +2121,11 @@ impl eframe::App for ViewerEguiApp {
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        visuals.extreme_bg_color.to_normalized_gamma_f32()
+        self.prefs
+            .viewport_bg
+            .resolve_rgb(self.prefs.viewport_custom_rgb)
+            .map(|[r, g, b]| egui::Color32::from_rgb(r, g, b).to_normalized_gamma_f32())
+            .unwrap_or_else(|| visuals.extreme_bg_color.to_normalized_gamma_f32())
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -2378,7 +2399,22 @@ fn main() -> ExitCode {
             .with_app_id(host.identity.app_id.clone())
             .with_min_inner_size([min_w, min_h])
             .with_inner_size([init_w.max(min_w), init_h.max(min_h)]),
+        multisampling: if app_config.appearance.anti_aliasing
+            == viewer_protocol::ConfigAntiAliasingMode::HighQuality
+        {
+            4
+        } else {
+            0
+        },
         renderer: eframe::Renderer::Glow,
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            hardware_acceleration: if app_config.appearance.hardware_acceleration {
+                eframe::egui_glow::HardwareAcceleration::Preferred
+            } else {
+                eframe::egui_glow::HardwareAcceleration::Off
+            },
+            ..Default::default()
+        },
         ..Default::default()
     };
 
@@ -2500,4 +2536,43 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn launch_browser_sibling(folder: Option<&str>) {
+    let profile_is_dev = std::env::var("PHOTON_VIEWER_PROFILE")
+        .map(|p| p.eq_ignore_ascii_case("dev"))
+        .unwrap_or(false);
+    let candidates = if profile_is_dev {
+        ["photon-image-browser-dev", "photon-image-browser"]
+    } else {
+        ["photon-image-browser", "photon-image-browser-dev"]
+    };
+    if let Ok(cur) = std::env::current_exe()
+        && let Some(dir) = cur.parent()
+    {
+        for name in candidates {
+            let p = dir.join(name);
+            if p.is_file() {
+                let mut cmd = std::process::Command::new(p);
+                if let Some(dir_path) = folder {
+                    cmd.arg(dir_path);
+                }
+                let _ = cmd
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                return;
+            }
+        }
+    }
+    let mut cmd = std::process::Command::new(candidates[0]);
+    if let Some(dir_path) = folder {
+        cmd.arg(dir_path);
+    }
+    let _ = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }

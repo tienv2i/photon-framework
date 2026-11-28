@@ -85,9 +85,17 @@ fn show_managed_dialog_window<R>(
     } = spec;
     let viewport = ctx.content_rect();
     let margin_pt = 8.0;
+    let eff_min_size = Vec2::new(
+        min_size
+            .x
+            .min((viewport.width() - margin_pt * 2.0).max(160.0)),
+        min_size
+            .y
+            .min((viewport.height() - margin_pt * 2.0).max(110.0)),
+    );
     let max_vp_size = Vec2::new(
-        (viewport.width() - margin_pt * 2.0).max(min_size.x),
-        (viewport.height() - margin_pt * 2.0).max(min_size.y),
+        (viewport.width() - margin_pt * 2.0).max(eff_min_size.x),
+        (viewport.height() - margin_pt * 2.0).max(eff_min_size.y),
     );
     let state_id = win_id.with("photon_managed_dialog_state");
     let mut dstate: DialogLayoutState = ctx
@@ -118,28 +126,30 @@ fn show_managed_dialog_window<R>(
     let mut is_open = *open;
     let mut win = Window::new(title)
         .id(win_id)
+        .order(egui::Order::Foreground)
         .open(&mut is_open)
         .collapsible(false)
         .constrain_to(viewport.shrink(margin_pt))
         .movable(true)
-        .min_size(min_size)
+        .min_size(eff_min_size)
         .frame(frame);
 
     let use_auto_measure = dstate.fit_phase >= 2;
+    let est_h = max_vp_size.y.min(440.0);
     if opening && center_on_open && !use_auto_measure {
-        let est_w = default_width.clamp(min_size.x, max_vp_size.x);
+        let est_w = default_width.clamp(eff_min_size.x, max_vp_size.x);
         let init_pos = Pos2::new(
             (viewport.center().x - est_w * 0.5).max(viewport.left() + margin_pt),
-            (viewport.center().y - 170.0).max(viewport.top() + margin_pt),
+            (viewport.center().y - est_h * 0.5).max(viewport.top() + margin_pt),
         );
         win = win
             .default_pos(init_pos)
             .default_size(Vec2::new(est_w, 220.0));
     } else if opening && center_on_open {
-        let est_w = default_width.clamp(min_size.x, max_vp_size.x);
+        let est_w = default_width.clamp(eff_min_size.x, max_vp_size.x);
         let init_pos = Pos2::new(
             (viewport.center().x - est_w * 0.5).max(viewport.left() + margin_pt),
-            (viewport.center().y - 170.0).max(viewport.top() + margin_pt),
+            (viewport.center().y - est_h * 0.5).max(viewport.top() + margin_pt),
         );
         win = win.default_pos(init_pos);
     }
@@ -267,7 +277,7 @@ pub fn modal_dialog<R>(
     let rect = ctx.content_rect();
     let pal = active_palette(ctx);
     egui::Area::new(egui::Id::unique(("photon_custom_modal_backdrop", title)))
-        .order(egui::Order::Middle)
+        .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
         .interactable(true)
         .show(ctx, |ui| {
@@ -284,6 +294,7 @@ pub fn modal_dialog<R>(
         .stroke(Stroke::new(1.0, pal.border_strong));
 
     let win_id = Id::unique(("photon_custom_modal_win", title));
+    let max_body_h = (rect.height() - 96.0).max(48.0);
     show_managed_dialog_window(
         ctx,
         ManagedDialogSpec {
@@ -296,7 +307,16 @@ pub fn modal_dialog<R>(
             frame,
         },
         open,
-        add_contents,
+        |ui| {
+            let cap = ui.available_height().max(48.0).min(max_body_h);
+            ScrollArea::vertical()
+                .id_salt(("photon_modal_body_scroll", title))
+                .auto_shrink([true, true])
+                .min_scrolled_height(cap.min(36.0))
+                .max_height(cap)
+                .show(ui, |ui| add_contents(ui))
+                .inner
+        },
     )
 }
 
@@ -352,7 +372,7 @@ pub fn settings_dialog(
     let rect = ctx.content_rect();
     let pal = active_palette(ctx);
     egui::Area::new(egui::Id::unique(("photon_custom_modal_backdrop", title)))
-        .order(egui::Order::Middle)
+        .order(egui::Order::Foreground)
         .fixed_pos(rect.min)
         .interactable(true)
         .show(ctx, |ui| {
@@ -376,7 +396,11 @@ pub fn settings_dialog(
         (*active_tab).min(tabs.len() - 1)
     };
     let mut next_tab = cur_tab;
-    let max_scroll_h = (rect.height() - 180.0).clamp(140.0, 480.0);
+    let max_scroll_h = (rect.height() - 180.0).clamp(32.0, 500.0);
+    let max_body_w = (default_width - 32.0)
+        .max(220.0)
+        .min((rect.width() - 64.0).max(220.0));
+    let footer_reserved_h = 10.0 + 1.0 + 8.0 + DesignTokens::CONTROL_HEIGHT + 6.0;
 
     show_managed_dialog_window(
         ctx,
@@ -384,14 +408,15 @@ pub fn settings_dialog(
             win_id,
             title,
             default_width,
-            min_size: Vec2::new(280.0, 150.0),
+            min_size: Vec2::new(280.0, 140.0),
             active_tab_key: Some(cur_tab),
             center_on_open: true,
             frame,
         },
         open,
         |ui| {
-            let tabs_resp = if !tabs.is_empty() {
+            let mut top_sep_rect: Option<Rect> = None;
+            let tabs_w = if !tabs.is_empty() {
                 let r = ui.horizontal_wrapped(|ui| {
                     for (idx, (_, label)) in tabs.iter().enumerate() {
                         if button(
@@ -409,22 +434,25 @@ pub fn settings_dialog(
                         }
                     }
                 });
-                let tw = r.response.rect.width().max(240.0);
+                let tw = r.response.rect.width().max(220.0);
                 ui.add_space(6.0);
-                ui.allocate_ui(Vec2::new(tw, 1.0), |ui| {
-                    ui.separator();
-                });
-                ui.add_space(6.0);
+                let (sep_r, _) = ui.allocate_exact_size(Vec2::new(tw, 1.0), Sense::hover());
+                top_sep_rect = Some(sep_r);
+                ui.add_space(8.0);
                 tw
             } else {
                 0.0
             };
 
+            let scroll_cap = (ui.available_height() - footer_reserved_h)
+                .max(28.0)
+                .min(max_scroll_h);
             let body_out = ScrollArea::vertical()
                 .id_salt(("photon_settings_body", title))
                 .auto_shrink([true, true])
-                .max_width(default_width.max(tabs_resp).min(rect.width() - 48.0))
-                .max_height(max_scroll_h)
+                .max_width(max_body_w.max(tabs_w))
+                .min_scrolled_height(scroll_cap.min(36.0))
+                .max_height(scroll_cap)
                 .show(ui, |ui| {
                     ui.scope(|ui| {
                         add_tab_body(ui, cur_tab);
@@ -433,15 +461,32 @@ pub fn settings_dialog(
                     .rect
                     .width()
                 });
-            let measured_w = tabs_resp.max(body_out.inner).max(260.0);
+            let measured_w = tabs_w.max(body_out.inner).max(220.0);
 
+            if let Some(sep_r) = top_sep_rect {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(sep_r.left(), sep_r.center().y),
+                        Pos2::new(sep_r.left() + measured_w, sep_r.center().y),
+                    ],
+                    Stroke::new(1.0, pal.border),
+                );
+            }
+
+            ui.add_space(10.0);
+            let (bot_sep_r, _) = ui.allocate_exact_size(Vec2::new(measured_w, 1.0), Sense::hover());
+            ui.painter().line_segment(
+                [
+                    Pos2::new(bot_sep_r.left(), bot_sep_r.center().y),
+                    Pos2::new(bot_sep_r.right(), bot_sep_r.center().y),
+                ],
+                Stroke::new(1.0, pal.border),
+            );
             ui.add_space(8.0);
-            ui.allocate_ui(Vec2::new(measured_w, 1.0), |ui| {
-                ui.separator();
-            });
-            ui.add_space(6.0);
-            ui.allocate_ui(Vec2::new(measured_w, DesignTokens::CONTROL_HEIGHT), |ui| {
-                ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(measured_w, DesignTokens::CONTROL_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
                     if let Some(rl) = reset_label
                         && button(ui, rl, None, ButtonVariant::Secondary, true).clicked()
                     {
@@ -452,8 +497,8 @@ pub fn settings_dialog(
                             close_clicked = true;
                         }
                     });
-                });
-            });
+                },
+            );
         },
     );
 
@@ -681,6 +726,100 @@ pub fn popup_menu(
         .stroke(Stroke::new(1.0, pal.border_strong));
 
     let mut clicked_id: Option<String> = None;
+    let render_menu_body = |ui: &mut Ui, clicked_id: &mut Option<String>| {
+        Frame::NONE
+            .inner_margin(Margin {
+                left: 2,
+                right: scroll_right_pad.round() as i8,
+                top: 2,
+                bottom: 2,
+            })
+            .show(ui, |ui| {
+                let row_w = (inner_content_w - scroll_right_pad - 2.0).max(110.0);
+                for entry in entries {
+                    match entry {
+                        PopupMenuEntry::Separator => {
+                            let (sep_rect, _) =
+                                ui.allocate_exact_size(Vec2::new(row_w, sep_h), Sense::hover());
+                            let y = sep_rect.center().y;
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(sep_rect.left() + 6.0, y),
+                                    Pos2::new(sep_rect.right() - 6.0, y),
+                                ],
+                                Stroke::new(1.0, pal.border),
+                            );
+                        }
+                        PopupMenuEntry::Item(it) => {
+                            let sense = if it.enabled {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            };
+                            let (row_rect, resp) =
+                                ui.allocate_exact_size(Vec2::new(row_w, row_h), sense);
+                            let hovered = it.enabled && resp.hovered();
+                            if hovered {
+                                ui.painter().rect_filled(
+                                    row_rect,
+                                    CornerRadius::same(DesignTokens::RADIUS_SM),
+                                    pal.bg_hover,
+                                );
+                            } else if it.active {
+                                ui.painter().rect_filled(
+                                    row_rect,
+                                    CornerRadius::same(DesignTokens::RADIUS_SM),
+                                    pal.bg_selected,
+                                );
+                            }
+
+                            let fg = if !it.enabled {
+                                pal.text_muted.gamma_multiply(0.55)
+                            } else if it.danger {
+                                pal.danger
+                            } else if it.active || hovered {
+                                pal.text_primary
+                            } else {
+                                pal.text_secondary
+                            };
+                            let mut x = row_rect.left() + 8.0;
+                            if let Some(icon) = it.icon {
+                                let ic_rect = Rect::from_min_size(
+                                    Pos2::new(x, row_rect.center().y - 7.0),
+                                    Vec2::splat(14.0),
+                                );
+                                paint_icon(ui.painter(), ic_rect, icon, fg);
+                            }
+                            x += 20.0;
+                            ui.painter().text(
+                                Pos2::new(x, row_rect.center().y),
+                                Align2::LEFT_CENTER,
+                                it.label,
+                                font_id.clone(),
+                                fg,
+                            );
+                            if !it.shortcut.is_empty() {
+                                ui.painter().text(
+                                    Pos2::new(row_rect.right() - 8.0, row_rect.center().y),
+                                    Align2::RIGHT_CENTER,
+                                    it.shortcut,
+                                    shortcut_font.clone(),
+                                    if it.enabled {
+                                        pal.text_muted
+                                    } else {
+                                        pal.text_muted.gamma_multiply(0.5)
+                                    },
+                                );
+                            }
+                            if it.enabled && resp.clicked() {
+                                *clicked_id = Some(it.id.to_owned());
+                            }
+                        }
+                    }
+                }
+            });
+    };
+
     let area_resp = egui::Area::new(egui::Id::unique(("photon_popup_menu", id_salt)))
         .order(Order::Tooltip)
         .fixed_pos(menu_pos)
@@ -688,110 +827,18 @@ pub fn popup_menu(
         .movable(false)
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
-                ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
-                ScrollArea::vertical()
-                    .id_salt(("photon_popup_menu_scroll", id_salt))
-                    .max_height(max_scroll_h)
-                    .show(ui, |ui| {
-                        Frame::NONE
-                            .inner_margin(Margin {
-                                left: 2,
-                                right: scroll_right_pad.round() as i8,
-                                top: 2,
-                                bottom: 2,
-                            })
-                            .show(ui, |ui| {
-                                let row_w = (inner_content_w - scroll_right_pad - 2.0).max(110.0);
-                                for entry in entries {
-                                    match entry {
-                                        PopupMenuEntry::Separator => {
-                                            let (sep_rect, _) = ui.allocate_exact_size(
-                                                Vec2::new(row_w, sep_h),
-                                                Sense::hover(),
-                                            );
-                                            let y = sep_rect.center().y;
-                                            ui.painter().line_segment(
-                                                [
-                                                    Pos2::new(sep_rect.left() + 6.0, y),
-                                                    Pos2::new(sep_rect.right() - 6.0, y),
-                                                ],
-                                                Stroke::new(1.0, pal.border),
-                                            );
-                                        }
-                                        PopupMenuEntry::Item(it) => {
-                                            let sense = if it.enabled {
-                                                Sense::click()
-                                            } else {
-                                                Sense::hover()
-                                            };
-                                            let (row_rect, resp) = ui.allocate_exact_size(
-                                                Vec2::new(row_w, row_h),
-                                                sense,
-                                            );
-                                            let hovered = it.enabled && resp.hovered();
-                                            if hovered {
-                                                ui.painter().rect_filled(
-                                                    row_rect,
-                                                    CornerRadius::same(DesignTokens::RADIUS_SM),
-                                                    pal.bg_hover,
-                                                );
-                                            } else if it.active {
-                                                ui.painter().rect_filled(
-                                                    row_rect,
-                                                    CornerRadius::same(DesignTokens::RADIUS_SM),
-                                                    pal.bg_selected,
-                                                );
-                                            }
-
-                                            let fg = if !it.enabled {
-                                                pal.text_muted.gamma_multiply(0.55)
-                                            } else if it.danger {
-                                                pal.danger
-                                            } else if it.active || hovered {
-                                                pal.text_primary
-                                            } else {
-                                                pal.text_secondary
-                                            };
-                                            let mut x = row_rect.left() + 8.0;
-                                            if let Some(icon) = it.icon {
-                                                let ic_rect = Rect::from_min_size(
-                                                    Pos2::new(x, row_rect.center().y - 7.0),
-                                                    Vec2::splat(14.0),
-                                                );
-                                                paint_icon(ui.painter(), ic_rect, icon, fg);
-                                            }
-                                            x += 20.0;
-                                            ui.painter().text(
-                                                Pos2::new(x, row_rect.center().y),
-                                                Align2::LEFT_CENTER,
-                                                it.label,
-                                                font_id.clone(),
-                                                fg,
-                                            );
-                                            if !it.shortcut.is_empty() {
-                                                ui.painter().text(
-                                                    Pos2::new(
-                                                        row_rect.right() - 8.0,
-                                                        row_rect.center().y,
-                                                    ),
-                                                    Align2::RIGHT_CENTER,
-                                                    it.shortcut,
-                                                    shortcut_font.clone(),
-                                                    if it.enabled {
-                                                        pal.text_muted
-                                                    } else {
-                                                        pal.text_muted.gamma_multiply(0.5)
-                                                    },
-                                                );
-                                            }
-                                            if it.enabled && resp.clicked() {
-                                                clicked_id = Some(it.id.to_owned());
-                                            }
-                                        }
-                                    }
-                                }
-                            });
-                    });
+                if needs_scroll {
+                    ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+                    ScrollArea::vertical()
+                        .id_salt(("photon_popup_menu_scroll", id_salt))
+                        .max_height(max_scroll_h)
+                        .min_scrolled_height(max_scroll_h)
+                        .show(ui, |ui| {
+                            render_menu_body(ui, &mut clicked_id);
+                        });
+                } else {
+                    render_menu_body(ui, &mut clicked_id);
+                }
             });
         });
 
@@ -819,6 +866,81 @@ pub fn popup_menu(
     }
 
     None
+}
+
+/// Specification for a top-level menu bar trigger (`File`, `Edit`, `View`, `Window`, `Help`).
+#[derive(Debug, Clone, Copy)]
+pub struct MenubarItemSpec<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub active: bool,
+}
+
+/// Interactive outcome returned by [`menubar_row`] including hovered trigger for desktop
+/// hover-to-switch menu switching and exact item rects for anchoring [`popup_menu`].
+#[derive(Debug, Clone, Default)]
+pub struct MenubarOutcome {
+    pub clicked_index: Option<usize>,
+    pub hovered_index: Option<usize>,
+    pub item_rects: Vec<Rect>,
+}
+
+/// Shared horizontal desktop menu bar (`File  Edit  View  Window  Help`) styled cleanly with
+/// [`PaletteTokens`] and supporting click + hover-to-switch when any menu is already open.
+pub fn menubar_row(ui: &mut Ui, items: &[MenubarItemSpec<'_>]) -> MenubarOutcome {
+    let pal = active_palette(ui.ctx());
+    let mut out = MenubarOutcome {
+        item_rects: Vec::with_capacity(items.len()),
+        ..Default::default()
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (idx, item) in items.iter().enumerate() {
+            let galley = ui.painter().layout_no_wrap(
+                item.label.to_owned(),
+                FontId::proportional(DesignTokens::TEXT_CONTROL),
+                pal.text_primary,
+            );
+            let w = (galley.size().x + 16.0).max(32.0);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+            out.item_rects.push(rect);
+            if ui.is_rect_visible(rect) {
+                let hovered = resp.hovered();
+                if item.active {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(DesignTokens::RADIUS_SM),
+                        pal.bg_selected,
+                    );
+                } else if hovered {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(DesignTokens::RADIUS_SM),
+                        pal.bg_hover,
+                    );
+                }
+                let fg = if item.active {
+                    pal.accent
+                } else {
+                    pal.text_primary
+                };
+                ui.painter().galley(
+                    Pos2::new(
+                        rect.center().x - galley.size().x * 0.5,
+                        rect.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    fg,
+                );
+            }
+            if resp.clicked() {
+                out.clicked_index = Some(idx);
+            } else if resp.hovered() {
+                out.hovered_index = Some(idx);
+            }
+        }
+    });
+    out
 }
 
 #[cfg(test)]
@@ -993,6 +1115,50 @@ mod tests {
             last_rect.width() < 420.0,
             "expected compact auto-fit width, got {}",
             last_rect.width()
+        );
+    }
+
+    #[test]
+    fn settings_dialog_shrinks_inner_scroll_keeps_footer_visible_on_tiny_viewport() {
+        let ctx = Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let mut open = true;
+        let mut tab = 0usize;
+        let tiny_vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(440.0, 260.0));
+        let mut last_rect = Rect::NOTHING;
+        for _ in 0..5 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(tiny_vp),
+                    ..Default::default()
+                },
+                |ui| {
+                    settings_dialog(
+                        ui.ctx(),
+                        "TinyViewportSettings",
+                        410.0,
+                        &[("a", "General"), ("b", "Cache")],
+                        &mut tab,
+                        &mut open,
+                        Some("Reset"),
+                        "Close",
+                        |ui, _| {
+                            ui.set_min_size(Vec2::new(340.0, 500.0));
+                        },
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            let win_id = Id::unique(("photon_custom_modal_win", "TinyViewportSettings"));
+            let state_id = win_id.with("photon_managed_dialog_state");
+            last_rect = ctx
+                .data(|d| d.get_temp::<DialogLayoutState>(state_id))
+                .and_then(|s| s.prev_rect)
+                .unwrap_or(Rect::NOTHING);
+        }
+        assert!(
+            last_rect.top() >= 4.0 && last_rect.bottom() <= tiny_vp.height() - 4.0,
+            "tiny viewport must keep titlebar & footer inside viewport bounds, got {last_rect:?}"
         );
     }
 }

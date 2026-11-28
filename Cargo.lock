@@ -271,6 +271,113 @@ dependencies = [
 ]
 
 [[package]]
+name = "browser-cli"
+version = "0.1.4-dev"
+dependencies = [
+ "browser-protocol",
+ "clap",
+ "comp-open",
+ "fw-automation",
+ "fw-cli",
+ "fw-ipc",
+ "fw-observe",
+ "fw-protocol",
+ "fw-storage",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "browser-core"
+version = "0.1.4-dev"
+dependencies = [
+ "browser-protocol",
+ "comp-dir-scan",
+ "comp-image",
+ "comp-open",
+ "fw-protocol",
+ "fw-runtime",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "browser-gui"
+version = "0.1.4-dev"
+dependencies = [
+ "browser-core",
+ "browser-host",
+ "browser-protocol",
+ "clap",
+ "comp-dir-scan",
+ "comp-egui-kit",
+ "comp-egui-viewport",
+ "comp-image",
+ "comp-open",
+ "eframe",
+ "egui",
+ "fw-observe",
+ "fw-protocol",
+ "fw-runtime",
+ "fw-storage",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
+name = "browser-headless"
+version = "0.1.4-dev"
+dependencies = [
+ "browser-core",
+ "browser-host",
+ "browser-protocol",
+ "clap",
+ "fw-observe",
+ "fw-protocol",
+ "fw-storage",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "browser-host"
+version = "0.1.4-dev"
+dependencies = [
+ "browser-core",
+ "browser-protocol",
+ "comp-open",
+ "fw-automation",
+ "fw-ipc",
+ "fw-observe",
+ "fw-protocol",
+ "fw-runtime",
+ "fw-shell",
+ "fw-storage",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "browser-protocol"
+version = "0.1.4-dev"
+dependencies = [
+ "fw-protocol",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -480,34 +587,38 @@ dependencies = [
 
 [[package]]
 name = "comp-dir-scan"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "libc",
+ "regex-automata",
 ]
 
 [[package]]
 name = "comp-egui-kit"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "arboard",
+ "comp-dir-scan",
  "egui",
  "egui_system_font_provider",
  "fontique",
  "libc",
+ "resvg",
  "rfd",
  "serde",
+ "usvg",
 ]
 
 [[package]]
 name = "comp-egui-viewport"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "egui",
 ]
 
 [[package]]
 name = "comp-image"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "flate2",
  "image",
@@ -522,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "comp-open"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "comp-dir-scan",
  "serde",
@@ -1129,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "fw-automation"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "fw-ipc",
  "fw-observe",
@@ -1142,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "fw-cli"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "fw-ipc",
  "fw-observe",
@@ -1154,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "fw-ipc"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "fw-observe",
  "fw-protocol",
@@ -1170,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "fw-observe"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "fw-protocol",
  "fw-storage",
@@ -1185,7 +1296,7 @@ dependencies = [
 
 [[package]]
 name = "fw-protocol"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "schemars",
  "serde",
@@ -1194,7 +1305,7 @@ dependencies = [
 
 [[package]]
 name = "fw-runtime"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "fw-protocol",
  "serde",
@@ -1204,7 +1315,7 @@ dependencies = [
 
 [[package]]
 name = "fw-shell"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "fw-storage",
  "libc",
@@ -1214,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "fw-storage"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "fw-protocol",
  "serde",
@@ -3830,7 +3941,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "viewer-cli"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "clap",
  "comp-open",
@@ -3848,7 +3959,7 @@ dependencies = [
 
 [[package]]
 name = "viewer-core"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "comp-dir-scan",
  "comp-image",
@@ -3863,7 +3974,7 @@ dependencies = [
 
 [[package]]
 name = "viewer-gui"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "clap",
  "comp-egui-kit",
@@ -3890,7 +4001,7 @@ dependencies = [
 
 [[package]]
 name = "viewer-headless"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "clap",
  "comp-image",
@@ -3907,7 +4018,7 @@ dependencies = [
 
 [[package]]
 name = "viewer-host"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "comp-image",
  "comp-open",
@@ -3928,7 +4039,7 @@ dependencies = [
 
 [[package]]
 name = "viewer-protocol"
-version = "0.1.3-dev"
+version = "0.1.4-dev"
 dependencies = [
  "fw-protocol",
  "schemars",

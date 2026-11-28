@@ -13,6 +13,9 @@
 //!
 //! Zero framework (`fw-*`), app (`viewer-*`), image decoder, or GUI dependencies.
 
+pub mod browser;
+pub mod fs_ops;
+
 use std::cmp::Ordering as CmpOrdering;
 use std::ffi::OsStr;
 use std::fs;
