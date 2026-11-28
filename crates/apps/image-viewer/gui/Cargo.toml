@@ -19,6 +19,7 @@ fw-observe = { workspace = true, features = ["router"] }
 fw-protocol = { workspace = true }
 fw-runtime = { workspace = true }
 fw-storage = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 viewer-core = { workspace = true }

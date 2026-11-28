@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+comp-image = { workspace = true }
+fw-automation = { workspace = true }
 fw-ipc = { workspace = true, features = ["client", "server"] }
 fw-observe = { workspace = true, features = ["subscriber"] }
 fw-protocol = { workspace = true }

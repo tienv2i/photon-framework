@@ -890,6 +890,8 @@ dependencies = [
  "fw-observe",
  "fw-protocol",
  "fw-runtime",
+ "fw-shell",
+ "fw-storage",
  "libc",
  "serde",
  "serde_json",
@@ -2884,6 +2886,7 @@ dependencies = [
  "fw-protocol",
  "fw-runtime",
  "fw-storage",
+ "serde_json",
  "tokio",
  "tracing",
  "viewer-core",
@@ -2896,9 +2899,11 @@ name = "viewer-headless"
 version = "0.1.0-dev"
 dependencies = [
  "clap",
+ "comp-image",
  "fw-observe",
  "fw-protocol",
  "fw-storage",
+ "serde_json",
  "tokio",
  "tracing",
  "viewer-core",
@@ -2910,6 +2915,8 @@ dependencies = [
 name = "viewer-host"
 version = "0.1.0-dev"
 dependencies = [
+ "comp-image",
+ "fw-automation",
  "fw-ipc",
  "fw-observe",
  "fw-protocol",

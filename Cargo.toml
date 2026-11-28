@@ -31,7 +31,6 @@ version = "0.1.0-dev"
 edition = "2024"
 license = "MIT"
 rust-version = "1.95"
-repository = "https://github.com/tienv2i/photon-framework"
 
 [workspace.dependencies]
 # L1: photon-framework

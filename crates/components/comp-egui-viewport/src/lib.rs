@@ -1,1 +1,250 @@
-//! Direct `egui` helpers for image viewport geometry, texture cache, screenshot callback, and semantic descriptors.
+//! Focused `egui` component helpers:
+//! - Pure fit/zoom/pan viewport geometry math (`compute_viewport_transform`)
+//! - Content-generation-keyed texture cache (`GenerationTextureCache`)
+//! - Real `egui 0.37` viewport screenshot callback helper (`request_viewport_screenshot`)
+//! - Lightweight semantic descriptor collector (`SemanticCollector`)
+//!
+//! Zero framework (`fw-*`), app (`viewer-*`), or `eframe` shell wrapper dependencies.
+
+use egui::{Color32, ColorImage, Context, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+
+/// Computed placement of an image inside an `egui` canvas rect.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewportTransform {
+    pub fit_scale: f32,
+    pub effective_scale: f32,
+    pub image_rect: Rect,
+}
+
+/// Compute fit scale, effective scale (`fit_scale * zoom` when `fit_to_window` else `zoom`),
+/// and centered + panned destination rectangle.
+pub fn compute_viewport_transform(
+    canvas_rect: Rect,
+    image_size: [u32; 2],
+    zoom: f32,
+    pan: [f32; 2],
+    fit_to_window: bool,
+) -> ViewportTransform {
+    let img_w = (image_size[0].max(1)) as f32;
+    let img_h = (image_size[1].max(1)) as f32;
+    let avail_w = canvas_rect.width().max(1.0);
+    let avail_h = canvas_rect.height().max(1.0);
+
+    let fit_scale = (avail_w / img_w).min(avail_h / img_h).clamp(0.001, 1.0);
+    let clamped_zoom = zoom.clamp(0.05, 64.0);
+    let effective_scale = if fit_to_window {
+        fit_scale * clamped_zoom
+    } else {
+        clamped_zoom
+    };
+
+    let draw_size = Vec2::new(img_w * effective_scale, img_h * effective_scale);
+    let center = canvas_rect.center() + Vec2::new(pan[0], pan[1]);
+    let image_rect = Rect::from_center_size(center, draw_size);
+
+    ViewportTransform {
+        fit_scale,
+        effective_scale,
+        image_rect,
+    }
+}
+
+/// Uploads an RGBA8 image to an `egui::TextureHandle` ONLY when `generation` or `size` changes.
+/// Dropping or replacing the handle automatically frees the previous GPU texture in `egui`.
+#[derive(Default)]
+pub struct GenerationTextureCache {
+    cached: Option<(u64, [u32; 2], TextureHandle)>,
+    upload_count: u64,
+}
+
+impl GenerationTextureCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn upload_count(&self) -> u64 {
+        self.upload_count
+    }
+
+    pub fn current_generation(&self) -> Option<u64> {
+        self.cached.as_ref().map(|(g, _, _)| *g)
+    }
+
+    pub fn clear(&mut self) {
+        self.cached = None;
+    }
+
+    pub fn get_or_upload(
+        &mut self,
+        ctx: &Context,
+        texture_name: &str,
+        generation: u64,
+        size: [u32; 2],
+        rgba8: &[u8],
+    ) -> &TextureHandle {
+        let needs_upload =
+            !matches!(&self.cached, Some((g, sz, _)) if *g == generation && *sz == size);
+        if needs_upload {
+            let color_image =
+                ColorImage::from_rgba_unmultiplied([size[0] as usize, size[1] as usize], rgba8);
+            let handle = ctx.load_texture(texture_name, color_image, TextureOptions::LINEAR);
+            self.cached = Some((generation, size, handle));
+            self.upload_count += 1;
+        }
+        &self.cached.as_ref().expect("texture uploaded").2
+    }
+}
+
+/// Raw RGBA8 pixels returned from `egui`'s real renderer screenshot readback.
+#[derive(Debug, Clone)]
+pub struct RawScreenshotFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba8: Vec<u8>,
+}
+
+/// Enqueue a real `ViewportCommand::Screenshot` on `ctx` and wake the event loop.
+pub fn request_viewport_screenshot(
+    ctx: &Context,
+    on_captured: impl FnOnce(RawScreenshotFrame) + Send + 'static,
+) {
+    let callback = egui::ScreenshotCallback::new(move |image| {
+        let width = image.size[0] as u32;
+        let height = image.size[1] as u32;
+        let mut rgba8 = Vec::with_capacity(image.pixels.len() * 4);
+        for px in &image.pixels {
+            rgba8.extend_from_slice(&px.to_srgba_unmultiplied());
+        }
+        on_captured(RawScreenshotFrame {
+            width,
+            height,
+            rgba8,
+        });
+    });
+    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
+    ctx.request_repaint();
+}
+
+/// Toolkit-local semantic widget descriptor recorded during UI layout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewportSemanticNode {
+    pub id: String,
+    pub role: String,
+    pub label: String,
+    pub rect: Option<Rect>,
+    pub enabled: bool,
+    pub selected: bool,
+    pub visible: bool,
+    pub value: Option<String>,
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct SemanticCollector {
+    nodes: Vec<ViewportSemanticNode>,
+}
+
+impl SemanticCollector {
+    pub fn new() -> Self {
+        Self { nodes: Vec::new() }
+    }
+
+    pub fn clear(&mut self) {
+        self.nodes.clear();
+    }
+
+    pub fn push(&mut self, node: ViewportSemanticNode) {
+        self.nodes.push(node);
+    }
+
+    pub fn record_response(
+        &mut self,
+        id: impl Into<String>,
+        role: impl Into<String>,
+        label: impl Into<String>,
+        response: &egui::Response,
+        selected: bool,
+        value: Option<String>,
+    ) {
+        self.nodes.push(ViewportSemanticNode {
+            id: id.into(),
+            role: role.into(),
+            label: label.into(),
+            rect: Some(response.rect),
+            enabled: response.enabled(),
+            selected,
+            visible: true,
+            value,
+        });
+    }
+
+    pub fn nodes(&self) -> &[ViewportSemanticNode] {
+        &self.nodes
+    }
+}
+
+/// Paint a subtle checkerboard + image texture inside `canvas_rect`, returning the painted rect.
+pub fn paint_image_in_canvas(
+    painter: &egui::Painter,
+    canvas_rect: Rect,
+    texture: &TextureHandle,
+    image_size: [u32; 2],
+    zoom: f32,
+    pan: [f32; 2],
+    fit_to_window: bool,
+) -> ViewportTransform {
+    painter.rect_filled(canvas_rect, 0.0, Color32::from_rgb(20, 22, 26));
+    let tf = compute_viewport_transform(canvas_rect, image_size, zoom, pan, fit_to_window);
+    let clipped = painter.with_clip_rect(canvas_rect);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    clipped.image(texture.id(), tf.image_rect, uv, Color32::WHITE);
+    tf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_transform_fits_large_image_and_applies_zoom_and_pan() {
+        let canvas = Rect::from_min_size(Pos2::new(0.0, 40.0), Vec2::new(800.0, 600.0));
+        let tf_fit = compute_viewport_transform(canvas, [1600, 800], 1.0, [0.0, 0.0], true);
+        assert!((tf_fit.fit_scale - 0.5).abs() < 1e-4);
+        assert!((tf_fit.image_rect.width() - 800.0).abs() < 1e-3);
+        assert!((tf_fit.image_rect.height() - 400.0).abs() < 1e-3);
+
+        let tf_zoomed = compute_viewport_transform(canvas, [1600, 800], 2.0, [15.0, -10.0], true);
+        assert!((tf_zoomed.effective_scale - 1.0).abs() < 1e-4);
+        assert!((tf_zoomed.image_rect.center().x - (canvas.center().x + 15.0)).abs() < 1e-3);
+        assert!((tf_zoomed.image_rect.center().y - (canvas.center().y - 10.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn texture_cache_only_uploads_when_generation_changes_without_window() {
+        let ctx = Context::default();
+        let mut cache = GenerationTextureCache::new();
+        let mut collector = SemanticCollector::new();
+        let rgba = [10u8, 200, 30, 255].repeat(4 * 4);
+
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = cache.get_or_upload(ui.ctx(), "viewer-img", 1, [4, 4], &rgba);
+            let _ = cache.get_or_upload(ui.ctx(), "viewer-img", 1, [4, 4], &rgba);
+            let btn = ui.button("Next");
+            collector.record_response("btn-next", "button", "Next", &btn, false, None);
+        });
+        out1.textures_delta.clear();
+
+        assert_eq!(cache.upload_count(), 1);
+        assert_eq!(collector.nodes().len(), 1);
+        assert_eq!(collector.nodes()[0].id, "btn-next");
+
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = cache.get_or_upload(ui.ctx(), "viewer-img", 2, [4, 4], &rgba);
+        });
+        out2.textures_delta.clear();
+        assert_eq!(cache.upload_count(), 2);
+
+        drop(cache);
+        let mut out3 = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out3.textures_delta.clear();
+    }
+}

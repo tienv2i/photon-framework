@@ -1,3 +1,126 @@
-fn main() {
-    println!("photon-image-viewer-headless 0.1.0-dev (framework verification runner)");
+//! Pure headless verification runner (`photon-image-viewer-headless`).
+//!
+//! Compiles and runs with zero GUI, windowing, or OpenGL/Vulkan dependencies
+//! (verified with `DISPLAY` and `WAYLAND_DISPLAY` unset).
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Parser;
+use comp_image::DecodeLimits;
+use fw_observe::DebugRouter;
+use viewer_host::{HostLaunchConfig, StartedViewerHost, replay_journal_file};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "photon-image-viewer-headless",
+    version,
+    about = "Headless service & sandbox replay runner for Photon Image Viewer (framework stage)"
+)]
+struct Cli {
+    #[arg(long)]
+    profile: Option<String>,
+
+    #[arg(long)]
+    sandbox_dir: Option<PathBuf>,
+
+    #[arg(long, default_value = "default")]
+    instance: String,
+
+    #[arg(long)]
+    max_dimension: Option<u32>,
+
+    /// Run one-shot deterministic journal replay and print JSON report instead of starting IPC.
+    #[arg(long)]
+    replay: Option<PathBuf>,
+
+    #[arg(long)]
+    stop_on_error: bool,
+
+    #[arg(long)]
+    quiet_stderr: bool,
+
+    /// Optional initial PNG/JPEG files to open.
+    files: Vec<String>,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    let mut limits = DecodeLimits::default();
+    if let Some(max_dim) = cli.max_dimension {
+        limits.max_dimension = max_dim;
+        limits.max_pixels = u64::from(max_dim) * u64::from(max_dim);
+    }
+
+    if let Some(replay_path) = cli.replay.as_deref() {
+        return match replay_journal_file(replay_path, limits, cli.stop_on_error) {
+            Ok(val) => {
+                let divergences = val["report"]["divergences"].as_u64().unwrap_or(0);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_owned())
+                );
+                if divergences == 0 {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(2)
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({ "code": "replay_failed", "message": err })
+                );
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("failed to build tokio runtime: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let host = match StartedViewerHost::start_on(
+        rt.handle(),
+        HostLaunchConfig {
+            profile: cli.profile,
+            sandbox_dir: cli.sandbox_dir,
+            instance: cli.instance,
+            mode: "headless".to_owned(),
+            initial_files: cli.files,
+            limits,
+            with_stderr_log: !cli.quiet_stderr,
+        },
+        DebugRouter::headless(),
+    ) {
+        Ok(h) => h,
+        Err(err) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({ "code": "startup_failed", "message": err })
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
+    rt.block_on(async move {
+        let mut quit_rx = host.quit_rx.clone();
+        while !*quit_rx.borrow() {
+            if quit_rx.changed().await.is_err() {
+                break;
+            }
+        }
+        host.shutdown().await;
+    });
+
+    ExitCode::SUCCESS
 }

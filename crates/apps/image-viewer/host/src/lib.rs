@@ -1,1 +1,351 @@
-//! Shared lifecycle, `(app_id, profile, instance_id)` setup, IPC server, and shutdown coordinator for Viewer runners.
+//! Shared host setup, `(app_id, profile, instance_id)` isolation, IPC server wiring,
+//! OS signal handling, and cooperative shutdown coordinator for Viewer runners.
+//!
+//! Zero GUI dependencies — shared identically by `viewer-headless` and `viewer-gui`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use comp_image::DecodeLimits;
+use fw_ipc::server::{
+    DiagnosticsBuilder, DispatchHook, IpcServerControl, JournalExporter, StatusBuilder,
+    bind_socket, serve_with_control,
+};
+use fw_observe::{
+    DebugRouter, DiagnosticsReport, InstanceStatusReport, LoggingGuard, MilestoneTracker,
+    init_jsonl_logging,
+};
+use fw_protocol::{ClientKind, Envelope, PROTOCOL_VERSION};
+use fw_runtime::{CoreHandle, CoreRuntime, RuntimeOptions};
+use fw_shell::{InstanceRecord, InstanceRegistrationGuard, acquire_launch_lock, register_instance};
+use fw_storage::{AppBranding, AppIdentity, AppPaths, Journal, Profile};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use viewer_core::{SharedFrameStore, ViewerCore};
+use viewer_protocol::{
+    VIEWER_APP_ID_BASE, VIEWER_APP_SLUG, VIEWER_DISPLAY_NAME, VIEWER_ENV_PREFIX, ViewerCommand,
+};
+
+pub const VIEWER_LOG_PREFIX: &str = "viewer.jsonl";
+
+pub fn viewer_branding() -> AppBranding {
+    AppBranding::simple(
+        VIEWER_APP_SLUG,
+        VIEWER_APP_ID_BASE,
+        VIEWER_DISPLAY_NAME,
+        VIEWER_ENV_PREFIX,
+    )
+}
+
+pub fn resolve_viewer_identity(
+    profile: Option<&str>,
+    sandbox_dir: Option<PathBuf>,
+    instance: Option<&str>,
+) -> Result<(AppIdentity, AppPaths), String> {
+    let branding = viewer_branding();
+    let resolved_profile = Profile::resolve(profile, sandbox_dir, &branding.env_prefix)?;
+    let identity = AppIdentity::new(
+        branding,
+        resolved_profile,
+        instance,
+        env!("CARGO_PKG_VERSION"),
+        PROTOCOL_VERSION,
+    )?;
+    let paths = AppPaths::for_identity(&identity);
+    Ok((identity, paths))
+}
+
+pub struct HostLaunchConfig {
+    pub profile: Option<String>,
+    pub sandbox_dir: Option<PathBuf>,
+    pub instance: String,
+    pub mode: String,
+    pub initial_files: Vec<String>,
+    pub limits: DecodeLimits,
+    pub with_stderr_log: bool,
+}
+
+pub struct StartedViewerHost {
+    pub identity: AppIdentity,
+    pub paths: AppPaths,
+    pub core: CoreHandle<ViewerCore>,
+    pub frames: SharedFrameStore,
+    pub milestones: MilestoneTracker,
+    pub journal: Arc<Journal>,
+    pub quit_tx: watch::Sender<bool>,
+    pub quit_rx: watch::Receiver<bool>,
+    ipc_task: JoinHandle<std::io::Result<()>>,
+    signal_task: JoinHandle<()>,
+    reg_guard: InstanceRegistrationGuard,
+    log_guard: Option<LoggingGuard>,
+}
+
+impl StartedViewerHost {
+    pub fn start_on(
+        rt_handle: &tokio::runtime::Handle,
+        cfg: HostLaunchConfig,
+        debug_router: DebugRouter,
+    ) -> Result<Self, String> {
+        let milestones = MilestoneTracker::new();
+        let (identity, paths) = resolve_viewer_identity(
+            cfg.profile.as_deref(),
+            cfg.sandbox_dir.clone(),
+            Some(&cfg.instance),
+        )?;
+        paths
+            .ensure_runtime_dirs()
+            .map_err(|e| format!("failed to prepare runtime directories: {e}"))?;
+
+        // Claim exclusive launch lock across socket check + registration + bind
+        let _launch_lock = acquire_launch_lock(&paths.socket_path, Duration::from_secs(3))
+            .map_err(|e| format!("failed to acquire launch lock: {e}"))?;
+
+        let record = InstanceRecord::for_identity(&identity, &paths, &cfg.mode);
+        let reg_guard =
+            register_instance(&paths, &record).map_err(|e| format!("instance collision: {e}"))?;
+
+        let listener = rt_handle
+            .block_on(bind_socket(&paths.socket_path))
+            .map_err(|e| {
+                format!(
+                    "failed to bind IPC socket {}: {e}",
+                    paths.socket_path.display()
+                )
+            })?;
+
+        let log_guard = init_jsonl_logging(
+            &paths,
+            VIEWER_LOG_PREFIX,
+            "info,fw=debug,viewer=debug",
+            cfg.with_stderr_log,
+        )?;
+
+        tracing::info!(
+            target: "viewer::startup",
+            app_id = %identity.app_id,
+            profile = identity.profile.as_str(),
+            instance = %identity.instance_id,
+            mode = %cfg.mode,
+            boot_id = milestones.boot_id(),
+            socket = %paths.socket_path.display(),
+            "starting verification viewer host"
+        );
+
+        let journal = Arc::new(
+            Journal::new(
+                &paths.journal_dir,
+                milestones.boot_id(),
+                &identity.app_id,
+                &identity.instance_id,
+            )
+            .map_err(|e| format!("failed to open command journal: {e}"))?,
+        );
+
+        let frames = SharedFrameStore::new();
+        let ms_hook = milestones.clone();
+        let settled_hook: viewer_core::ContentSettledHook =
+            Arc::new(move |generation, maybe_err| {
+                let elapsed = ms_hook.mark_content_ready();
+                if let Some(err) = maybe_err {
+                    ms_hook.record_error(format!("{}: {}", err.code, err.message));
+                }
+                tracing::info!(
+                    target: "viewer::perf",
+                    generation,
+                    elapsed_ms = elapsed,
+                    "content_ready"
+                );
+            });
+
+        let viewer_core = ViewerCore::new(cfg.limits, frames.clone(), Some(settled_hook));
+        let core = CoreRuntime::spawn_on(rt_handle, viewer_core, RuntimeOptions::default());
+        let core_ms = milestones.mark_core_ready();
+        tracing::info!(target: "viewer::perf", elapsed_ms = core_ms, "core_ready");
+
+        if !cfg.initial_files.is_empty() {
+            let env = Envelope::new(
+                "boot-open-files",
+                ClientKind::Cli,
+                ViewerCommand::OpenFiles {
+                    paths: cfg.initial_files,
+                },
+            );
+            let core_boot = core.clone();
+            let journal_boot = journal.clone();
+            rt_handle.block_on(async move {
+                if let Ok(resp) = core_boot.dispatch(env.clone()).await {
+                    let _ = journal_boot.record_dispatch(&env, &resp);
+                }
+            });
+        } else {
+            milestones.mark_content_ready();
+        }
+
+        let (quit_tx, quit_rx) = watch::channel(false);
+
+        let id_status = identity.clone();
+        let mode_status = cfg.mode.clone();
+        let core_status = core.clone();
+        let ms_status = milestones.clone();
+        let caps_status = debug_router.capabilities().clone();
+        let build_status: StatusBuilder = Arc::new(move || {
+            let snap = core_status.latest_snapshot();
+            InstanceStatusReport {
+                app_id: id_status.app_id.clone(),
+                display_name: id_status.display_name.clone(),
+                profile: id_status.profile.as_str().to_owned(),
+                instance_id: id_status.instance_id.clone(),
+                mode: mode_status.clone(),
+                pid: std::process::id(),
+                version: id_status.version.clone(),
+                protocol_version: id_status.protocol_version,
+                boot_id: ms_status.boot_id().to_owned(),
+                revision: snap.revision,
+                content_generation: snap.content_generation,
+                shutting_down: ms_status.is_shutting_down(),
+                readiness: ms_status.snapshot(),
+                capabilities: caps_status.clone(),
+            }
+        });
+
+        let status_for_diag = build_status.clone();
+        let ms_diag = milestones.clone();
+        let paths_diag = paths.clone();
+        let journal_diag = journal.clone();
+        let build_diagnostics: DiagnosticsBuilder = Arc::new(move || DiagnosticsReport {
+            status: status_for_diag(),
+            recent_errors: ms_diag.recent_errors(),
+            journal_path: journal_diag
+                .path()
+                .map(|p| p.to_string_lossy().into_owned()),
+            log_dir: paths_diag.log_dir.to_string_lossy().into_owned(),
+            screenshot_dir: paths_diag.screenshot_dir.to_string_lossy().into_owned(),
+        });
+
+        let journal_hook = journal.clone();
+        let ms_err_hook = milestones.clone();
+        let on_dispatch_done: DispatchHook<ViewerCommand> = Arc::new(move |env, resp| {
+            let _ = journal_hook.record_dispatch(env, resp);
+            if let Some(err) = &resp.error {
+                ms_err_hook.record_error(format!("{}: {}", err.code, err.message));
+            }
+        });
+
+        let journal_export = journal.clone();
+        let export_journal: JournalExporter = Arc::new(move || {
+            let Some(path) = journal_export.path() else {
+                return Ok(Vec::new());
+            };
+            let records =
+                Journal::read_records::<ViewerCommand>(path, None).map_err(|e| e.to_string())?;
+            records
+                .into_iter()
+                .map(|r| serde_json::to_value(r).map_err(|e| e.to_string()))
+                .collect()
+        });
+
+        let ipc_ctl = IpcServerControl {
+            core: core.clone(),
+            debug_router: debug_router.clone(),
+            build_status,
+            build_diagnostics,
+            on_dispatch_done: Some(on_dispatch_done),
+            export_journal,
+            quit_tx: quit_tx.clone(),
+        };
+
+        let ipc_task = rt_handle.spawn(serve_with_control(listener, ipc_ctl));
+        let control_ms = milestones.mark_control_ready();
+        tracing::info!(target: "viewer::perf", elapsed_ms = control_ms, "control_ready");
+
+        let sig_quit = quit_tx.clone();
+        let sig_ms = milestones.clone();
+        let sig_router = debug_router;
+        let signal_task = rt_handle.spawn(async move {
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{SignalKind, signal};
+                let mut sigterm = signal(SignalKind::terminate()).ok();
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = async {
+                        if let Some(s) = &mut sigterm {
+                            let _ = s.recv().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {}
+                }
+                sig_ms.mark_shutting_down();
+                sig_router.mark_shutting_down();
+                let _ = sig_quit.send(true);
+            }
+            #[cfg(not(unix))]
+            {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    sig_ms.mark_shutting_down();
+                    sig_router.mark_shutting_down();
+                    let _ = sig_quit.send(true);
+                }
+            }
+        });
+
+        Ok(Self {
+            identity,
+            paths,
+            core,
+            frames,
+            milestones,
+            journal,
+            quit_tx,
+            quit_rx,
+            ipc_task,
+            signal_task,
+            reg_guard,
+            log_guard,
+        })
+    }
+
+    /// Cooperative bounded shutdown shared across CLI `quit`, GUI close, and OS signals.
+    pub async fn shutdown(mut self) {
+        self.milestones.mark_shutting_down();
+        let _ = self.quit_tx.send(true);
+        self.signal_task.abort();
+
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.ipc_task).await;
+        self.core.shutdown().await;
+        self.reg_guard.cleanup();
+
+        tracing::info!(
+            target: "viewer::startup",
+            boot_id = self.milestones.boot_id(),
+            elapsed_ms = self.milestones.elapsed_ms(),
+            "viewer host stopped cleanly"
+        );
+        drop(self.log_guard.take());
+    }
+}
+
+/// Replay a recorded `commands.jsonl` file inside an isolated in-memory `ViewerCore`
+/// without opening sockets or windows.
+pub fn replay_journal_file(
+    journal_path: &Path,
+    limits: DecodeLimits,
+    stop_on_error: bool,
+) -> Result<serde_json::Value, String> {
+    let records = Journal::read_records::<ViewerCommand>(journal_path, None)
+        .map_err(|e| format!("cannot read journal {}: {e}", journal_path.display()))?;
+    let frames = SharedFrameStore::new();
+    let mut core = ViewerCore::new(limits, frames, None);
+    let report = fw_automation::replay_journal_records(&records, stop_on_error, |env| {
+        core.apply_sync_for_replay(env)
+    });
+    let final_state = core.state().clone();
+    let normalized = final_state.normalized();
+    Ok(serde_json::json!({
+        "report": report,
+        "final_state": final_state,
+        "normalized_state": normalized,
+    }))
+}
