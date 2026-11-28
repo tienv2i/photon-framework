@@ -74,6 +74,48 @@ pub const fn oriented_dimensions(width: u32, height: u32, orientation: u8) -> (u
     }
 }
 
+/// Rotate and optionally flip raw RGBA8 pixels (`flip_h`/`flip_v` applied before CW `rotation_quarters * 90°`).
+pub fn transform_rgba8(
+    width: u32,
+    height: u32,
+    rgba8: &[u8],
+    flip_h: bool,
+    flip_v: bool,
+    rotation_quarters: u8,
+) -> ([u32; 2], Vec<u8>) {
+    let q = rotation_quarters % 4;
+    if q == 0 && !flip_h && !flip_v {
+        return ([width, height], rgba8.to_vec());
+    }
+    let Some(mut img) = RgbaImage::from_raw(width, height, rgba8.to_vec()) else {
+        return ([width, height], rgba8.to_vec());
+    };
+    if flip_h {
+        img = imageops::flip_horizontal(&img);
+    }
+    if flip_v {
+        img = imageops::flip_vertical(&img);
+    }
+    let rotated = match q {
+        1 => imageops::rotate90(&img),
+        2 => imageops::rotate180(&img),
+        3 => imageops::rotate270(&img),
+        _ => img,
+    };
+    let out_dims = [rotated.width(), rotated.height()];
+    (out_dims, rotated.into_raw())
+}
+
+/// Rotate raw RGBA8 pixels clockwise by `rotation_quarters * 90°` (`0..=3`).
+pub fn rotate_rgba8_quarters(
+    width: u32,
+    height: u32,
+    rgba8: &[u8],
+    rotation_quarters: u8,
+) -> ([u32; 2], Vec<u8>) {
+    transform_rgba8(width, height, rgba8, false, false, rotation_quarters)
+}
+
 fn parse_jpeg_exif_orientation(bytes: &[u8]) -> Option<u8> {
     let mut pos = 2usize;
     while pos + 4 <= bytes.len() {

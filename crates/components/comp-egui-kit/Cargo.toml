@@ -13,8 +13,12 @@ system-fonts = ["dep:egui_system_font_provider", "dep:fontique"]
 native-dialogs = ["dep:rfd"]
 
 [dependencies]
+arboard = { workspace = true }
 egui = { workspace = true }
 egui_system_font_provider = { workspace = true, optional = true }
 fontique = { workspace = true, optional = true }
 rfd = { workspace = true, optional = true }
 serde = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }

@@ -30,7 +30,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.2-dev"
+version = "0.1.3-dev"
 edition = "2024"
 license = "MIT"
 rust-version = "1.95"
@@ -59,6 +59,7 @@ viewer-core = { path = "crates/apps/image-viewer/core" }
 viewer-host = { path = "crates/apps/image-viewer/host" }
 
 # Third-party dependencies (opt-in per crate)
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control", "image-data"] }
 clap = { version = "4", features = ["derive", "env"] }
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "wayland", "x11"] }
 egui = { version = "0.37.0", default-features = false }
@@ -83,6 +84,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"]
 usvg = "0.45"
 
 [profile.dev]
+opt-level = 1
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
 

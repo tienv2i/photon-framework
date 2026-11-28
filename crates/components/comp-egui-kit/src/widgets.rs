@@ -35,6 +35,25 @@ pub fn button(
     variant: ButtonVariant,
     enabled: bool,
 ) -> Response {
+    let font_id: FontId = ui
+        .style()
+        .text_styles
+        .get(&TextStyle::Button)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(DesignTokens::TEXT_CONTROL));
+    let height = DesignTokens::CONTROL_HEIGHT.max(font_id.size + 12.0);
+    sized_button(ui, label, icon, variant, enabled, height, 10.0)
+}
+
+fn sized_button(
+    ui: &mut Ui,
+    label: &str,
+    icon: Option<Icon>,
+    variant: ButtonVariant,
+    enabled: bool,
+    height: f32,
+    pad_x: f32,
+) -> Response {
     let pal = active_palette(ui.ctx());
     let font_id: FontId = ui
         .style()
@@ -43,7 +62,7 @@ pub fn button(
         .cloned()
         .unwrap_or_else(|| FontId::proportional(DesignTokens::TEXT_CONTROL));
 
-    let icon_side = (font_id.size * 1.18).clamp(12.0, 22.0);
+    let icon_side = (height * 0.56).clamp(11.0, 22.0);
     let galley = if label.is_empty() {
         None
     } else {
@@ -53,7 +72,6 @@ pub fn button(
         )
     };
 
-    let pad_x = 10.0;
     let gap = if icon.is_some() && galley.is_some() {
         6.0
     } else {
@@ -61,8 +79,11 @@ pub fn button(
     };
     let content_w =
         icon.map_or(0.0, |_| icon_side) + gap + galley.as_ref().map_or(0.0, |g| g.size().x);
-    let height = DesignTokens::CONTROL_HEIGHT.max(font_id.size + 12.0);
-    let desired = Vec2::new((content_w + pad_x * 2.0).max(height), height);
+    let desired = if label.is_empty() {
+        Vec2::splat(height)
+    } else {
+        Vec2::new((content_w + pad_x * 2.0).max(height), height)
+    };
 
     ui.add_enabled_ui(enabled, |ui| {
         let sense = if enabled {
@@ -148,12 +169,31 @@ pub fn icon_button(
     enabled: bool,
     tooltip: &str,
 ) -> Response {
+    toolbar_icon_button(
+        ui,
+        icon,
+        active,
+        enabled,
+        tooltip,
+        DesignTokens::CONTROL_HEIGHT,
+    )
+}
+
+/// Fixed-size square icon-only toolbar button for dense responsive toolbars.
+pub fn toolbar_icon_button(
+    ui: &mut Ui,
+    icon: Icon,
+    active: bool,
+    enabled: bool,
+    tooltip: &str,
+    size_pt: f32,
+) -> Response {
     let variant = if active {
         ButtonVariant::Toggle { active: true }
     } else {
         ButtonVariant::Ghost
     };
-    let resp = button(ui, "", Some(icon), variant, enabled);
+    let resp = sized_button(ui, "", Some(icon), variant, enabled, size_pt.max(18.0), 4.0);
     if !tooltip.is_empty() {
         resp.on_hover_text(tooltip)
     } else {
@@ -162,8 +202,12 @@ pub fn icon_button(
 }
 
 pub fn toolbar_separator(ui: &mut Ui) {
+    toolbar_separator_sized(ui, 8.0, 20.0);
+}
+
+pub fn toolbar_separator_sized(ui: &mut Ui, width_pt: f32, height_pt: f32) {
     let pal = active_palette(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 20.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width_pt, height_pt), Sense::hover());
     let x = rect.center().x;
     ui.painter().line_segment(
         [
@@ -172,6 +216,201 @@ pub fn toolbar_separator(ui: &mut Ui) {
         ],
         Stroke::new(1.0, pal.border),
     );
+}
+
+/// Configuration for the reusable Photon precision scrubber slider [`labeled_scrubber`]:
+/// ```text
+/// <attribute>                         < [num] >
+/// [---------------o---------------------------]
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct ScrubberSpec<'a> {
+    pub id_salt: &'a str,
+    pub label: &'a str,
+    pub min: f32,
+    pub max: f32,
+    pub default_value: f32,
+    pub step: f32,
+    pub decimals: usize,
+    pub suffix: &'a str,
+}
+
+/// Shared two-row attribute scrubber control usable across Viewer, Browser, and Image Editor:
+/// - Row 1: left attribute label (double-click resets to default) + right `< [num] >` stepper pill
+/// - Row 2: interactive full-width track `[---o---]` with default-origin active fill and double-click reset.
+pub fn labeled_scrubber(ui: &mut Ui, value: &mut f32, spec: &ScrubberSpec<'_>) -> Response {
+    let pal = active_palette(ui.ctx());
+    let span = (spec.max - spec.min).abs().max(1e-5);
+    let mut changed = false;
+    *value = value.clamp(spec.min, spec.max);
+    let is_modified = (*value - spec.default_value).abs() > (spec.step * 0.05).max(1e-4);
+
+    let out_resp = ui
+        .vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+
+            // Row 1: <attribute>        < [num] >
+            ui.horizontal(|ui| {
+                let lbl_color = if is_modified {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                };
+                let lbl_resp = ui.add(
+                    egui::Label::new(RichText::new(spec.label).color(lbl_color))
+                        .sense(Sense::click()),
+                );
+                if lbl_resp.double_clicked() {
+                    *value = spec.default_value.clamp(spec.min, spec.max);
+                    changed = true;
+                }
+                let _ = lbl_resp.on_hover_text("Double-click to reset to default");
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+
+                    let step_btn = |ui: &mut Ui, icon: Icon, tip: &str| -> Response {
+                        let (r, resp) =
+                            ui.allocate_exact_size(Vec2::new(18.0, 20.0), Sense::click());
+                        if ui.is_rect_visible(r) {
+                            let bg = if resp.is_pointer_button_down_on() {
+                                pal.bg_pressed
+                            } else if resp.hovered() {
+                                pal.bg_hover
+                            } else {
+                                pal.bg_elevated
+                            };
+                            ui.painter().rect_filled(r, CornerRadius::same(3), bg);
+                            paint_icon(
+                                ui.painter(),
+                                Rect::from_center_size(r.center(), Vec2::splat(11.0)),
+                                icon,
+                                if resp.hovered() {
+                                    pal.text_primary
+                                } else {
+                                    pal.text_secondary
+                                },
+                            );
+                        }
+                        resp.on_hover_text(tip)
+                    };
+
+                    if step_btn(ui, Icon::ChevronRight, "Increase").clicked() {
+                        *value = (*value + spec.step).clamp(spec.min, spec.max);
+                        changed = true;
+                    }
+
+                    let mut v_edit = *value;
+                    let drag_resp = ui.add(
+                        egui::DragValue::new(&mut v_edit)
+                            .range(spec.min..=spec.max)
+                            .speed((span / 220.0).max(0.01))
+                            .fixed_decimals(spec.decimals)
+                            .suffix(spec.suffix),
+                    );
+                    if drag_resp.changed() {
+                        *value = v_edit.clamp(spec.min, spec.max);
+                        changed = true;
+                    }
+
+                    if step_btn(ui, Icon::ChevronLeft, "Decrease").clicked() {
+                        *value = (*value - spec.step).clamp(spec.min, spec.max);
+                        changed = true;
+                    }
+                });
+            });
+
+            // Row 2: [---------------o------------------------------]
+            let avail_w = ui.available_width().max(80.0);
+            let (hit_rect, mut track_resp) =
+                ui.allocate_exact_size(Vec2::new(avail_w, 16.0), Sense::click_and_drag());
+            let knob_r = if track_resp.hovered() || track_resp.dragged() {
+                6.5
+            } else {
+                5.5
+            };
+            let track_left = hit_rect.left() + 7.0;
+            let track_right = (hit_rect.right() - 7.0).max(track_left + 1.0);
+            let track_w = track_right - track_left;
+            let track_rect = Rect::from_min_max(
+                Pos2::new(track_left, hit_rect.center().y - 2.0),
+                Pos2::new(track_right, hit_rect.center().y + 2.0),
+            );
+
+            if track_resp.double_clicked() {
+                *value = spec.default_value.clamp(spec.min, spec.max);
+                changed = true;
+            } else if (track_resp.dragged() || track_resp.clicked())
+                && let Some(pos) = track_resp.interact_pointer_pos()
+            {
+                let t = ((pos.x - track_left) / track_w).clamp(0.0, 1.0);
+                let raw = spec.min + t * span;
+                let scale = 10_f32.powi(spec.decimals as i32);
+                let quantized = (raw * scale).round() / scale;
+                let snapped = if (quantized - spec.default_value).abs() < span * 0.012 {
+                    spec.default_value
+                } else {
+                    quantized
+                }
+                .clamp(spec.min, spec.max);
+                if (snapped - *value).abs() > 1e-5 {
+                    *value = snapped;
+                    changed = true;
+                }
+            }
+
+            if ui.is_rect_visible(hit_rect) {
+                let painter = ui.painter();
+                painter.rect_filled(track_rect, CornerRadius::same(2), pal.bg_app);
+                painter.rect_stroke(
+                    track_rect,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, pal.border),
+                    StrokeKind::Outside,
+                );
+
+                let t_zero = ((spec.default_value - spec.min) / span).clamp(0.0, 1.0);
+                let t_val = ((*value - spec.min) / span).clamp(0.0, 1.0);
+                let x_zero = track_left + t_zero * track_w;
+                let x_val = track_left + t_val * track_w;
+
+                let active_rect = Rect::from_min_max(
+                    Pos2::new(x_zero.min(x_val), track_rect.top()),
+                    Pos2::new(x_zero.max(x_val), track_rect.bottom()),
+                );
+                if active_rect.width() > 0.5 {
+                    painter.rect_filled(active_rect, CornerRadius::same(2), pal.accent);
+                }
+
+                // Subtle neutral tick at default value
+                painter.line_segment(
+                    [
+                        Pos2::new(x_zero, track_rect.top() - 2.0),
+                        Pos2::new(x_zero, track_rect.bottom() + 2.0),
+                    ],
+                    Stroke::new(1.0, pal.border_strong),
+                );
+
+                let knob_pos = Pos2::new(x_val, track_rect.center().y);
+                let knob_ring = if track_resp.hovered() || track_resp.dragged() {
+                    pal.accent_hover
+                } else {
+                    pal.accent
+                };
+                painter.circle_filled(knob_pos, knob_r, pal.text_primary);
+                painter.circle_stroke(knob_pos, knob_r, Stroke::new(1.8, knob_ring));
+            }
+
+            if changed {
+                track_resp.mark_changed();
+            }
+            track_resp
+        })
+        .inner;
+
+    ui.add_space(4.0);
+    let _ = spec.id_salt;
+    out_resp
 }
 
 pub fn section_heading(ui: &mut Ui, title: &str) {
@@ -280,6 +519,8 @@ pub fn edge_nav_button(
         } else {
             egui::Order::Background
         })
+        .constrain(false)
+        .movable(false)
         .fixed_pos(zone_rect.min)
         .interactable(interactive)
         .show(ui.ctx(), |ui| {
@@ -376,6 +617,22 @@ mod tests {
             toolbar_separator(ui);
             section_heading(ui, "Metadata");
             key_value_row(ui, "Size", "320x240");
+            let mut exposure = 0.0_f32;
+            let sr = labeled_scrubber(
+                ui,
+                &mut exposure,
+                &ScrubberSpec {
+                    id_salt: "test-exp",
+                    label: "Exposure",
+                    min: -2.0,
+                    max: 2.0,
+                    default_value: 0.0,
+                    step: 0.05,
+                    decimals: 2,
+                    suffix: " EV",
+                },
+            );
+            assert!(sr.rect.width() >= 80.0);
             assert!(r1.rect.width() > 30.0);
             assert!(r2.rect.height() >= DesignTokens::CONTROL_HEIGHT);
             paint_modal_lock_scrim(ui.ctx(), "Waiting for dialog...");

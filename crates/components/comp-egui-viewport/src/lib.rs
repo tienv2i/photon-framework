@@ -6,12 +6,17 @@
 //!
 //! Zero framework (`fw-*`), app (`viewer-*`), or `eframe` shell wrapper dependencies.
 
+pub mod reader;
 pub mod tiled;
 
 use egui::{
     Color32, ColorImage, Context, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions, Vec2,
 };
 
+pub use reader::{
+    DualSpreadLayout, ManhwaFitKind, ManhwaPageSlot, compute_dual_page_rects, compute_dual_spreads,
+    compute_manhwa_strip_layout, dual_spread_slots, manhwa_index_at_y, step_dual_spread_index,
+};
 pub use tiled::{
     MAX_TILE_UPLOADS_PER_FRAME, OVERVIEW_TEXTURE_OPTIONS, PaddedTileUpload, TILE_TEXTURE_OPTIONS,
     TiledPaintCtx, TiledRenderReport, TiledViewportPool, VIEWPORT_TILE_CONTENT_PX,
@@ -82,6 +87,33 @@ pub fn compute_startup_window_fit(input: StartupWindowFitInput) -> StartupWindow
 
 pub const EDGE_NAV_ZONE_WIDTH: f32 = 56.0;
 
+/// Shrinks `canvas_rect` vertically by `(top_inset_pt, bottom_inset_pt)` without inverting
+/// so fit-to-window centering leaves clear room for overlay top toolbars and bottom status bars.
+pub fn compute_safe_fit_rect(canvas_rect: Rect, top_inset_pt: f32, bottom_inset_pt: f32) -> Rect {
+    let min_y = (canvas_rect.top() + top_inset_pt.max(0.0)).min(canvas_rect.center().y);
+    let max_y = (canvas_rect.bottom() - bottom_inset_pt.max(0.0)).max(min_y + 1.0);
+    Rect::from_min_max(
+        Pos2::new(canvas_rect.left(), min_y),
+        Pos2::new(canvas_rect.right(), max_y),
+    )
+}
+
+/// Returns `(top_overlaps, bottom_overlaps)` indicating whether the rendered `image_rect`
+/// intrudes into `top_bar_rect` or `bottom_bar_rect` (with a `0.5 pt` tolerance so exact
+/// safe-fit abutment does not hide chrome prematurely).
+pub fn compute_top_bottom_bar_overlap(
+    image_rect: Rect,
+    top_bar_rect: Rect,
+    bottom_bar_rect: Rect,
+) -> (bool, bool) {
+    const EPS: f32 = 0.5;
+    let top_overlaps = image_rect.top() < (top_bar_rect.bottom() - EPS)
+        && image_rect.bottom() > top_bar_rect.top();
+    let bottom_overlaps = image_rect.bottom() > (bottom_bar_rect.top() + EPS)
+        && image_rect.top() < bottom_bar_rect.bottom();
+    (top_overlaps, bottom_overlaps)
+}
+
 /// Returns `(left_overlaps, right_overlaps)` indicating whether the rendered image rect
 /// intersects the left (`[left, left + zone_w]`) or right (`[right - zone_w, right]`)
 /// edge navigation button zones of `canvas_rect`.
@@ -105,26 +137,28 @@ pub struct ViewportTransform {
     pub image_rect: Rect,
 }
 
-/// Compute fit scale, effective scale (`fit_scale * zoom` when `fit_to_window` else `zoom`),
+/// Compute fit scale, effective scale (`fit_scale * zoom` when `fit_to_window` else `zoom / ppp`),
 /// and centered + panned destination rectangle.
-pub fn compute_viewport_transform(
+pub fn compute_viewport_transform_dpi(
     canvas_rect: Rect,
     image_size: [u32; 2],
     zoom: f32,
     pan: [f32; 2],
     fit_to_window: bool,
+    pixels_per_point: f32,
 ) -> ViewportTransform {
     let img_w = (image_size[0].max(1)) as f32;
     let img_h = (image_size[1].max(1)) as f32;
     let avail_w = canvas_rect.width().max(1.0);
     let avail_h = canvas_rect.height().max(1.0);
+    let ppp = pixels_per_point.clamp(0.5, 4.0);
 
-    let fit_scale = (avail_w / img_w).min(avail_h / img_h).clamp(0.001, 1.0);
+    let fit_scale = (avail_w / img_w).min(avail_h / img_h).clamp(0.001, 64.0);
     let clamped_zoom = zoom.clamp(0.05, 64.0);
     let effective_scale = if fit_to_window {
         fit_scale * clamped_zoom
     } else {
-        clamped_zoom
+        clamped_zoom / ppp
     };
 
     let draw_size = Vec2::new(img_w * effective_scale, img_h * effective_scale);
@@ -136,6 +170,18 @@ pub fn compute_viewport_transform(
         effective_scale,
         image_rect,
     }
+}
+
+/// Compute fit scale, effective scale (`fit_scale * zoom` when `fit_to_window` else `zoom`),
+/// and centered + panned destination rectangle.
+pub fn compute_viewport_transform(
+    canvas_rect: Rect,
+    image_size: [u32; 2],
+    zoom: f32,
+    pan: [f32; 2],
+    fit_to_window: bool,
+) -> ViewportTransform {
+    compute_viewport_transform_dpi(canvas_rect, image_size, zoom, pan, fit_to_window, 1.0)
 }
 
 /// Uploads an RGBA8 image to an `egui::TextureHandle` ONLY when `generation` or `size` changes.
@@ -304,6 +350,138 @@ pub fn paint_image_in_canvas(
     )
 }
 
+/// Compute visual `[w, h]` after rotating `image_size` by `rotation_quarters * 90°` CW.
+pub const fn rotated_visual_size(image_size: [u32; 2], rotation_quarters: u8) -> [u32; 2] {
+    if rotation_quarters % 2 == 1 {
+        [image_size[1], image_size[0]]
+    } else {
+        image_size
+    }
+}
+
+/// Convert clockwise degrees (`0, 90, 180, 270`, or negative) into `0..=3` quarter-turns.
+pub const fn rotation_deg_to_quarters(rotation_deg: i16) -> u8 {
+    ((rotation_deg.rem_euclid(360)) / 90) as u8
+}
+
+/// Draw a texture quad into `dst` clipped to `clip_rect`, flipped (`flip_h`/`flip_v`) and
+/// rotated clockwise by `rotation_quarters * 90°` purely in GPU vertex UVs (`0` CPU pixel copies).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_transformed_texture_rect(
+    painter: &egui::Painter,
+    clip_rect: Rect,
+    tex_id: egui::TextureId,
+    dst: Rect,
+    uv: Rect,
+    flip_h: bool,
+    flip_v: bool,
+    rotation_quarters: u8,
+) {
+    let q = rotation_quarters % 4;
+    let clipped = painter.with_clip_rect(clip_rect);
+    if q == 0 && !flip_h && !flip_v {
+        clipped.image(tex_id, dst, uv, Color32::WHITE);
+        return;
+    }
+    let mut c_tl = uv.left_top();
+    let mut c_tr = uv.right_top();
+    let mut c_br = uv.right_bottom();
+    let mut c_bl = uv.left_bottom();
+    if flip_h {
+        std::mem::swap(&mut c_tl, &mut c_tr);
+        std::mem::swap(&mut c_bl, &mut c_br);
+    }
+    if flip_v {
+        std::mem::swap(&mut c_tl, &mut c_bl);
+        std::mem::swap(&mut c_tr, &mut c_br);
+    }
+    let [u_tl, u_tr, u_br, u_bl] = match q {
+        1 => [c_bl, c_tl, c_tr, c_br], // 90 deg CW
+        2 => [c_br, c_bl, c_tl, c_tr], // 180 deg
+        3 => [c_tr, c_br, c_bl, c_tl], // 270 deg CW (90 CCW)
+        _ => [c_tl, c_tr, c_br, c_bl],
+    };
+    let mut mesh = egui::epaint::Mesh::with_texture(tex_id);
+    for (pos, v_uv) in [
+        (dst.left_top(), u_tl),
+        (dst.right_top(), u_tr),
+        (dst.right_bottom(), u_br),
+        (dst.left_bottom(), u_bl),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: v_uv,
+            color: Color32::WHITE,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    clipped.add(egui::Shape::mesh(mesh));
+}
+
+/// Draw a texture quad into `dst` clipped to `clip_rect`, rotated clockwise by
+/// `rotation_quarters * 90°` purely in GPU vertex UVs (`0` CPU pixel copies).
+pub fn paint_rotated_texture_rect(
+    painter: &egui::Painter,
+    clip_rect: Rect,
+    tex_id: egui::TextureId,
+    dst: Rect,
+    uv: Rect,
+    rotation_quarters: u8,
+) {
+    paint_transformed_texture_rect(
+        painter,
+        clip_rect,
+        tex_id,
+        dst,
+        uv,
+        false,
+        false,
+        rotation_quarters,
+    );
+}
+
+/// Paint a custom `backdrop` + image texture inside `canvas_rect`, computing fit inside `fit_rect`.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_image_in_canvas_with_bg_fit_rect(
+    painter: &egui::Painter,
+    canvas_rect: Rect,
+    fit_rect: Rect,
+    texture: &TextureHandle,
+    image_size: [u32; 2],
+    zoom: f32,
+    pan: [f32; 2],
+    fit_to_window: bool,
+    pixels_per_point: f32,
+    flip_h: bool,
+    flip_v: bool,
+    rotation_quarters: u8,
+    backdrop: Color32,
+) -> ViewportTransform {
+    painter.rect_filled(canvas_rect, 0.0, backdrop);
+    let vis_size = rotated_visual_size(image_size, rotation_quarters);
+    let tf = compute_viewport_transform_dpi(
+        fit_rect,
+        vis_size,
+        zoom,
+        pan,
+        fit_to_window,
+        pixels_per_point,
+    );
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    paint_transformed_texture_rect(
+        painter,
+        canvas_rect,
+        texture.id(),
+        tf.image_rect,
+        uv,
+        flip_h,
+        flip_v,
+        rotation_quarters,
+    );
+    tf
+}
+
 /// Paint a custom `backdrop` + image texture inside `canvas_rect`, returning the painted rect.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_image_in_canvas_with_bg(
@@ -316,12 +494,21 @@ pub fn paint_image_in_canvas_with_bg(
     fit_to_window: bool,
     backdrop: Color32,
 ) -> ViewportTransform {
-    painter.rect_filled(canvas_rect, 0.0, backdrop);
-    let tf = compute_viewport_transform(canvas_rect, image_size, zoom, pan, fit_to_window);
-    let clipped = painter.with_clip_rect(canvas_rect);
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    clipped.image(texture.id(), tf.image_rect, uv, Color32::WHITE);
-    tf
+    paint_image_in_canvas_with_bg_fit_rect(
+        painter,
+        canvas_rect,
+        canvas_rect,
+        texture,
+        image_size,
+        zoom,
+        pan,
+        fit_to_window,
+        1.0,
+        false,
+        false,
+        0,
+        backdrop,
+    )
 }
 
 #[cfg(test)]
@@ -424,5 +611,57 @@ mod tests {
             compute_edge_nav_overlap(canvas, panned_left, EDGE_NAV_ZONE_WIDTH),
             (true, false)
         );
+    }
+
+    #[test]
+    fn safe_fit_rect_and_top_bottom_overlap_keep_startup_bars_visible() {
+        let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 664.0));
+        let top_zone = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 36.0));
+        let bot_zone = Rect::from_min_size(Pos2::new(0.0, 640.0), Vec2::new(1000.0, 24.0));
+        let fit_rect = compute_safe_fit_rect(canvas, 38.0, 26.0);
+        let tf = compute_viewport_transform(fit_rect, [1000, 600], 1.0, [0.0, 0.0], true);
+        assert_eq!(
+            compute_top_bottom_bar_overlap(tf.image_rect, top_zone, bot_zone),
+            (false, false)
+        );
+
+        let zoomed = compute_viewport_transform(fit_rect, [1000, 600], 1.3, [0.0, 0.0], true);
+        assert_eq!(
+            compute_top_bottom_bar_overlap(zoomed.image_rect, top_zone, bot_zone),
+            (true, true)
+        );
+    }
+
+    #[test]
+    fn rotation_quarters_and_visual_dimensions_swap_cleanly() {
+        assert_eq!(rotation_deg_to_quarters(-90), 3);
+        assert_eq!(rotation_deg_to_quarters(0), 0);
+        assert_eq!(rotation_deg_to_quarters(90), 1);
+        assert_eq!(rotation_deg_to_quarters(180), 2);
+        assert_eq!(rotation_deg_to_quarters(270), 3);
+        assert_eq!(rotated_visual_size([1920, 1080], 0), [1920, 1080]);
+        assert_eq!(rotated_visual_size([1920, 1080], 1), [1080, 1920]);
+        assert_eq!(rotated_visual_size([1920, 1080], 2), [1920, 1080]);
+        assert_eq!(rotated_visual_size([1920, 1080], 3), [1080, 1920]);
+
+        // Fit-to-window upscales smaller images cleanly without capping at 1.0, while 1:1 DPI stays 1:1 physical
+        let small_fit = compute_viewport_transform_dpi(
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)),
+            [200, 100],
+            1.0,
+            [0.0, 0.0],
+            true,
+            1.25,
+        );
+        assert!((small_fit.image_rect.width() - 800.0).abs() < 1e-2);
+        let actual_100 = compute_viewport_transform_dpi(
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)),
+            [200, 100],
+            1.0,
+            [0.0, 0.0],
+            false,
+            1.25,
+        );
+        assert!((actual_100.image_rect.width() - 160.0).abs() < 1e-2);
     }
 }

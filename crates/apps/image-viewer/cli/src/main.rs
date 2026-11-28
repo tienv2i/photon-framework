@@ -26,8 +26,8 @@ use fw_storage::{
 };
 use serde_json::{Value, json};
 use viewer_protocol::{
-    IoModeSetting, VIEWER_APP_ID_BASE, VIEWER_APP_SLUG, VIEWER_DISPLAY_NAME, VIEWER_ENV_PREFIX,
-    ViewerCommand, ViewerConfig, ViewerEvent, ViewerQuery,
+    IoModeSetting, ManhwaFitMode, VIEWER_APP_ID_BASE, VIEWER_APP_SLUG, VIEWER_DISPLAY_NAME,
+    VIEWER_ENV_PREFIX, ViewerCommand, ViewerConfig, ViewerEvent, ViewerQuery, ViewerViewMode,
 };
 
 const VIEWER_LOG_PREFIX: &str = "viewer.jsonl";
@@ -96,6 +96,40 @@ impl From<CliIoMode> for IoModeSetting {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliViewMode {
+    Single,
+    Dual,
+    Vertical,
+}
+
+impl From<CliViewMode> for ViewerViewMode {
+    fn from(v: CliViewMode) -> Self {
+        match v {
+            CliViewMode::Single => Self::Single,
+            CliViewMode::Dual => Self::Dual,
+            CliViewMode::Vertical => Self::Vertical,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliManhwaFitMode {
+    Auto,
+    Width,
+    Original,
+}
+
+impl From<CliManhwaFitMode> for ManhwaFitMode {
+    fn from(v: CliManhwaFitMode) -> Self {
+        match v {
+            CliManhwaFitMode::Auto => Self::Auto,
+            CliManhwaFitMode::Width => Self::Width,
+            CliManhwaFitMode::Original => Self::Original,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum SubCmd {
     /// Query instance readiness, mode, PID, and revision
@@ -134,8 +168,35 @@ enum SubCmd {
         #[arg(long, allow_hyphen_values = true)]
         dy: f32,
     },
-    /// Reset fit/zoom/pan to defaults
+    /// Show image at exact 1:1 (100%) pixel size
+    ActualSize,
+    /// Reset fit/zoom/pan to defaults (Fit to Window)
     ResetView,
+    /// Rotate active image 90 degrees counter-clockwise
+    RotateLeft,
+    /// Rotate active image 90 degrees clockwise
+    RotateRight,
+    /// Reset active image rotation back to 0 degrees
+    ResetRotation,
+    /// Toggle horizontal mirror flip
+    FlipHorizontal,
+    /// Toggle vertical mirror flip
+    FlipVertical,
+    /// Restore from minimized/unfocused state and bring the running window to front
+    Focus,
+    /// Switch reader view mode (`single`, `dual`, `vertical`)
+    ViewMode { mode: CliViewMode },
+    /// Update Manga/Manhwa reader options (RTL, cover split, gap, vertical fit)
+    ReaderOptions {
+        #[arg(long)]
+        rtl: Option<bool>,
+        #[arg(long)]
+        cover_separate: Option<bool>,
+        #[arg(long)]
+        gap: Option<u16>,
+        #[arg(long)]
+        manhwa_fit: Option<CliManhwaFitMode>,
+    },
     /// Set live adaptive I/O mode (`auto`, `fast`, `conservative`, `manual`)
     IoMode { mode: CliIoMode },
     /// Inspect or idempotently set GUI Filmstrip visibility (`--visible true|false`)
@@ -483,7 +544,52 @@ async fn run(
             )
             .await
         }
+        SubCmd::ActualSize => {
+            dispatch_cmd(cli, socket, ViewerCommand::SetActualSize, compact).await
+        }
         SubCmd::ResetView => dispatch_cmd(cli, socket, ViewerCommand::ResetView, compact).await,
+        SubCmd::RotateLeft => dispatch_cmd(cli, socket, ViewerCommand::RotateLeft, compact).await,
+        SubCmd::RotateRight => dispatch_cmd(cli, socket, ViewerCommand::RotateRight, compact).await,
+        SubCmd::ResetRotation => {
+            dispatch_cmd(cli, socket, ViewerCommand::ResetRotation, compact).await
+        }
+        SubCmd::FlipHorizontal => {
+            dispatch_cmd(cli, socket, ViewerCommand::FlipHorizontal, compact).await
+        }
+        SubCmd::FlipVertical => {
+            dispatch_cmd(cli, socket, ViewerCommand::FlipVertical, compact).await
+        }
+        SubCmd::Focus => dispatch_cmd(cli, socket, ViewerCommand::FocusWindow, compact).await,
+        SubCmd::ViewMode { mode } => {
+            dispatch_cmd(
+                cli,
+                socket,
+                ViewerCommand::SetViewMode {
+                    mode: (*mode).into(),
+                },
+                compact,
+            )
+            .await
+        }
+        SubCmd::ReaderOptions {
+            rtl,
+            cover_separate,
+            gap,
+            manhwa_fit,
+        } => {
+            dispatch_cmd(
+                cli,
+                socket,
+                ViewerCommand::SetReaderOptions {
+                    manga_rtl: *rtl,
+                    manga_cover_separate: *cover_separate,
+                    manga_page_gap_pt: *gap,
+                    manhwa_fit_mode: manhwa_fit.map(Into::into),
+                },
+                compact,
+            )
+            .await
+        }
         SubCmd::IoMode { mode } => {
             dispatch_cmd(
                 cli,

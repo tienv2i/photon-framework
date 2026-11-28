@@ -6,6 +6,7 @@
 
 pub mod io_admission;
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -16,6 +17,7 @@ use comp_dir_scan::{
 };
 use comp_image::{
     DecodeBudget, DecodeLimits, DecodedImage, ImageCodecError, decode_image_with_budget,
+    probe_oriented_dimensions,
 };
 use comp_open::{
     ResolvedOpenPlan, SUPPORTED_IMAGE_SPECS, decode_uri_or_path, is_supported_image_filename,
@@ -24,10 +26,11 @@ use comp_open::{
 use fw_protocol::{CommandResponse, ERR_INVALID_REQUEST, ERR_UNSUPPORTED, Envelope, ProtocolError};
 use fw_runtime::{AppCore, RuntimeContext};
 use io_admission::{BackgroundWorkKind, VolumeIoGate};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use viewer_protocol::{
     FilmstripDiagnostics, ImageSummary, LoadStatus, ViewerCommand, ViewerConfig, ViewerEvent,
-    ViewerQuery, ViewerState, ViewportDiagnostics, protocol_schemas,
+    ViewerQuery, ViewerState, ViewerViewMode, ViewportDiagnostics, dual_spread_slots,
+    protocol_schemas, step_dual_spread_index,
 };
 
 pub const MIN_ZOOM: f32 = 0.05;
@@ -109,6 +112,191 @@ impl Default for SharedFrameStore {
     }
 }
 
+const READER_MAX_CACHED_PAGES: usize = 10;
+const READER_MAX_CACHE_BYTES: usize = 192 * 1024 * 1024;
+
+#[derive(Debug, Default)]
+struct ReaderHubInner {
+    collection_epoch: u64,
+    dimensions: HashMap<u64, [u32; 2]>,
+    frames: HashMap<u64, Arc<ActiveDecodedFrame>>,
+    lru_order: VecDeque<u64>,
+    lru_bytes: usize,
+    demanded_ids: Vec<u64>,
+}
+
+/// Shared multi-page frame & probed-dimension hub for Dual (Manga) & Vertical (Manhwa) modes.
+/// Leaves `SharedFrameStore` and `Single` view mode untouched (`0` extra allocations when unused).
+#[derive(Clone)]
+pub struct SharedReaderHub {
+    inner: Arc<RwLock<ReaderHubInner>>,
+    revision: Arc<AtomicU64>,
+    demand_notify: Arc<Notify>,
+}
+
+impl Default for SharedReaderHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SharedReaderHub {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(ReaderHubInner::default())),
+            revision: Arc::new(AtomicU64::new(0)),
+            demand_notify: Arc::new(Notify::new()),
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    pub fn reset_collection(&self, epoch: u64) {
+        if let Ok(mut g) = self.inner.write() {
+            g.collection_epoch = epoch;
+            g.dimensions.clear();
+            g.frames.clear();
+            g.lru_order.clear();
+            g.lru_bytes = 0;
+            g.demanded_ids.clear();
+            self.revision.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub fn record_dimension(&self, epoch: u64, item_id: u64, dims: [u32; 2]) {
+        if let Ok(mut g) = self.inner.write()
+            && (g.collection_epoch == epoch || g.collection_epoch == 0)
+        {
+            g.collection_epoch = epoch;
+            if g.dimensions.insert(item_id, dims) != Some(dims) {
+                self.revision.fetch_add(1, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn record_dimensions_batch(&self, epoch: u64, items: &[(u64, [u32; 2])]) {
+        if items.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.write()
+            && g.collection_epoch == epoch
+        {
+            let mut changed = false;
+            for &(id, dims) in items {
+                if g.dimensions.insert(id, dims) != Some(dims) {
+                    changed = true;
+                }
+            }
+            if changed {
+                self.revision.fetch_add(1, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn insert_frame(&self, epoch: u64, frame: Arc<ActiveDecodedFrame>) {
+        let Some(item_id) = frame.item_id else {
+            return;
+        };
+        if let Ok(mut g) = self.inner.write() {
+            if g.collection_epoch != epoch && g.collection_epoch != 0 {
+                return;
+            }
+            g.collection_epoch = epoch;
+            let dims = [frame.image.width, frame.image.height];
+            g.dimensions.insert(item_id, dims);
+            let frame_bytes = frame.image.rgba8.len().max(64);
+            if let Some(old) = g.frames.remove(&item_id) {
+                g.lru_bytes = g.lru_bytes.saturating_sub(old.image.rgba8.len().max(64));
+                g.lru_order.retain(|id| *id != item_id);
+            }
+            while g.frames.len() >= READER_MAX_CACHED_PAGES
+                || (g.lru_bytes + frame_bytes > READER_MAX_CACHE_BYTES && !g.frames.is_empty())
+            {
+                let evict_pos = g
+                    .lru_order
+                    .iter()
+                    .position(|id| !g.demanded_ids.contains(id))
+                    .unwrap_or(0);
+                let Some(evict_id) = g.lru_order.remove(evict_pos) else {
+                    break;
+                };
+                if let Some(removed) = g.frames.remove(&evict_id) {
+                    g.lru_bytes = g
+                        .lru_bytes
+                        .saturating_sub(removed.image.rgba8.len().max(64));
+                }
+            }
+            g.lru_bytes += frame_bytes;
+            g.frames.insert(item_id, frame);
+            g.lru_order.push_back(item_id);
+            self.revision.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub fn get_frame(&self, epoch: u64, item_id: u64) -> Option<Arc<ActiveDecodedFrame>> {
+        let g = self.inner.read().ok()?;
+        if g.collection_epoch != epoch {
+            return None;
+        }
+        g.frames.get(&item_id).cloned()
+    }
+
+    pub fn has_frame_or_dims(&self, epoch: u64, item_id: u64) -> (bool, bool) {
+        if let Ok(g) = self.inner.read()
+            && g.collection_epoch == epoch
+        {
+            return (
+                g.frames.contains_key(&item_id),
+                g.dimensions.contains_key(&item_id),
+            );
+        }
+        (false, false)
+    }
+
+    pub fn dimensions_for_ids(&self, epoch: u64, item_ids: &[u64]) -> Vec<Option<[u32; 2]>> {
+        let Ok(g) = self.inner.read() else {
+            return vec![None; item_ids.len()];
+        };
+        if g.collection_epoch != epoch {
+            return vec![None; item_ids.len()];
+        }
+        item_ids
+            .iter()
+            .map(|id| g.dimensions.get(id).copied())
+            .collect()
+    }
+
+    pub fn set_demanded_items(&self, epoch: u64, item_ids: &[u64]) {
+        let capped: Vec<u64> = item_ids.iter().copied().take(12).collect();
+        let should_notify = if let Ok(mut g) = self.inner.write() {
+            if g.collection_epoch != epoch || g.demanded_ids == capped {
+                false
+            } else {
+                g.demanded_ids = capped;
+                true
+            }
+        } else {
+            false
+        };
+        if should_notify {
+            self.demand_notify.notify_one();
+        }
+    }
+
+    pub fn demanded_items(&self, epoch: u64) -> Vec<u64> {
+        let Ok(g) = self.inner.read() else {
+            return Vec::new();
+        };
+        if g.collection_epoch != epoch {
+            Vec::new()
+        } else {
+            g.demanded_ids.clone()
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum ViewerCustomMsg {
     DecodeCompleted {
@@ -132,9 +320,24 @@ pub enum ViewerCustomMsg {
         path: PathBuf,
         image: DecodedImage,
     },
+    ReaderDimensionsProbed {
+        collection_epoch: u64,
+        dims: Vec<(u64, [u32; 2])>,
+    },
+    ReaderPageDecoded {
+        collection_epoch: u64,
+        item_id: u64,
+        display_path: String,
+        elapsed_ms: f64,
+        volume_id: u64,
+        result: Result<DecodedImage, ImageCodecError>,
+    },
+    ReaderDemandTick,
 }
 
 pub type ContentSettledHook = Arc<dyn Fn(u64, Option<&ProtocolError>) + Send + Sync>;
+pub type WindowFocusHook = Arc<dyn Fn() + Send + Sync>;
+pub type RepaintHook = Arc<dyn Fn() + Send + Sync>;
 pub type FilmstripDiagnosticsSlot = Arc<RwLock<FilmstripDiagnostics>>;
 pub type ViewportDiagnosticsSlot = Arc<RwLock<ViewportDiagnostics>>;
 pub type GpuMaxTextureSideSlot = Arc<AtomicU32>;
@@ -147,6 +350,9 @@ pub struct ViewerCoreOptions {
     pub filmstrip_diag: Option<FilmstripDiagnosticsSlot>,
     pub viewport_diag: Option<ViewportDiagnosticsSlot>,
     pub gpu_max_texture_side: Option<GpuMaxTextureSideSlot>,
+    pub focus_hook: Option<WindowFocusHook>,
+    pub reader_hub: Option<SharedReaderHub>,
+    pub repaint_hook: Option<RepaintHook>,
 }
 
 impl Default for ViewerCoreOptions {
@@ -161,6 +367,9 @@ impl Default for ViewerCoreOptions {
             filmstrip_diag: None,
             viewport_diag: None,
             gpu_max_texture_side: None,
+            focus_hook: None,
+            reader_hub: None,
+            repaint_hook: None,
         }
     }
 }
@@ -193,6 +402,7 @@ pub struct ViewerCore {
     viewport_diag: Option<ViewportDiagnosticsSlot>,
     gpu_max_texture_side: Option<GpuMaxTextureSideSlot>,
     frames: SharedFrameStore,
+    reader_hub: SharedReaderHub,
     latest_job_id: Arc<AtomicU64>,
     pending_decode: Option<PendingDecodeJob>,
     pending_scan: Option<PendingScanJob>,
@@ -200,13 +410,22 @@ pub struct ViewerCore {
     prefetch_cancel: Option<Arc<AtomicBool>>,
     prefetch_slot: Option<(u64, PathBuf, DecodedImage)>,
     pending_prefetch_target: Option<(u64, PathBuf)>,
+    reader_listener_spawned: bool,
+    reader_probe_inflight: bool,
+    reader_probed_ids: HashSet<u64>,
+    active_reader_decodes: HashSet<u64>,
+    reader_shutdown: Arc<AtomicBool>,
     nav_step_dir: isize,
     stale_drops: u64,
     on_content_settled: Option<ContentSettledHook>,
+    focus_hook: Option<WindowFocusHook>,
+    repaint_hook: Option<RepaintHook>,
 }
 
 impl Drop for ViewerCore {
     fn drop(&mut self) {
+        self.reader_shutdown.store(true, Ordering::Relaxed);
+        self.reader_hub.demand_notify.notify_waiters();
         self.cancel_background_work();
         self.io_gate.mark_shutting_down();
     }
@@ -236,8 +455,16 @@ impl ViewerCore {
             max_dimension: config.decode.max_dimension,
             max_pixels: config.decode.max_pixels,
         });
+        let initial_state = ViewerState {
+            view_mode: config.reader.default_view_mode,
+            manga_rtl: config.reader.manga_rtl,
+            manga_cover_separate: config.reader.manga_cover_separate,
+            manga_page_gap_pt: config.reader.manga_page_gap_pt,
+            manhwa_fit_mode: config.reader.manhwa_fit_mode,
+            ..ViewerState::default()
+        };
         Self {
-            state: ViewerState::default(),
+            state: initial_state,
             entries: Vec::new(),
             next_item_id: 1,
             config,
@@ -248,6 +475,7 @@ impl ViewerCore {
             viewport_diag: opts.viewport_diag,
             gpu_max_texture_side: opts.gpu_max_texture_side,
             frames,
+            reader_hub: opts.reader_hub.unwrap_or_default(),
             latest_job_id: Arc::new(AtomicU64::new(0)),
             pending_decode: None,
             pending_scan: None,
@@ -255,9 +483,40 @@ impl ViewerCore {
             prefetch_cancel: None,
             prefetch_slot: None,
             pending_prefetch_target: None,
+            reader_listener_spawned: false,
+            reader_probe_inflight: false,
+            reader_probed_ids: HashSet::new(),
+            active_reader_decodes: HashSet::new(),
+            reader_shutdown: Arc::new(AtomicBool::new(false)),
             nav_step_dir: 1,
             stale_drops: 0,
             on_content_settled,
+            focus_hook: opts.focus_hook,
+            repaint_hook: opts.repaint_hook,
+        }
+    }
+
+    pub fn reader_hub(&self) -> &SharedReaderHub {
+        &self.reader_hub
+    }
+
+    fn reset_reader_tracking(&mut self) {
+        self.reader_probed_ids.clear();
+        self.active_reader_decodes.clear();
+        self.reader_probe_inflight = false;
+        self.reader_hub
+            .reset_collection(self.state.collection_epoch);
+    }
+
+    fn entry_dimensions(&self) -> Vec<Option<[u32; 2]>> {
+        let ids: Vec<u64> = self.entries.iter().map(|e| e.id).collect();
+        self.reader_hub
+            .dimensions_for_ids(self.state.collection_epoch, &ids)
+    }
+
+    fn trigger_repaint_hook(&self) {
+        if let Some(hook) = &self.repaint_hook {
+            hook();
         }
     }
 
@@ -399,6 +658,11 @@ impl ViewerCore {
             Ok(decoded) => {
                 let width = decoded.width;
                 let height = decoded.height;
+                self.reader_hub.record_dimension(
+                    self.state.collection_epoch,
+                    item_id,
+                    [width, height],
+                );
                 self.state.load_status = LoadStatus::Ready;
                 self.state.image_info = Some(ImageSummary {
                     width,
@@ -617,6 +881,7 @@ impl AppCore for ViewerCore {
                     self.cancel_background_work();
                     self.prefetch_slot = None;
                     self.state.collection_epoch += 1;
+                    self.reset_reader_tracking();
                     self.entries.clear();
                     self.sync_playlist_projection();
                     self.state.current_index = None;
@@ -634,6 +899,7 @@ impl AppCore for ViewerCore {
                 self.cancel_background_work();
                 self.prefetch_slot = None;
                 self.state.collection_epoch += 1;
+                self.reset_reader_tracking();
                 self.nav_step_dir = 1;
 
                 self.entries = resolved_files
@@ -654,6 +920,9 @@ impl AppCore for ViewerCore {
                 self.state.zoom = 1.0;
                 self.state.pan_x = 0.0;
                 self.state.pan_y = 0.0;
+                self.state.rotation_deg = 0;
+                self.state.flip_h = false;
+                self.state.flip_v = false;
                 self.state.revision += 1;
                 let first = self.entries[0].clone();
                 let job_id = self.schedule_decode(&first);
@@ -680,6 +949,7 @@ impl AppCore for ViewerCore {
                             self.cancel_background_work();
                             self.prefetch_slot = None;
                             self.state.collection_epoch += 1;
+                            self.reset_reader_tracking();
                             self.nav_step_dir = 1;
                             self.entries = folder_files
                                 .into_iter()
@@ -737,6 +1007,7 @@ impl AppCore for ViewerCore {
                 self.cancel_background_work();
                 self.prefetch_slot = None;
                 self.state.collection_epoch += 1;
+                self.reset_reader_tracking();
                 let epoch = self.state.collection_epoch;
                 self.nav_step_dir = 1;
 
@@ -754,6 +1025,9 @@ impl AppCore for ViewerCore {
                 self.state.zoom = 1.0;
                 self.state.pan_x = 0.0;
                 self.state.pan_y = 0.0;
+                self.state.rotation_deg = 0;
+                self.state.flip_h = false;
+                self.state.flip_v = false;
 
                 if let Some(parent) = pb.parent() {
                     let parent_dir = if parent.as_os_str().is_empty() {
@@ -805,6 +1079,9 @@ impl AppCore for ViewerCore {
                 self.state.current_index = Some(index);
                 self.state.pan_x = 0.0;
                 self.state.pan_y = 0.0;
+                self.state.rotation_deg = 0;
+                self.state.flip_h = false;
+                self.state.flip_v = false;
                 self.state.revision += 1;
                 let job_id = self.schedule_decode(&entry);
                 CommandResponse::accepted(
@@ -822,13 +1099,28 @@ impl AppCore for ViewerCore {
                     );
                 }
                 let len = self.entries.len();
-                let next_idx = self.state.current_index.map(|i| (i + 1) % len).unwrap_or(0);
+                let next_idx = if self.state.view_mode == ViewerViewMode::Dual {
+                    let dims = self.entry_dimensions();
+                    step_dual_spread_index(
+                        len,
+                        &dims,
+                        self.state.current_index,
+                        self.state.manga_cover_separate,
+                        1,
+                    )
+                    .unwrap_or_else(|| self.state.current_index.map(|i| (i + 1) % len).unwrap_or(0))
+                } else {
+                    self.state.current_index.map(|i| (i + 1) % len).unwrap_or(0)
+                };
                 let entry = self.entries[next_idx].clone();
                 self.nav_step_dir = 1;
                 self.cancel_prefetch();
                 self.state.current_index = Some(next_idx);
                 self.state.pan_x = 0.0;
                 self.state.pan_y = 0.0;
+                self.state.rotation_deg = 0;
+                self.state.flip_h = false;
+                self.state.flip_v = false;
                 self.state.revision += 1;
                 let job_id = self.schedule_decode(&entry);
                 CommandResponse::accepted(
@@ -846,17 +1138,36 @@ impl AppCore for ViewerCore {
                     );
                 }
                 let len = self.entries.len();
-                let prev_idx = self
-                    .state
-                    .current_index
-                    .map(|i| if i == 0 { len - 1 } else { i - 1 })
-                    .unwrap_or(0);
+                let prev_idx = if self.state.view_mode == ViewerViewMode::Dual {
+                    let dims = self.entry_dimensions();
+                    step_dual_spread_index(
+                        len,
+                        &dims,
+                        self.state.current_index,
+                        self.state.manga_cover_separate,
+                        -1,
+                    )
+                    .unwrap_or_else(|| {
+                        self.state
+                            .current_index
+                            .map(|i| if i == 0 { len - 1 } else { i - 1 })
+                            .unwrap_or(0)
+                    })
+                } else {
+                    self.state
+                        .current_index
+                        .map(|i| if i == 0 { len - 1 } else { i - 1 })
+                        .unwrap_or(0)
+                };
                 let entry = self.entries[prev_idx].clone();
                 self.nav_step_dir = -1;
                 self.cancel_prefetch();
                 self.state.current_index = Some(prev_idx);
                 self.state.pan_x = 0.0;
                 self.state.pan_y = 0.0;
+                self.state.rotation_deg = 0;
+                self.state.flip_h = false;
+                self.state.flip_v = false;
                 self.state.revision += 1;
                 let job_id = self.schedule_decode(&entry);
                 CommandResponse::accepted(
@@ -876,6 +1187,7 @@ impl AppCore for ViewerCore {
                         ),
                     );
                 }
+                self.state.fit_to_window = false;
                 self.state.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
                 self.state.revision += 1;
                 CommandResponse::completed(envelope.id, self.state.revision)
@@ -891,6 +1203,7 @@ impl AppCore for ViewerCore {
                         ),
                     );
                 }
+                self.state.fit_to_window = false;
                 self.state.zoom = (self.state.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
                 self.state.revision += 1;
                 CommandResponse::completed(envelope.id, self.state.revision)
@@ -908,6 +1221,14 @@ impl AppCore for ViewerCore {
                 self.state.revision += 1;
                 CommandResponse::completed(envelope.id, self.state.revision)
             }
+            ViewerCommand::SetActualSize => {
+                self.state.fit_to_window = false;
+                self.state.zoom = 1.0;
+                self.state.pan_x = 0.0;
+                self.state.pan_y = 0.0;
+                self.state.revision += 1;
+                CommandResponse::completed(envelope.id, self.state.revision)
+            }
             ViewerCommand::ResetView => {
                 self.state.fit_to_window = true;
                 self.state.zoom = 1.0;
@@ -916,10 +1237,145 @@ impl AppCore for ViewerCore {
                 self.state.revision += 1;
                 CommandResponse::completed(envelope.id, self.state.revision)
             }
+            ViewerCommand::RotateLeft => {
+                self.state.rotation_deg = (self.state.rotation_deg - 90).rem_euclid(360);
+                self.state.revision += 1;
+                CommandResponse::completed(envelope.id, self.state.revision)
+            }
+            ViewerCommand::RotateRight => {
+                self.state.rotation_deg = (self.state.rotation_deg + 90).rem_euclid(360);
+                self.state.revision += 1;
+                CommandResponse::completed(envelope.id, self.state.revision)
+            }
+            ViewerCommand::ResetRotation => {
+                self.state.rotation_deg = 0;
+                self.state.revision += 1;
+                CommandResponse::completed(envelope.id, self.state.revision)
+            }
+            ViewerCommand::FlipHorizontal => {
+                self.state.flip_h = !self.state.flip_h;
+                self.state.revision += 1;
+                CommandResponse::completed(envelope.id, self.state.revision)
+            }
+            ViewerCommand::FlipVertical => {
+                self.state.flip_v = !self.state.flip_v;
+                self.state.revision += 1;
+                CommandResponse::completed(envelope.id, self.state.revision)
+            }
+            ViewerCommand::RemoveCurrentItem => {
+                let Some(idx) = self.state.current_index else {
+                    return CommandResponse::failed(
+                        envelope.id,
+                        self.state.revision,
+                        ProtocolError::new(ERR_INVALID_REQUEST, "no active item to remove"),
+                    );
+                };
+                if idx < self.entries.len() {
+                    self.entries.remove(idx);
+                }
+                self.cancel_prefetch();
+                self.sync_playlist_projection();
+                self.state.pan_x = 0.0;
+                self.state.pan_y = 0.0;
+                self.state.rotation_deg = 0;
+                self.state.flip_h = false;
+                self.state.flip_v = false;
+                if self.entries.is_empty() {
+                    self.state.current_index = None;
+                    self.state.active_item_id = None;
+                    self.state.current_path = None;
+                    self.state.load_status = LoadStatus::Idle;
+                    self.state.image_info = None;
+                    self.state.last_error = None;
+                    self.frames.publish(None);
+                    self.state.revision += 1;
+                    CommandResponse::completed(envelope.id, self.state.revision)
+                } else {
+                    let next_idx = idx.min(self.entries.len() - 1);
+                    let entry = self.entries[next_idx].clone();
+                    self.state.current_index = Some(next_idx);
+                    self.state.revision += 1;
+                    let job_id = self.schedule_decode(&entry);
+                    CommandResponse::accepted(
+                        envelope.id,
+                        self.state.revision,
+                        format!("decode-{job_id}"),
+                    )
+                }
+            }
+            ViewerCommand::SyncActiveIndex { index } => {
+                let Some(entry) = self.entries.get(index) else {
+                    return CommandResponse::failed(
+                        envelope.id,
+                        self.state.revision,
+                        ProtocolError::new(
+                            ERR_INVALID_REQUEST,
+                            format!(
+                                "index {index} out of bounds (playlist length {})",
+                                self.entries.len()
+                            ),
+                        ),
+                    );
+                };
+                if self.state.current_index != Some(index) {
+                    self.state.current_index = Some(index);
+                    self.state.active_item_id = Some(entry.id);
+                    self.state.current_path = Some(entry.display_path.clone());
+                    if let Some(frame) = self
+                        .reader_hub
+                        .get_frame(self.state.collection_epoch, entry.id)
+                    {
+                        self.state.image_info = Some(ImageSummary {
+                            width: frame.image.width,
+                            height: frame.image.height,
+                            format: frame.image.format.as_str().to_owned(),
+                            file_bytes: frame.image.file_bytes,
+                            orientation: frame.image.orientation,
+                        });
+                    }
+                    self.state.revision += 1;
+                }
+                CommandResponse::completed(envelope.id, self.state.revision)
+            }
+            ViewerCommand::SetViewMode { mode } => {
+                if self.state.view_mode != mode {
+                    self.state.view_mode = mode;
+                    self.state.fit_to_window = true;
+                    self.state.zoom = 1.0;
+                    self.state.pan_x = 0.0;
+                    self.state.pan_y = 0.0;
+                    self.state.revision += 1;
+                }
+                CommandResponse::completed(envelope.id, self.state.revision)
+            }
+            ViewerCommand::SetReaderOptions {
+                manga_rtl,
+                manga_cover_separate,
+                manga_page_gap_pt,
+                manhwa_fit_mode,
+            } => {
+                if let Some(v) = manga_rtl {
+                    self.state.manga_rtl = v;
+                }
+                if let Some(v) = manga_cover_separate {
+                    self.state.manga_cover_separate = v;
+                }
+                if let Some(v) = manga_page_gap_pt {
+                    self.state.manga_page_gap_pt = v.clamp(0, 64);
+                }
+                if let Some(v) = manhwa_fit_mode {
+                    self.state.manhwa_fit_mode = v;
+                }
+                self.state.revision += 1;
+                CommandResponse::completed(envelope.id, self.state.revision)
+            }
             ViewerCommand::SetIoMode { mode } => {
                 self.config.io.mode = mode;
                 self.io_gate.set_mode(mode);
                 self.state.revision += 1;
+                CommandResponse::completed(envelope.id, self.state.revision)
+            }
+            ViewerCommand::FocusWindow => {
                 CommandResponse::completed(envelope.id, self.state.revision)
             }
         }
@@ -979,11 +1435,17 @@ impl AppCore for ViewerCore {
 
     fn on_dispatch_done(
         &mut self,
-        _envelope: &Envelope<Self::Command>,
+        envelope: &Envelope<Self::Command>,
         response: &CommandResponse,
         ctx: &RuntimeContext<Self>,
     ) {
-        if response.ok {
+        if matches!(envelope.command, ViewerCommand::FocusWindow)
+            && response.ok
+            && let Some(hook) = &self.focus_hook
+        {
+            hook();
+        }
+        if response.ok && !matches!(envelope.command, ViewerCommand::FocusWindow) {
             ctx.emit_event(ViewerEvent::StateChanged {
                 revision: self.state.revision,
                 current_index: self.state.current_index,
@@ -1135,6 +1597,7 @@ impl AppCore for ViewerCore {
                 }
             });
         }
+        self.schedule_reader_work(ctx);
     }
 
     fn handle_custom(&mut self, msg: Self::Custom, ctx: &RuntimeContext<Self>) {
@@ -1157,6 +1620,7 @@ impl AppCore for ViewerCore {
                     ctx.emit_event(ev);
                 }
                 self.spawn_pending_prefetch(ctx);
+                self.schedule_reader_work(ctx);
             }
             ViewerCustomMsg::DirectoryScanCompleted {
                 collection_epoch,
@@ -1175,6 +1639,7 @@ impl AppCore for ViewerCore {
                     ctx.emit_event(ev);
                 }
                 self.spawn_pending_prefetch(ctx);
+                self.schedule_reader_work(ctx);
             }
             ViewerCustomMsg::PrefetchCompleted {
                 collection_epoch,
@@ -1185,11 +1650,266 @@ impl AppCore for ViewerCore {
                     self.prefetch_slot = Some((collection_epoch, path, image));
                 }
             }
+            ViewerCustomMsg::ReaderDimensionsProbed {
+                collection_epoch,
+                dims,
+            } => {
+                self.reader_probe_inflight = false;
+                if collection_epoch == self.state.collection_epoch && !dims.is_empty() {
+                    self.reader_hub
+                        .record_dimensions_batch(collection_epoch, &dims);
+                    self.trigger_repaint_hook();
+                }
+                self.schedule_reader_work(ctx);
+            }
+            ViewerCustomMsg::ReaderPageDecoded {
+                collection_epoch,
+                item_id,
+                display_path,
+                elapsed_ms,
+                volume_id,
+                result,
+            } => {
+                self.active_reader_decodes.remove(&item_id);
+                if elapsed_ms > 0.0 && result.is_ok() {
+                    self.io_gate.observe_io_latency(volume_id, elapsed_ms);
+                }
+                if collection_epoch == self.state.collection_epoch
+                    && let Ok(decoded) = result
+                {
+                    let frame = Arc::new(ActiveDecodedFrame {
+                        content_generation: self.state.content_generation.max(1),
+                        revision: self.state.revision,
+                        item_id: Some(item_id),
+                        path: display_path,
+                        decode_ms: elapsed_ms,
+                        image: decoded,
+                    });
+                    self.reader_hub.insert_frame(collection_epoch, frame);
+                    self.trigger_repaint_hook();
+                }
+                self.schedule_reader_work(ctx);
+            }
+            ViewerCustomMsg::ReaderDemandTick => {
+                self.schedule_reader_work(ctx);
+            }
         }
     }
 }
 
 impl ViewerCore {
+    fn ensure_reader_demand_listener(&mut self, ctx: &RuntimeContext<Self>) {
+        if self.reader_listener_spawned {
+            return;
+        }
+        self.reader_listener_spawned = true;
+        let notify = self.reader_hub.demand_notify.clone();
+        let shutdown = self.reader_shutdown.clone();
+        let sender = ctx.custom_sender();
+        tokio::spawn(async move {
+            loop {
+                notify.notified().await;
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                if sender
+                    .send(ViewerCustomMsg::ReaderDemandTick)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn schedule_reader_work(&mut self, ctx: &RuntimeContext<Self>) {
+        self.ensure_reader_demand_listener(ctx);
+        if self.state.view_mode == ViewerViewMode::Single || self.entries.is_empty() {
+            return;
+        }
+        let epoch = self.state.collection_epoch;
+
+        // 1. Cooperative batched header probing (`probe_oriented_dimensions`) so Dual spreads and
+        //    Manhwa aspect placeholders resolve fast without decoding off-screen full pixels.
+        if !self.reader_probe_inflight {
+            let dims_now = self.entry_dimensions();
+            let cur = self
+                .state
+                .current_index
+                .unwrap_or(0)
+                .min(self.entries.len() - 1);
+            let mut indices: Vec<usize> = (0..self.entries.len()).collect();
+            indices.sort_by_key(|&i| i.abs_diff(cur));
+
+            let mut to_probe: Vec<(u64, PathBuf)> = Vec::new();
+            for idx in indices {
+                let e = &self.entries[idx];
+                if dims_now.get(idx).and_then(|d| *d).is_none()
+                    && !self.reader_probed_ids.contains(&e.id)
+                {
+                    self.reader_probed_ids.insert(e.id);
+                    to_probe.push((e.id, e.path.clone()));
+                    if to_probe.len() >= 24 {
+                        break;
+                    }
+                }
+            }
+
+            if !to_probe.is_empty() {
+                self.reader_probe_inflight = true;
+                let sender = ctx.custom_sender();
+                let gate = self.io_gate.clone();
+                let limits = self.limits;
+                let auto_orient = self.config.decode.auto_orient_exif;
+                let cancel = Arc::new(AtomicBool::new(false));
+                let first_path = to_probe[0].1.clone();
+                tokio::spawn(async move {
+                    let Some(_permit) = gate
+                        .acquire_background(&first_path, BackgroundWorkKind::Scan, &cancel)
+                        .await
+                    else {
+                        let _ = sender
+                            .send(ViewerCustomMsg::ReaderDimensionsProbed {
+                                collection_epoch: epoch,
+                                dims: Vec::new(),
+                            })
+                            .await;
+                        return;
+                    };
+                    let probed = tokio::task::spawn_blocking(move || {
+                        let mut out = Vec::with_capacity(to_probe.len());
+                        for (id, p) in to_probe {
+                            if let Ok(d) = probe_oriented_dimensions(&p, &limits, auto_orient) {
+                                out.push((id, d));
+                            }
+                        }
+                        out
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let _ = sender
+                        .send(ViewerCustomMsg::ReaderDimensionsProbed {
+                            collection_epoch: epoch,
+                            dims: probed,
+                        })
+                        .await;
+                });
+            }
+        }
+
+        // 2. Bounded on-demand decode of Dual spread partner or visible Manhwa viewport pages.
+        let mut target_indices: Vec<usize> = Vec::new();
+        match self.state.view_mode {
+            ViewerViewMode::Dual => {
+                let dims = self.entry_dimensions();
+                let (l_idx, r_idx) = dual_spread_slots(
+                    self.entries.len(),
+                    &dims,
+                    self.state.current_index,
+                    self.state.manga_cover_separate,
+                    self.state.manga_rtl,
+                );
+                if let Some(li) = l_idx {
+                    target_indices.push(li);
+                }
+                if let Some(ri) = r_idx {
+                    target_indices.push(ri);
+                }
+            }
+            ViewerViewMode::Vertical => {
+                let demanded = self.reader_hub.demanded_items(epoch);
+                if demanded.is_empty() {
+                    let cur = self
+                        .state
+                        .current_index
+                        .unwrap_or(0)
+                        .min(self.entries.len() - 1);
+                    for offset in 0..=2usize {
+                        if let Some(idx) = cur.checked_add(offset)
+                            && idx < self.entries.len()
+                        {
+                            target_indices.push(idx);
+                        }
+                    }
+                } else {
+                    for id in demanded {
+                        if let Some(idx) = self.entries.iter().position(|e| e.id == id) {
+                            target_indices.push(idx);
+                        }
+                    }
+                }
+            }
+            ViewerViewMode::Single => {}
+        }
+
+        let max_inflight = 2usize;
+        for idx in target_indices {
+            if self.active_reader_decodes.len() >= max_inflight {
+                break;
+            }
+            let entry = &self.entries[idx];
+            if self.state.view_mode == ViewerViewMode::Dual
+                && self.state.active_item_id == Some(entry.id)
+            {
+                continue;
+            }
+            let (has_frame, _) = self.reader_hub.has_frame_or_dims(epoch, entry.id);
+            if has_frame || self.active_reader_decodes.contains(&entry.id) {
+                continue;
+            }
+            self.active_reader_decodes.insert(entry.id);
+            let item_id = entry.id;
+            let path = entry.path.clone();
+            let display_path = entry.display_path.clone();
+            let sender = ctx.custom_sender();
+            let gate = self.io_gate.clone();
+            let budget = self.decode_budget();
+            let auto_orient = self.config.decode.auto_orient_exif;
+            tokio::spawn(async move {
+                let vol = gate.resolve_volume(&path);
+                let Some(_fg) = gate.acquire_foreground_for_volume(vol.volume_id).await else {
+                    let _ = sender
+                        .send(ViewerCustomMsg::ReaderPageDecoded {
+                            collection_epoch: epoch,
+                            item_id,
+                            display_path,
+                            elapsed_ms: 0.0,
+                            volume_id: vol.volume_id,
+                            result: Err(ImageCodecError::Io {
+                                path: String::new(),
+                                reason: "cancelled".to_owned(),
+                            }),
+                        })
+                        .await;
+                    return;
+                };
+                let t0 = Instant::now();
+                let p = path.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    decode_image_with_budget(&p, &budget, auto_orient)
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    Err(ImageCodecError::CorruptImage(format!(
+                        "reader decode panicked: {e}"
+                    )))
+                });
+                let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let _ = sender
+                    .send(ViewerCustomMsg::ReaderPageDecoded {
+                        collection_epoch: epoch,
+                        item_id,
+                        display_path,
+                        elapsed_ms,
+                        volume_id: vol.volume_id,
+                        result: res,
+                    })
+                    .await;
+            });
+        }
+    }
+
     fn spawn_pending_prefetch(&mut self, ctx: &RuntimeContext<Self>) {
         let Some((epoch, path)) = self.pending_prefetch_target.take() else {
             return;

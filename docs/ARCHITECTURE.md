@@ -1,6 +1,6 @@
-# Kiến trúc Photon Framework Workspace (`0.1.2-dev`)
+# Kiến trúc Photon Framework Workspace (`0.1.3-dev`)
 
-> **Ghi chú giai đoạn**: Dự án đã hoàn thành **Phase 1 → Phase 5** trên **`image-viewer`**: bổ sung phân hệ **`dialogs::{system, custom}`**, động cơ **`Glow` Tiled + Multi-Resolution LOD (`512×512`, `glTexSubImage2D`)**, **`O(width)` Streaming PNG Guard**, **`ViewportDiagnostics`**, sửa lỗi **`AutoFit` Wayland** và quy ước kiểm chứng mặc định trên bản **`dev`**. Hai ứng dụng `image-browser` và `image-editor` nằm trong lộ trình tiếp theo.
+> **Ghi chú giai đoạn**: Dự án đã hoàn thành **Phase 1 → Phase 6** trên **`image-viewer`**: bổ sung `sidebar` hợp nhất dùng chung (`sidebar_container`/`sidebar_panel`), `labeled_scrubber` + LUT chỉnh màu tạm thời (`ColorAdjustLut`), nâng cấp `dialogs::custom` (draggable, resizable, tự thu gọn vừa nội dung, neo chuyển tab), `popup_menu` + `dialogs::system` (`Open With...`, `ClipboardService`, Trash/Delete), cùng hai chế độ đọc **Dual View (Manga RTL/LTR)** và **Vertical Strip (Manhwa)** dựa trên [`docs/COMPONENTS.md`](COMPONENTS.md). Hai ứng dụng `image-browser` và `image-editor` nằm trong lộ trình tiếp theo.
 
 ## 1. Mô hình Ba Tầng & Ranh giới Crate
 
@@ -16,6 +16,8 @@ Hạ tầng sâu hoàn toàn độc lập với GUI, image codec và domain ứn
 - `fw-automation`: Phát lại nhật ký lệnh (`replay`) trong sandbox cô lập và trình chạy kịch bản tự động JSON/JSONL.
 
 ### L2 — Shared Components (`crates/components/*`)
+> Xem tài liệu chi tiết từng API & quy ước tái sử dụng tại [`docs/COMPONENTS.md`](COMPONENTS.md). **Luôn ưu tiên sử dụng và mở rộng trực tiếp `comp-*` sẵn có thay vì tạo crate mới.**
+
 Các thư viện chức năng chọn lọc để tái sử dụng giữa Viewer, Browser và Editor — **không bọc hay thay thế `egui`**, không phụ thuộc L1/L3 (`5` crates):
 - `comp-image` *(Non-GUI)*: Giải mã thuần Rust đa định dạng (`PNG/APNG`, `JPEG`, `WebP`, `GIF`, `BMP`, `TIFF`, `QOI`, `TGA`, `ICO/CUR/ICNS`, `PNM`, `HDR`, `EXR`, `Farbfeld`, `DDS`, `AVIF`, `JXL`, `SVG/SVGZ`, `PSD`, Camera `RAW` preview), kết hợp **lazy `dlopen("libheif.so.1")`** (`OnceLock`, `0.00 ms` startup overhead) cho **`HEIC/HEIF/HIF`** (+ CLI fallback), **3 chế độ `DecodeBudget`** (`SingleTexture` / `TiledLod` với Base Overview + LOD MipPyramid + padded `512×512` tile có `1 px` viền clamp / `StreamedOverview` `png::Decoder::next_row` `O(width)`), xoay EXIF (`1..=8`) và sinh thumbnail **`128 / 192 / 256 / 384 px`**.
 - `comp-dir-scan` *(Non-GUI, 0 image decoder)*: Quét thư mục `name-first` theo lô (`batch_size = 256`) có cờ huỷ hợp tác `AtomicBool`, lọc tên/đuôi tệp trước khi dùng `d_type` từ `getdents64` (**0 lời gọi `stat()` háo hức**), sắp xếp tự nhiên (`img2` < `img10`) bảo toàn nguyên vẹn `PathBuf` gốc, và dò phương tiện lưu trữ không cần quyền root (`statfs` + `/sys/dev/block/.../queue/rotational` + fallback `/proc/self/mountinfo` cho `btrfs`).

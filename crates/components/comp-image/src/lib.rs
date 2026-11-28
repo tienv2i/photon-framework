@@ -8,6 +8,7 @@
 //!
 //! Zero framework (`fw-*`), app (`viewer-*`), or GUI (`egui`/`eframe`) dependencies.
 
+pub mod color_adjust;
 pub mod extended;
 pub mod lazy_ffi;
 pub mod orientation;
@@ -24,9 +25,10 @@ use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder, ImageFormat, ImageReader, Limits, RgbaImage};
 use thiserror::Error;
 
+pub use color_adjust::{ColorAdjustLut, ColorAdjustParams};
 pub use orientation::{
     apply_exif_orientation, apply_exif_orientation_rgba, oriented_dimensions,
-    parse_exif_orientation_bytes, probe_file_orientation,
+    parse_exif_orientation_bytes, probe_file_orientation, rotate_rgba8_quarters, transform_rgba8,
 };
 pub use thumbnail::{
     DecodedThumbnail, THUMBNAIL_BUCKETS_PX, decode_thumbnail, quantize_thumbnail_bucket,
@@ -498,6 +500,22 @@ pub fn probe_image(path: &Path, limits: &DecodeLimits) -> Result<ImageMetadata, 
         format,
         file_bytes,
     })
+}
+
+/// Probe image header dimensions cleanly adjusted for EXIF orientation (`5..=8` transpose)
+/// in `< 1 ms` without decoding pixel buffers.
+pub fn probe_oriented_dimensions(
+    path: &Path,
+    limits: &DecodeLimits,
+    auto_orient: bool,
+) -> Result<[u32; 2], ImageCodecError> {
+    let meta = probe_image(path, limits)?;
+    if !auto_orient {
+        return Ok([meta.width, meta.height]);
+    }
+    let orient = probe_file_orientation(path);
+    let (ow, oh) = oriented_dimensions(meta.width, meta.height, orient);
+    Ok([ow, oh])
 }
 
 /// Decode any supported image into tightly-packed RGBA8 bytes (with EXIF auto-orient enabled).

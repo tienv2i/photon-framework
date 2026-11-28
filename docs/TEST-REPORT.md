@@ -1,6 +1,6 @@
 # Báo cáo Kiểm thử, Đồ thị Phụ thuộc & Đối chiếu Benchmark (`TEST-REPORT.md`)
 
-> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy và đối chiếu hiệu năng qua **Phase 1 → Phase 5 (`0.1.2-dev`)** trên cùng máy kiểm chứng KDE Plasma Wayland (`Native PPP = 1.25`). Từ Phase 5, quy ước kiểm chứng thường nhật sử dụng **bản `dev` (`target/debug`)**; bản `--release` chỉ build và benchmark khi có yêu cầu phát hành.
+> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy và đối chiếu hiệu năng qua **Phase 1 → Phase 6 (`0.1.3-dev`)** trên cùng máy kiểm chứng KDE Plasma Wayland (`Native PPP = 1.25`). Quy ước kiểm chứng thường nhật sử dụng **bản `dev` (`target/debug`)**; bản `--release` chỉ build và benchmark khi có yêu cầu phát hành.
 
 ## 1. Môi trường Máy & Phần cứng Lưu trữ Kiểm chứng
 - **Kho nguồn tham chiếu (`/home/huynhat/Projects/photon`)**: commit `8422969dab4ec73d9a2a9b1e618b84dafb8b1d31` *(giữ nguyên vẹn 100%)*.
@@ -94,4 +94,18 @@ Kiểm chứng căn chỉnh **`AutoFit` Startup Window Sizing trên KDE Plasma W
 - `4800×3200` (`ar=1.50`) → `1265×918 px` (`1012.0×734.4 pt`, `canvas_ar = 1.50`)
 - `600×1800` (`ar=0.33`) → `950×918 px` (`760.0×734.4 pt`, sàn toolbar `760 pt`)
 - `20000×3000` (`ar=6.67`) → `1633×550 px` (`1306.4×440.0 pt`)
-- Bộ kiểm thử E2E Phase 1–5 (`verify_e2e_and_bench.py`, `verify_phase4_open_and_formats.py`, `verify_phase5_glow_tiled_lod.py`) chạy trên bản **`dev`**: 100% **PASS** (`content_ready 12.83 ms`, `gui_frame_ready 110.23 ms`, `Peak RSS 81.76 MiB`, `--reuse-window 4.43 ms`).
+- Bộ kiểm thử E2E Phase 1–5 (`verify_e2e_and_bench.py`, `verify_phase4_open_and_formats.py`, `verify_phase5_glow_tiled_lod.py`) chạy trên bản **`dev`**: 100% **PASS**.
+
+---
+
+## 7. Kết quả Phase 6 (`0.1.3-dev`, Bản `dev`): UI/UX Polish, Dialog Layout & Chế độ Manga Dual / Manhwa Vertical
+
+| Kiểm chứng | Phương thức | Kết quả thực tế |
+|---|---|---|
+| **Hợp lệ phụ thuộc & Clippy & Tests toàn workspace** | `just check` | **PASS** — `19/19` crates clean, `15/15` `comp-egui-kit`, `9/9` `comp-egui-viewport`, `6/6` `comp-image`, `5/5` `viewer-gui`, `1/1` `viewer-protocol`, `fw-ipc --features server` |
+| **Toolbar thông minh & Layout 3 vùng** | `verify_phase6_ux_reader_modes.py` + `ui-tree` | **PASS** — Khởi động `overflow=0`, `Open` bên trái, cụm điều khiển + `Color`/`Inspector` + `...` ở giữa, chỉ `Settings` bên phải; thu hẹp giữ nguyên `Back`/`Fullscreen`/`Next` |
+| **Auto-Hide Toolbar / Status Bar & FocusWindow** | `verify_phase6_ux_reader_modes.py` | **PASS** — Zoom `4.0×` tự ẩn top toolbar & status bar; `viewer-cli focus` giữ nguyên `zoom=4.0`, không mở trùng cửa sổ |
+| **Sidebar hợp nhất & Color & Light Scrubbers** | Screenshot `artifacts/verified_phase6_sidebar_color.png` | **PASS** — `inspector-panel` & `color-panel` trong `sidebar_container` hỗ trợ kéo-thả/nút ↑↓/ẩn Options trên Inspector |
+| **Dialog kéo/resize/tự thu gọn & neo chuyển tab** | Unit tests `custom.rs` + `artifacts/verified_phase6_settings_dialog.png` | **PASS** — Settings dialog căn giữa chuẩn, vừa khít nội dung (`~345 pt`), có handle resize; unit test xác nhận thu về phía trên khi dư height và bung hai chiều/giữ tâm ngang khi chuyển tab |
+| **Dual View (Manga RTL/LTR) & Manhwa Strip** | `verify_phase6_ux_reader_modes.py` + screenshots `verified_phase6_dual_manga.png` & `verified_phase6_manhwa_strip.png` | **PASS** — Trang bìa tách riêng, hai trang chân dung ghép đôi đúng thứ tự RTL (`03_page_blue` \| `02_page_red`), trang ngang hiển thị đơn; `Manhwa` cuộn dọc liên tục chuẩn (`render_tier = manhwa_strip`) |
+| **Hiệu năng E2E bản `dev` (`verify_e2e_and_bench.py`)** | `10` runs headless & Glow | Headless Peak RSS `21.08 MiB`, GUI Peak RSS `77.86 MiB`, `content_ready 5.36 ms`, `gui_frame_ready 89.14 ms`, `--reuse-window 5.33 ms`, `os_font_cache_opens = 0`, `libheif_loaded_during_png_open = false` |

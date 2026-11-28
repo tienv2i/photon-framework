@@ -1,6 +1,6 @@
 # Đặc tả CLI, Per-App Config & MCP Contract (`CLI.md`)
 
-> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho bộ thực thi của Image Viewer (`0.1.2-dev`): `photon-image-viewer` (GUI), `photon-image-viewer-headless` (Headless service) và `photon-image-viewerctl` (CLI, Offline Config Manager & MCP bridge). Khi cài kênh Dev qua `just install-dev viewer`, các lệnh tương ứng có hậu tố `-dev` (`photon-image-viewer-dev`, `photon-image-viewerctl-dev`) và mặc định dùng `profile = dev`.
+> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho bộ thực thi của Image Viewer (`0.1.3-dev`): `photon-image-viewer` (GUI), `photon-image-viewer-headless` (Headless service) và `photon-image-viewerctl` (CLI, Offline Config Manager & MCP bridge). Khi cài kênh Dev qua `just install-dev viewer`, các lệnh tương ứng có hậu tố `-dev` (`photon-image-viewer-dev`, `photon-image-viewerctl-dev`) và mặc định dùng `profile = dev`.
 
 ## 1. Khởi chạy Instance (`GUI` & `Headless`)
 
@@ -64,7 +64,16 @@ photon-image-viewerctl next
 photon-image-viewerctl previous
 photon-image-viewerctl zoom 1.5
 photon-image-viewerctl pan --dx 24.0 --dy -12.0
+photon-image-viewerctl actual-size
 photon-image-viewerctl reset-view
+photon-image-viewerctl rotate-left
+photon-image-viewerctl rotate-right
+photon-image-viewerctl reset-rotation
+photon-image-viewerctl flip-horizontal
+photon-image-viewerctl flip-vertical
+photon-image-viewerctl view-mode <single|dual|vertical>
+photon-image-viewerctl reader-options [--rtl true|false] [--cover-separate true|false] [--gap 8] [--manhwa-fit auto|width|original]
+photon-image-viewerctl focus
 photon-image-viewerctl io-mode conservative
 photon-image-viewerctl filmstrip                        # Xem thống kê cache/viewport (trả unsupported trên Headless)
 photon-image-viewerctl filmstrip --visible true         # Hiện Filmstrip idempotent

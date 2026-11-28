@@ -14,12 +14,15 @@ pub mod dpi;
 pub mod drop_target;
 pub mod fonts;
 pub mod icons;
+pub mod sidebar;
 pub mod theme;
 pub mod widgets;
 
 pub use dialogs::{
-    FileFilterSpec, PendingDialog, SettingsDialogResponse, confirm_dialog, modal_dialog,
-    popover_window, settings_dialog,
+    ClipboardService, FileFilterSpec, PendingDialog, PopupMenuEntry, PopupMenuItem,
+    SettingsDialogResponse, compute_context_menu_pos, compute_dialog_transition_rect,
+    confirm_dialog, copy_file_to_dir, delete_file_permanently, modal_dialog, move_file_to_dir,
+    move_to_trash, open_with_system_app_picker, popover_window, popup_menu, settings_dialog,
 };
 pub use dpi::{
     DesktopEnvironment, DpiController, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, PlatformDpiProbe,
@@ -31,8 +34,12 @@ pub use fonts::{
     NOTO_SANS_REGULAR_BYTES, builtin_noto_font_definitions, install_builtin_noto,
 };
 pub use icons::{Icon, paint_icon};
+pub use sidebar::{
+    SidebarDockState, SidebarPanelOutcome, SidebarPanelSpec, sidebar_container, sidebar_panel,
+};
 pub use theme::{DesignTokens, PaletteTokens, ThemeController, ThemeMode, active_palette};
 pub use widgets::{
-    BannerKind, ButtonVariant, button, edge_nav_button, icon_button, key_value_row,
-    paint_modal_lock_scrim, section_heading, status_banner, toolbar_separator,
+    BannerKind, ButtonVariant, ScrubberSpec, button, edge_nav_button, icon_button, key_value_row,
+    labeled_scrubber, paint_modal_lock_scrim, section_heading, status_banner, toolbar_icon_button,
+    toolbar_separator, toolbar_separator_sized,
 };

@@ -1,13 +1,13 @@
-# Photon Framework Workspace (`0.1.2-dev`)
+# Photon Framework Workspace (`0.1.3-dev`)
 
-> **Trạng thái hiện tại (Phase 5 Completed — `Glow` Tiled + Multi-Resolution LOD, Streaming PNG Guard, `dialogs::{system, custom}`, `AutoFit` Wayland Fix & Dev-First Verification)**: Nền tảng đa ứng dụng Photon gồm **L1 (`fw-*`)**, **L2 (`comp-image`, `comp-dir-scan`, `comp-open`, `comp-egui-viewport`, `comp-egui-kit`)** và ứng dụng **`photon-image-viewer`** hiện hỗ trợ **3 tầng render Glow** (`SingleTexture` có hardware mipmap, `TiledLod` `512×512` `glTexSubImage2D` tái dùng slot cho ảnh `> 64 MiB` hoặc `> GL_MAX_TEXTURE_SIZE`, và `StreamedOverview` `O(width)` scanline cho PNG vượt ngân sách RAM `512 MiB` như `16384×16384` `1.07 GiB` raw), tách `dialogs::{system, custom}`, sửa chuẩn `AutoFit` trên Wayland và mặc định kiểm chứng nhanh trên bản `dev` (`--release` chỉ chạy khi được yêu cầu).
+> **Trạng thái hiện tại (Phase 6 Completed — UI/UX Polish, Reorderable Right Sidebar, Color & Light Scrubbers, Resizable Tab-Anchored Dialogs & Manga Dual / Manhwa Vertical Modes)**: Nền tảng đa ứng dụng Photon gồm **L1 (`fw-*`)**, **L2 (`comp-image`, `comp-dir-scan`, `comp-open`, `comp-egui-viewport`, `comp-egui-kit`)** và ứng dụng **`photon-image-viewer`** hiện hoàn thiện trải nghiệm xem ảnh thế hệ mới: focus/khôi phục cửa sổ khi mở lại cùng ảnh, auto-hide toolbar/statusbar theo biên ảnh, toolbar thông minh thu gọn từng nút (`...` giữ `Back/Fullscreen/Next`), menu chuột phải ngữ cảnh + XDG `Open With...` + clipboard `arboard` + Trash/Delete, Sidebar phải sắp xếp kéo-thả (Inspector + Color & Light tạm thời trên phiên), hộp thoại tự thu gọn vừa nội dung hỗ trợ kéo/resize/chuyển tab giữ cạnh trên, cùng **Dual View (Manga RTL/LTR)** và **Vertical Strip (Manhwa)** mượt mà.
 
 ## Kiến trúc 3 tầng
 
 Một Git repository và một Cargo workspace duy nhất với ranh giới phụ thuộc được kiểm tra tự động bằng `scripts/check_deps.py`:
 
 ```text
-Photon Workspace (0.1.2-dev)
+Photon Workspace (0.1.3-dev)
 ├── L3 Applications (crates/apps/*) — Độc lập từng app (build, install, install-dev & config.json riêng)
 │   ├── image-viewer/
 │   │   ├── protocol          [Commands, Queries (gồm ViewportDiagnostics), ViewerConfig (DecodeBudget/GPU Tile/WindowConfig)]
@@ -78,8 +78,9 @@ python3 scripts/archive_walkthrough.py
 
 ## Tài liệu Dự án
 
-- [AGENTS.md](AGENTS.md) — Quy tắc bắt buộc cho AI Agent, ranh giới 3 tầng và quy trình cập nhật/archive tài liệu.
+- [AGENTS.md](AGENTS.md) — Quy tắc bắt buộc cho AI Agent, ưu tiên tái sử dụng/mở rộng shared components, ranh giới 3 tầng và quy trình cập nhật/archive tài liệu.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Kiến trúc 3 tầng, Adaptive I/O, Filmstrip pipeline, Per-app Build/Install/Config & chống Double Scaling.
+- [docs/COMPONENTS.md](docs/COMPONENTS.md) — Tài liệu đầy đủ bộ thư viện L2 Shared Components (`comp-egui-kit`, `comp-egui-viewport`, `comp-image`, `comp-dir-scan`, `comp-open`).
 - [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) — Nhật ký triển khai qua từng Phase (tự động archive sang `docs/archive/` khi dài).
 - [docs/MIGRATION.md](docs/MIGRATION.md) — Bản đồ bóc tách và kế thừa từ mã nguồn `tienv2i/photon`.
 - [docs/CLI.md](docs/CLI.md) — Đặc tả cú pháp CLI (`photon-image-viewerctl`), lệnh `config`/`filmstrip`/`io-mode` và MCP tools.

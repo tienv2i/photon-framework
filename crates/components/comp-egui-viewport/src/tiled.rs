@@ -82,6 +82,10 @@ pub struct TiledPaintCtx<'a> {
     pub overview_rgba8: &'a [u8],
     pub level_dims: &'a [[u32; 2]],
     pub effective_pixel_scale: f32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub rotation_quarters: u8,
+    pub defer_tile_uploads: bool,
 }
 
 /// Bounded LRU GPU Tile Pool with Base Overview + `glTexSubImage2D` texture handle recycling.
@@ -124,6 +128,10 @@ impl TiledViewportPool {
 
     pub fn cached_count(&self) -> usize {
         self.tiles.len()
+    }
+
+    pub fn has_overview_generation(&self, generation: u64) -> bool {
+        matches!(&self.overview, Some((g, _)) if *g == generation)
     }
 
     pub fn tiles_uploaded_total(&self) -> u64 {
@@ -241,10 +249,19 @@ impl TiledViewportPool {
             self.overview = Some((paint.generation, handle));
         }
 
-        let clipped = paint.painter.with_clip_rect(paint.canvas_rect);
         let full_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let q = paint.rotation_quarters % 4;
         if let Some((_, ov_tex)) = &self.overview {
-            clipped.image(ov_tex.id(), paint.image_rect, full_uv, Color32::WHITE);
+            crate::paint_transformed_texture_rect(
+                paint.painter,
+                paint.canvas_rect,
+                ov_tex.id(),
+                paint.image_rect,
+                full_uv,
+                paint.flip_h,
+                paint.flip_v,
+                q,
+            );
         }
 
         if paint.level_dims.is_empty() {
@@ -292,18 +309,37 @@ impl TiledViewportPool {
             };
         }
 
-        let rel_min_x = ((visible.left() - paint.image_rect.left())
+        let vis_min_x = ((visible.left() - paint.image_rect.left())
             / paint.image_rect.width().max(1.0))
         .clamp(0.0, 1.0);
-        let rel_max_x = ((visible.right() - paint.image_rect.left())
+        let vis_max_x = ((visible.right() - paint.image_rect.left())
             / paint.image_rect.width().max(1.0))
         .clamp(0.0, 1.0);
-        let rel_min_y = ((visible.top() - paint.image_rect.top())
+        let vis_min_y = ((visible.top() - paint.image_rect.top())
             / paint.image_rect.height().max(1.0))
         .clamp(0.0, 1.0);
-        let rel_max_y = ((visible.bottom() - paint.image_rect.top())
+        let vis_max_y = ((visible.bottom() - paint.image_rect.top())
             / paint.image_rect.height().max(1.0))
         .clamp(0.0, 1.0);
+
+        // Map visual `[vis_min_x..vis_max_x, vis_min_y..vis_max_y]` back to unrotated/unflipped source `[0..1]^2`.
+        let (mut rel_min_x, mut rel_max_x, mut rel_min_y, mut rel_max_y) = match q {
+            1 => (vis_min_y, vis_max_y, 1.0 - vis_max_x, 1.0 - vis_min_x),
+            2 => (
+                1.0 - vis_max_x,
+                1.0 - vis_min_x,
+                1.0 - vis_max_y,
+                1.0 - vis_min_y,
+            ),
+            3 => (1.0 - vis_max_y, 1.0 - vis_min_y, vis_min_x, vis_max_x),
+            _ => (vis_min_x, vis_max_x, vis_min_y, vis_max_y),
+        };
+        if paint.flip_h {
+            (rel_min_x, rel_max_x) = (1.0 - rel_max_x, 1.0 - rel_min_x);
+        }
+        if paint.flip_v {
+            (rel_min_y, rel_max_y) = (1.0 - rel_max_y, 1.0 - rel_min_y);
+        }
 
         let max_tx = lvl_dim[0].saturating_sub(1) / VIEWPORT_TILE_CONTENT_PX;
         let max_ty = lvl_dim[1].saturating_sub(1) / VIEWPORT_TILE_CONTENT_PX;
@@ -345,6 +381,12 @@ impl TiledViewportPool {
         ring_keys.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         // Upload up to MAX_TILE_UPLOADS_PER_FRAME missing visible tiles first, then prefetch ring
+        // (skipped while actively resizing so dragging window borders stays locked at display FPS).
+        let upload_budget = if paint.defer_tile_uploads {
+            0
+        } else {
+            MAX_TILE_UPLOADS_PER_FRAME
+        };
         let mut uploads = 0usize;
         let mut missing_visible = false;
         for &(_, tx, ty) in visible_keys.iter().chain(ring_keys.iter()) {
@@ -359,7 +401,7 @@ impl TiledViewportPool {
                 self.touch_lru(key);
                 continue;
             }
-            if uploads >= MAX_TILE_UPLOADS_PER_FRAME {
+            if uploads >= upload_budget {
                 if is_vis {
                     missing_visible = true;
                 }
@@ -391,14 +433,31 @@ impl TiledViewportPool {
             let x1_lvl = x0_lvl + (tile.content_width as f32);
             let y1_lvl = y0_lvl + (tile.content_height as f32);
 
+            let mut sx0 = (x0_lvl / lvl_w).clamp(0.0, 1.0);
+            let mut sx1 = (x1_lvl / lvl_w).clamp(0.0, 1.0);
+            let mut sy0 = (y0_lvl / lvl_h).clamp(0.0, 1.0);
+            let mut sy1 = (y1_lvl / lvl_h).clamp(0.0, 1.0);
+            if paint.flip_h {
+                (sx0, sx1) = (1.0 - sx1, 1.0 - sx0);
+            }
+            if paint.flip_v {
+                (sy0, sy1) = (1.0 - sy1, 1.0 - sy0);
+            }
+            let (vx0, vx1, vy0, vy1) = match q {
+                1 => (1.0 - sy1, 1.0 - sy0, sx0, sx1),
+                2 => (1.0 - sx1, 1.0 - sx0, 1.0 - sy1, 1.0 - sy0),
+                3 => (sy0, sy1, 1.0 - sx1, 1.0 - sx0),
+                _ => (sx0, sx1, sy0, sy1),
+            };
+
             let dst = Rect::from_min_max(
                 Pos2::new(
-                    paint.image_rect.left() + (x0_lvl / lvl_w) * paint.image_rect.width(),
-                    paint.image_rect.top() + (y0_lvl / lvl_h) * paint.image_rect.height(),
+                    paint.image_rect.left() + vx0 * paint.image_rect.width(),
+                    paint.image_rect.top() + vy0 * paint.image_rect.height(),
                 ),
                 Pos2::new(
-                    paint.image_rect.left() + (x1_lvl / lvl_w) * paint.image_rect.width(),
-                    paint.image_rect.top() + (y1_lvl / lvl_h) * paint.image_rect.height(),
+                    paint.image_rect.left() + vx1 * paint.image_rect.width(),
+                    paint.image_rect.top() + vy1 * paint.image_rect.height(),
                 ),
             );
             let uv = Rect::from_min_max(
@@ -408,10 +467,19 @@ impl TiledViewportPool {
                     (guard_f + tile.content_height as f32) / tile_side_f,
                 ),
             );
-            clipped.image(tile.texture.id(), dst, uv, Color32::WHITE);
+            crate::paint_transformed_texture_rect(
+                paint.painter,
+                paint.canvas_rect,
+                tile.texture.id(),
+                dst,
+                uv,
+                paint.flip_h,
+                paint.flip_v,
+                q,
+            );
         }
 
-        if missing_visible {
+        if missing_visible && !paint.defer_tile_uploads {
             paint.ctx.request_repaint();
         }
 

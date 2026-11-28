@@ -257,10 +257,15 @@ pub fn render_filmstrip_panel(
                     );
 
                     let resp = resp.on_hover_text(format!("[{}/{}] {short_name}", idx + 1, n));
-                    if resp.clicked() && !is_selected {
-                        intents.push(ViewerUiIntent::Domain(ViewerCommand::SelectIndex {
-                            index: idx,
-                        }));
+                    if resp.clicked() {
+                        if !is_selected {
+                            intents.push(ViewerUiIntent::Domain(ViewerCommand::SelectIndex {
+                                index: idx,
+                            }));
+                        }
+                        if state.view_mode == viewer_protocol::ViewerViewMode::Vertical {
+                            intents.push(ViewerUiIntent::ManhwaScrollToIndex(idx));
+                        }
                     }
 
                     semantics.push(ViewportSemanticNode {

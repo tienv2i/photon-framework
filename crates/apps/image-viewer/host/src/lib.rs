@@ -33,8 +33,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use viewer_core::io_admission::VolumeIoGate;
 use viewer_core::{
-    FilmstripDiagnosticsSlot, GpuMaxTextureSideSlot, RealDirectoryScanner, SharedFrameStore,
-    ViewerCore, ViewerCoreOptions, ViewportDiagnosticsSlot,
+    FilmstripDiagnosticsSlot, GpuMaxTextureSideSlot, RealDirectoryScanner, RepaintHook,
+    SharedFrameStore, SharedReaderHub, ViewerCore, ViewerCoreOptions, ViewportDiagnosticsSlot,
+    WindowFocusHook,
 };
 use viewer_protocol::{
     IoModeSetting, VIEWER_APP_ID_BASE, VIEWER_APP_SLUG, VIEWER_DISPLAY_NAME, VIEWER_ENV_PREFIX,
@@ -191,48 +192,118 @@ pub fn resolve_gui_launch_decision(
         viewer_cfg.window.instance_mode
     };
 
+    let target_norm = if !req.force_new_window && req.initial_files.len() == 1 {
+        normalize_open_target_path(&req.initial_files[0])
+    } else {
+        None
+    };
+
     match mode {
         WindowInstanceMode::SingleWindowReuse => {
             if !req.initial_files.is_empty() {
-                if try_forward_open_to_running_instance(
+                if let Some(target) = &target_norm
+                    && default_paths.socket_path.exists()
+                    && is_socket_alive(&default_paths.socket_path)
+                    && query_instance_current_path(rt_handle, &default_paths.socket_path).as_deref()
+                        == Some(target.as_path())
+                    && send_focus_window(rt_handle, &default_paths.socket_path)
+                {
+                    return Ok(GuiLaunchDecision::ForwardedToRunningInstance);
+                }
+                if let Some(sock) = try_forward_open_to_running_instance(
                     rt_handle,
                     req.profile,
                     req.sandbox_dir,
                     "default",
                     req.initial_files,
-                )?
-                .is_some()
-                {
+                )? {
+                    let _ = send_focus_window(rt_handle, &sock);
                     return Ok(GuiLaunchDecision::ForwardedToRunningInstance);
                 }
             } else if default_paths.socket_path.exists()
                 && is_socket_alive(&default_paths.socket_path)
             {
+                let _ = send_focus_window(rt_handle, &default_paths.socket_path);
                 return Ok(GuiLaunchDecision::AlreadyRunningSingleWindow);
             }
             Ok(GuiLaunchDecision::StartNewWindow("default".to_owned()))
         }
         WindowInstanceMode::MultiWindow => {
-            if !default_paths.socket_path.exists() || !is_socket_alive(&default_paths.socket_path) {
-                return Ok(GuiLaunchDecision::StartNewWindow("default".to_owned()));
-            }
-            for slot in 2..=64u32 {
-                let candidate = format!("win-{slot}");
-                let (_, cand_paths) = resolve_viewer_identity(
-                    req.profile,
-                    req.sandbox_dir.clone(),
-                    Some(&candidate),
-                )?;
-                if !cand_paths.socket_path.exists() || !is_socket_alive(&cand_paths.socket_path) {
-                    return Ok(GuiLaunchDecision::StartNewWindow(candidate));
+            let mut first_free: Option<String> = None;
+            let slots = std::iter::once("default".to_owned())
+                .chain((2..=64u32).map(|slot| format!("win-{slot}")));
+            for slot in slots {
+                let (_, cand_paths) =
+                    resolve_viewer_identity(req.profile, req.sandbox_dir.clone(), Some(&slot))?;
+                if cand_paths.socket_path.exists() && is_socket_alive(&cand_paths.socket_path) {
+                    if let Some(target) = &target_norm
+                        && query_instance_current_path(rt_handle, &cand_paths.socket_path)
+                            .as_deref()
+                            == Some(target.as_path())
+                        && send_focus_window(rt_handle, &cand_paths.socket_path)
+                    {
+                        return Ok(GuiLaunchDecision::ForwardedToRunningInstance);
+                    }
+                    continue;
+                }
+                if first_free.is_none() {
+                    first_free = Some(slot);
+                    if target_norm.is_none() {
+                        break;
+                    }
                 }
             }
-            Ok(GuiLaunchDecision::StartNewWindow(format!(
-                "win-{}",
-                std::process::id()
-            )))
+            Ok(GuiLaunchDecision::StartNewWindow(
+                first_free.unwrap_or_else(|| format!("win-{}", std::process::id())),
+            ))
         }
     }
+}
+
+fn normalize_open_target_path(raw: &str) -> Option<PathBuf> {
+    let decoded = decode_uri_or_path(raw)?;
+    if decoded.as_os_str().is_empty() || !decoded.is_file() {
+        return None;
+    }
+    std::fs::canonicalize(&decoded).ok().or(Some(decoded))
+}
+
+fn query_instance_current_path(
+    rt_handle: &tokio::runtime::Handle,
+    socket_path: &Path,
+) -> Option<PathBuf> {
+    let req: IpcRequest<ViewerCommand, ViewerQuery> = IpcRequest::Query {
+        query: ViewerQuery::State,
+    };
+    let resp: Result<IpcResponse<ViewerEvent>, String> = rt_handle.block_on(send_once_timeout(
+        socket_path,
+        &req,
+        Duration::from_millis(200),
+        Duration::from_millis(400),
+    ));
+    match resp {
+        Ok(IpcResponse::Query { data, .. }) => {
+            let cur = data.get("current_path").and_then(|v| v.as_str())?;
+            normalize_open_target_path(cur)
+        }
+        _ => None,
+    }
+}
+
+fn send_focus_window(rt_handle: &tokio::runtime::Handle, socket_path: &Path) -> bool {
+    let env = Envelope::new(
+        format!("focus-{}", now_ms()),
+        ClientKind::Cli,
+        ViewerCommand::FocusWindow,
+    );
+    let req: IpcRequest<ViewerCommand, ViewerQuery> = IpcRequest::Dispatch { envelope: env };
+    let resp: Result<IpcResponse<ViewerEvent>, String> = rt_handle.block_on(send_once_timeout(
+        socket_path,
+        &req,
+        Duration::from_millis(200),
+        Duration::from_millis(500),
+    ));
+    matches!(resp, Ok(IpcResponse::Command { .. }))
 }
 
 /// Fast single-instance IPC file handoff (`open-or-forward`):
@@ -294,6 +365,8 @@ pub struct HostLaunchConfig {
     pub filmstrip_diag: Option<FilmstripDiagnosticsSlot>,
     pub viewport_diag: Option<ViewportDiagnosticsSlot>,
     pub gpu_max_texture_side: Option<GpuMaxTextureSideSlot>,
+    pub focus_hook: Option<WindowFocusHook>,
+    pub repaint_hook: Option<RepaintHook>,
 }
 
 pub struct StartedViewerHost {
@@ -305,6 +378,7 @@ pub struct StartedViewerHost {
     pub io_gate: Arc<VolumeIoGate>,
     pub core: CoreHandle<ViewerCore>,
     pub frames: SharedFrameStore,
+    pub reader_hub: SharedReaderHub,
     pub milestones: MilestoneTracker,
     pub journal: Arc<Journal>,
     pub quit_tx: watch::Sender<bool>,
@@ -396,6 +470,7 @@ impl StartedViewerHost {
         );
 
         let frames = SharedFrameStore::new();
+        let reader_hub = SharedReaderHub::new();
         let io_gate = VolumeIoGate::new(viewer_cfg.io.clone());
         let ms_hook = milestones.clone();
         let settled_hook: viewer_core::ContentSettledHook =
@@ -421,6 +496,9 @@ impl StartedViewerHost {
                 filmstrip_diag: cfg.filmstrip_diag,
                 viewport_diag: cfg.viewport_diag,
                 gpu_max_texture_side: cfg.gpu_max_texture_side,
+                focus_hook: cfg.focus_hook,
+                reader_hub: Some(reader_hub.clone()),
+                repaint_hook: cfg.repaint_hook,
             },
             frames.clone(),
             Some(settled_hook),
@@ -582,6 +660,7 @@ impl StartedViewerHost {
             io_gate,
             core,
             frames,
+            reader_hub,
             milestones,
             journal,
             quit_tx,

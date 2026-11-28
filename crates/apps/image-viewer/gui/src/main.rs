@@ -12,26 +12,33 @@ mod ui_prefs;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
 use comp_egui_kit::{
-    ActiveFontInfo, DesignTokens, DpiController, FileFilterSpec, FontManager, PendingDialog,
-    ThemeController, paint_modal_lock_scrim, poll_file_drop,
+    ActiveFontInfo, ClipboardService, DesignTokens, DpiController, FileFilterSpec, FontManager,
+    Icon, PendingDialog, PopupMenuEntry, PopupMenuItem, SidebarDockState, SidebarPanelSpec,
+    ThemeController, confirm_dialog, copy_file_to_dir, delete_file_permanently, move_file_to_dir,
+    move_to_trash, paint_modal_lock_scrim, poll_file_drop, popup_menu, sidebar_container,
+    sidebar_panel,
 };
 use comp_egui_viewport::{
     GenerationTextureCache, SemanticCollector, StartupWindowFitInput, TiledViewportPool,
-    ViewportSemanticNode, compute_startup_window_fit, request_viewport_screenshot,
+    ViewportSemanticNode, compute_startup_window_fit, compute_top_bottom_bar_overlap,
+    request_viewport_screenshot, rotation_deg_to_quarters,
 };
-use comp_image::encode_png_rgba8;
-use comp_open::viewer_dialog_filter_groups;
+use comp_image::{
+    ColorAdjustLut, ColorAdjustParams, encode_png_rgba8, probe_oriented_dimensions, transform_rgba8,
+};
+use comp_open::{decode_uri_or_path, viewer_dialog_filter_groups};
 use components::{
     ViewerUiIntent,
-    canvas_stage::{CanvasStageCtx, render_canvas_stage},
+    canvas_stage::{CanvasStageCtx, ReaderTextureCache, render_canvas_stage},
+    color_panel::render_color_body,
     filmstrip::{FilmstripRenderCtx, FilmstripViewState, render_filmstrip_panel},
-    inspector_panel::{InspectorPanelCtx, render_inspector_panel},
+    inspector_panel::{InspectorPanelCtx, render_inspector_body},
     settings_dialog::render_settings_dialog,
     status_bar::render_status_bar,
     top_bar::render_top_bar,
@@ -53,16 +60,16 @@ use tokio::sync::{oneshot, watch};
 use ui_prefs::ViewerUiPrefs;
 use viewer_core::io_admission::VolumeIoGate;
 use viewer_core::{
-    ActiveDecodedFrame, FilmstripDiagnosticsSlot, GpuMaxTextureSideSlot, ViewerCore,
-    ViewportDiagnosticsSlot,
+    ActiveDecodedFrame, FilmstripDiagnosticsSlot, GpuMaxTextureSideSlot, SharedReaderHub,
+    ViewerCore, ViewportDiagnosticsSlot, WindowFocusHook,
 };
 use viewer_host::{
     GuiLaunchDecision, GuiLaunchPolicyRequest, HostLaunchConfig, StartedViewerHost,
     resolve_gui_launch_decision,
 };
 use viewer_protocol::{
-    FilmstripDiagnostics, IoModeSetting, LoadStatus, StartupWindowFitMode, ViewerCommand,
-    ViewerConfig, ViewerState, ViewportDiagnostics,
+    FilmstripDiagnostics, IoModeSetting, LoadStatus, ManhwaFitMode, StartupWindowFitMode,
+    ViewerCommand, ViewerConfig, ViewerState, ViewerViewMode, ViewportDiagnostics,
 };
 
 const MAX_SCREENSHOT_ARTIFACT_BYTES: usize = 32 * 1024 * 1024;
@@ -135,6 +142,13 @@ struct PendingScreenshot {
     reply: oneshot::Sender<Result<ScreenshotArtifact, ProtocolError>>,
 }
 
+enum PendingConfirmOp {
+    MoveToTrash(PathBuf),
+    DeletePermanent(PathBuf),
+    OverwriteCopy { src: PathBuf, dest_dir: PathBuf },
+    OverwriteMove { src: PathBuf, dest_dir: PathBuf },
+}
+
 struct ViewerEguiApp {
     rt_handle: tokio::runtime::Handle,
     core: CoreHandle<ViewerCore>,
@@ -142,6 +156,7 @@ struct ViewerEguiApp {
     journal: Arc<Journal>,
     state_rx: watch::Receiver<Arc<ViewerState>>,
     frame_rx: watch::Receiver<Option<ActiveDecodedFrame>>,
+    reader_hub: SharedReaderHub,
     quit_rx: watch::Receiver<bool>,
     quit_tx: watch::Sender<bool>,
     debug_rx: GuiDebugReceiver,
@@ -156,7 +171,32 @@ struct ViewerEguiApp {
     theme_ctl: ThemeController,
     open_dialog: PendingDialog<Vec<PathBuf>>,
     open_folder_dialog: PendingDialog<Option<PathBuf>>,
+    open_with_dialog: PendingDialog<Result<(), String>>,
+    copy_to_dialog: PendingDialog<Option<PathBuf>>,
+    move_to_dialog: PendingDialog<Option<PathBuf>>,
+    pending_copy_src: Option<PathBuf>,
+    pending_move_src: Option<PathBuf>,
+    pending_confirm: Option<PendingConfirmOp>,
+    confirm_open: bool,
+    clipboard: ClipboardService,
+    toolbar_overflow_open: bool,
+    reader_options_open: bool,
+    reader_options_anchor: egui::Pos2,
+    canvas_context_menu_open: bool,
+    canvas_context_anchor: egui::Pos2,
+    context_target_path: Option<PathBuf>,
+    context_target_item_id: Option<u64>,
+    manhwa_scroll_to_idx: Option<usize>,
+    status_notice: Option<(String, Instant)>,
+    show_color_panel: bool,
+    color_options_open: bool,
+    color_options_anchor: egui::Pos2,
+    color_params: ColorAdjustParams,
+    color_revision: u64,
+    last_color_content_gen: u64,
+    sidebar_dock: SidebarDockState,
     tex_cache: GenerationTextureCache,
+    reader_tex_cache: ReaderTextureCache,
     tiled_pool: TiledViewportPool,
     thumb_coord: ThumbnailCoordinator,
     thumb_textures: ThumbnailTextureCache,
@@ -178,7 +218,16 @@ struct ViewerEguiApp {
     rendered_generation: u64,
     last_pending_more_tiles: bool,
     last_window_size: [u32; 2],
+    last_content_size_pt: Option<[f32; 2]>,
+    last_resize_at: Option<Instant>,
     last_ppp: f32,
+    last_effective_pixel_scale: f32,
+    last_top_bar_visible: bool,
+    last_bottom_bar_visible: bool,
+    is_fullscreen: bool,
+    focus_seq: Arc<AtomicU64>,
+    handled_focus_seq: u64,
+    last_monitor_saved: bool,
     startup_fit_attempts: u8,
     startup_fit_done: bool,
     close_sent: bool,
@@ -214,6 +263,24 @@ impl ViewerEguiApp {
         }
     }
 
+    fn set_notice(&mut self, msg: impl Into<String>) {
+        self.status_notice = Some((msg.into(), Instant::now() + Duration::from_secs(3)));
+    }
+
+    fn current_active_path(&self) -> Option<PathBuf> {
+        self.state_rx
+            .borrow()
+            .current_path
+            .as_deref()
+            .and_then(|p| decode_uri_or_path(p).or_else(|| Some(PathBuf::from(p))))
+    }
+
+    fn context_or_active_path(&self) -> Option<PathBuf> {
+        self.context_target_path
+            .clone()
+            .or_else(|| self.current_active_path())
+    }
+
     fn apply_intents(&mut self, ctx: &egui::Context, intents: Vec<ViewerUiIntent>) {
         for intent in intents {
             match intent {
@@ -245,10 +312,149 @@ impl ViewerEguiApp {
                         self.open_folder_dialog
                             .pick_folder(ctx, "Open Image Folder", start_dir);
                 }
-                ViewerUiIntent::Domain(cmd) => self.submit_command(cmd),
+                ViewerUiIntent::OpenWithDialogRequested => {
+                    if let Some(p) = self.context_or_active_path() {
+                        let _ = self.open_with_dialog.open_with(ctx, p);
+                    }
+                }
+                ViewerUiIntent::CopyImageContentRequested => {
+                    let st_snap = self.state_rx.borrow().clone();
+                    let rot_q = if st_snap.view_mode == ViewerViewMode::Vertical {
+                        0
+                    } else {
+                        rotation_deg_to_quarters(st_snap.rotation_deg)
+                    };
+                    let hub_frame = self
+                        .context_target_item_id
+                        .and_then(|tid| self.reader_hub.get_frame(st_snap.collection_epoch, tid));
+                    let primary_frame = self.frame_rx.borrow().clone();
+                    let chosen: Option<&ActiveDecodedFrame> =
+                        hub_frame.as_deref().or(primary_frame.as_ref());
+                    if let Some(frame_data) = chosen {
+                        let (dims, mut pixels) = if rot_q == 0 && !st_snap.flip_h && !st_snap.flip_v
+                        {
+                            (
+                                [frame_data.image.width, frame_data.image.height],
+                                (*frame_data.image.rgba8).clone(),
+                            )
+                        } else {
+                            transform_rgba8(
+                                frame_data.image.width,
+                                frame_data.image.height,
+                                &frame_data.image.rgba8,
+                                st_snap.flip_h,
+                                st_snap.flip_v,
+                                rot_q,
+                            )
+                        };
+                        if !self.color_params.is_identity() {
+                            ColorAdjustLut::from_params(&self.color_params)
+                                .apply_rgba8_in_place(&mut pixels);
+                        }
+                        match self.clipboard.copy_rgba_image(dims[0], dims[1], &pixels) {
+                            Ok(()) => self.set_notice("Copied image content to clipboard"),
+                            Err(e) => self.set_notice(format!("Copy image failed: {e}")),
+                        }
+                    } else {
+                        self.set_notice("No decoded image available to copy");
+                    }
+                }
+                ViewerUiIntent::CopyPathRequested => {
+                    if let Some(p) = self.context_or_active_path() {
+                        let s = p.to_string_lossy().into_owned();
+                        match self.clipboard.copy_text(ctx, &s) {
+                            Ok(()) => self.set_notice("Copied path to clipboard"),
+                            Err(e) => self.set_notice(format!("Copy path failed: {e}")),
+                        }
+                    }
+                }
+                ViewerUiIntent::CopyToRequested => {
+                    if let Some(p) = self.context_or_active_path() {
+                        let start_dir = p.parent().map(Path::to_path_buf);
+                        self.pending_copy_src = Some(p);
+                        let _ = self.copy_to_dialog.pick_folder(
+                            ctx,
+                            "Copy Image To Folder...",
+                            start_dir,
+                        );
+                    }
+                }
+                ViewerUiIntent::MoveToRequested => {
+                    if let Some(p) = self.context_or_active_path() {
+                        let start_dir = p.parent().map(Path::to_path_buf);
+                        self.pending_move_src = Some(p);
+                        let _ = self.move_to_dialog.pick_folder(
+                            ctx,
+                            "Move Image To Folder...",
+                            start_dir,
+                        );
+                    }
+                }
+                ViewerUiIntent::MoveToTrashRequested => {
+                    if let Some(p) = self.context_or_active_path() {
+                        self.pending_confirm = Some(PendingConfirmOp::MoveToTrash(p));
+                        self.confirm_open = true;
+                    }
+                }
+                ViewerUiIntent::DeletePermanentRequested => {
+                    if let Some(p) = self.context_or_active_path() {
+                        self.pending_confirm = Some(PendingConfirmOp::DeletePermanent(p));
+                        self.confirm_open = true;
+                    }
+                }
+                ViewerUiIntent::ContextMenuRequested {
+                    pos,
+                    target_path,
+                    target_item_id,
+                } => {
+                    self.toolbar_overflow_open = false;
+                    self.reader_options_open = false;
+                    self.canvas_context_anchor = pos;
+                    self.context_target_path = target_path
+                        .as_deref()
+                        .and_then(|p| decode_uri_or_path(p).or_else(|| Some(PathBuf::from(p))));
+                    self.context_target_item_id = target_item_id;
+                    self.canvas_context_menu_open = true;
+                }
+                ViewerUiIntent::ReaderOptionsClicked(anchor) => {
+                    self.toolbar_overflow_open = false;
+                    self.canvas_context_menu_open = false;
+                    self.reader_options_anchor = anchor;
+                    self.reader_options_open = !self.reader_options_open;
+                }
+                ViewerUiIntent::ManhwaVisibleIndexChanged(index) => {
+                    if self.state_rx.borrow().current_index != Some(index) {
+                        self.submit_command(ViewerCommand::SyncActiveIndex { index });
+                    }
+                }
+                ViewerUiIntent::ManhwaScrollToIndex(index) => {
+                    self.manhwa_scroll_to_idx = Some(index);
+                }
+                ViewerUiIntent::Domain(cmd) => {
+                    if matches!(
+                        cmd,
+                        ViewerCommand::SetViewMode {
+                            mode: ViewerViewMode::Vertical
+                        }
+                    ) {
+                        self.manhwa_scroll_to_idx = self.state_rx.borrow().current_index;
+                    }
+                    self.submit_command(cmd);
+                }
+                ViewerUiIntent::ToggleFullscreen => {
+                    let current = ctx
+                        .input(|i| i.viewport().fullscreen)
+                        .unwrap_or(self.is_fullscreen);
+                    let next = !current;
+                    self.is_fullscreen = next;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(next));
+                }
                 ViewerUiIntent::ToggleFilmstrip => {
                     let next = !self.prefs.show_filmstrip;
                     self.set_filmstrip_visible(ctx, next);
+                }
+                ViewerUiIntent::ToggleColorPanel => {
+                    self.show_color_panel = !self.show_color_panel;
                 }
                 ViewerUiIntent::ToggleAppearance => {
                     self.prefs.show_settings_dialog = !self.prefs.show_settings_dialog;
@@ -264,6 +470,7 @@ impl ViewerEguiApp {
                 }
             }
         }
+        ctx.request_repaint();
     }
 
     fn publish_filmstrip_diagnostics(&self, state: &ViewerState) -> FilmstripDiagnostics {
@@ -559,6 +766,18 @@ impl ViewerEguiApp {
         }
         self.pending_screenshots = still_waiting;
     }
+
+    fn service_focus_request(&mut self, ctx: &egui::Context) {
+        let seq = self.focus_seq.load(Ordering::Acquire);
+        if seq != self.handled_focus_seq {
+            self.handled_focus_seq = seq;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+        }
+    }
 }
 
 impl eframe::App for ViewerEguiApp {
@@ -569,6 +788,7 @@ impl eframe::App for ViewerEguiApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.service_focus_request(ctx);
         if *self.quit_rx.borrow() && !self.close_sent {
             self.close_sent = true;
             self.thumb_coord.shutdown();
@@ -583,7 +803,9 @@ impl eframe::App for ViewerEguiApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ui_t0 = Instant::now();
         let ctx = ui.ctx().clone();
+        self.service_focus_request(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.thumb_coord.shutdown();
             let _ = self.quit_tx.send(true);
@@ -619,9 +841,59 @@ impl eframe::App for ViewerEguiApp {
             });
         }
 
+        if let Some(res) = self.open_with_dialog.poll() {
+            match res {
+                Ok(()) => self.set_notice("Opened external application picker"),
+                Err(e) => self.set_notice(format!("Open With failed: {e}")),
+            }
+        }
+
+        if let Some(dest_opt) = self.copy_to_dialog.poll() {
+            let src_opt = self.pending_copy_src.take();
+            if let (Some(src), Some(dest_dir)) = (src_opt, dest_opt) {
+                match copy_file_to_dir(&src, &dest_dir, false) {
+                    Ok(dst) => self.set_notice(format!("Copied to {}", dst.display())),
+                    Err(e) if e.starts_with("exists:") => {
+                        self.pending_confirm =
+                            Some(PendingConfirmOp::OverwriteCopy { src, dest_dir });
+                        self.confirm_open = true;
+                    }
+                    Err(e) => self.set_notice(e),
+                }
+            }
+        }
+
+        if let Some(dest_opt) = self.move_to_dialog.poll() {
+            let src_opt = self.pending_move_src.take();
+            if let (Some(src), Some(dest_dir)) = (src_opt, dest_opt) {
+                match move_file_to_dir(&src, &dest_dir, false) {
+                    Ok(dst) => {
+                        self.set_notice(format!("Moved to {}", dst.display()));
+                        self.submit_command(ViewerCommand::RemoveCurrentItem);
+                    }
+                    Err(e) if e.starts_with("exists:") => {
+                        self.pending_confirm =
+                            Some(PendingConfirmOp::OverwriteMove { src, dest_dir });
+                        self.confirm_open = true;
+                    }
+                    Err(e) => self.set_notice(e),
+                }
+            }
+        }
+
+        if let Some((_, expires)) = &self.status_notice
+            && Instant::now() >= *expires
+        {
+            self.status_notice = None;
+        }
+
         let drop_poll = poll_file_drop(&ctx);
-        let system_dialog_open = self.open_dialog.is_open() || self.open_folder_dialog.is_open();
-        let ui_locked = system_dialog_open || self.prefs.show_settings_dialog;
+        let system_dialog_open = self.open_dialog.is_open()
+            || self.open_folder_dialog.is_open()
+            || self.open_with_dialog.is_open()
+            || self.copy_to_dialog.is_open()
+            || self.move_to_dialog.is_open();
+        let ui_locked = system_dialog_open || self.prefs.show_settings_dialog || self.confirm_open;
 
         if !ui_locked && !drop_poll.dropped_paths.is_empty() {
             let paths: Vec<String> = drop_poll
@@ -657,27 +929,104 @@ impl eframe::App for ViewerEguiApp {
 
         let mut intents = Vec::new();
 
+        let is_fullscreen_now = ctx
+            .input(|i| i.viewport().fullscreen)
+            .unwrap_or(self.is_fullscreen);
+        self.is_fullscreen = is_fullscreen_now;
+
+        let fit_mode_active = self.state_rx.borrow().fit_to_window;
+        let active_view_mode = self.state_rx.borrow().view_mode;
+        let base_zoom_scale = self.last_effective_pixel_scale.max(0.01);
+
         // Keyboard shortcuts (locked while a system modal dialog is active so underlying views stay untouched)
         if !ui_locked {
             ctx.input(|input| {
+                let make_zoom = |factor: f32| -> ViewerCommand {
+                    if active_view_mode == ViewerViewMode::Vertical {
+                        ViewerCommand::ZoomBy { factor }
+                    } else if fit_mode_active {
+                        ViewerCommand::SetZoom {
+                            zoom: (base_zoom_scale * factor).clamp(0.05, 64.0),
+                        }
+                    } else {
+                        ViewerCommand::ZoomBy { factor }
+                    }
+                };
                 if input.key_pressed(Key::ArrowRight) {
                     intents.push(ViewerUiIntent::Domain(ViewerCommand::Next));
                 } else if input.key_pressed(Key::ArrowLeft) {
                     intents.push(ViewerUiIntent::Domain(ViewerCommand::Previous));
+                } else if input.key_pressed(Key::S)
+                    && !input.modifiers.command
+                    && !input.modifiers.shift
+                {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::SetViewMode {
+                        mode: ViewerViewMode::Single,
+                    }));
+                } else if input.key_pressed(Key::D)
+                    && !input.modifiers.command
+                    && !input.modifiers.shift
+                {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::SetViewMode {
+                        mode: ViewerViewMode::Dual,
+                    }));
+                } else if input.key_pressed(Key::M)
+                    && !input.modifiers.command
+                    && !input.modifiers.shift
+                {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::SetViewMode {
+                        mode: ViewerViewMode::Vertical,
+                    }));
                 } else if input.key_pressed(Key::Equals) || input.key_pressed(Key::Plus) {
-                    intents.push(ViewerUiIntent::Domain(ViewerCommand::ZoomBy {
-                        factor: 1.25,
-                    }));
+                    intents.push(ViewerUiIntent::Domain(make_zoom(1.25)));
                 } else if input.key_pressed(Key::Minus) {
-                    intents.push(ViewerUiIntent::Domain(ViewerCommand::ZoomBy {
-                        factor: 0.8,
-                    }));
-                } else if input.key_pressed(Key::Num0) || input.key_pressed(Key::R) {
+                    intents.push(ViewerUiIntent::Domain(make_zoom(0.8)));
+                } else if input.key_pressed(Key::Num1) && !input.modifiers.command {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::SetActualSize));
+                } else if input.key_pressed(Key::Num0)
+                    || (input.key_pressed(Key::R)
+                        && !input.modifiers.command
+                        && !input.modifiers.shift)
+                {
                     intents.push(ViewerUiIntent::Domain(ViewerCommand::ResetView));
+                } else if input.modifiers.shift
+                    && !input.modifiers.command
+                    && input.key_pressed(Key::R)
+                {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::ResetRotation));
+                } else if input.key_pressed(Key::OpenBracket)
+                    || (input.modifiers.command && input.key_pressed(Key::L))
+                {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::RotateLeft));
+                } else if input.key_pressed(Key::CloseBracket)
+                    || (input.modifiers.command && input.key_pressed(Key::R))
+                {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::RotateRight));
+                } else if input.key_pressed(Key::F11) {
+                    intents.push(ViewerUiIntent::ToggleFullscreen);
+                } else if input.key_pressed(Key::H) && !input.modifiers.command {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::FlipHorizontal));
+                } else if input.key_pressed(Key::V) && !input.modifiers.command {
+                    intents.push(ViewerUiIntent::Domain(ViewerCommand::FlipVertical));
+                } else if input.key_pressed(Key::A) && !input.modifiers.command {
+                    intents.push(ViewerUiIntent::ToggleColorPanel);
                 } else if input.key_pressed(Key::F) && !input.modifiers.command {
                     intents.push(ViewerUiIntent::ToggleFilmstrip);
                 } else if input.key_pressed(Key::I) && !input.modifiers.command {
                     intents.push(ViewerUiIntent::ToggleInspector);
+                } else if input.modifiers.command && input.key_pressed(Key::Comma) {
+                    intents.push(ViewerUiIntent::ToggleAppearance);
+                } else if input.modifiers.command
+                    && input.modifiers.shift
+                    && input.key_pressed(Key::C)
+                {
+                    intents.push(ViewerUiIntent::CopyPathRequested);
+                } else if input.modifiers.command && input.key_pressed(Key::C) {
+                    intents.push(ViewerUiIntent::CopyImageContentRequested);
+                } else if input.modifiers.shift && input.key_pressed(Key::Delete) {
+                    intents.push(ViewerUiIntent::DeletePermanentRequested);
+                } else if input.key_pressed(Key::Delete) {
+                    intents.push(ViewerUiIntent::MoveToTrashRequested);
                 } else if input.modifiers.command
                     && input.modifiers.shift
                     && input.key_pressed(Key::O)
@@ -685,6 +1034,10 @@ impl eframe::App for ViewerEguiApp {
                     intents.push(ViewerUiIntent::OpenFolderDialogRequested);
                 } else if input.modifiers.command && input.key_pressed(Key::O) {
                     intents.push(ViewerUiIntent::OpenDialogRequested);
+                } else if input.key_pressed(Key::Escape) && self.canvas_context_menu_open {
+                    self.canvas_context_menu_open = false;
+                } else if input.key_pressed(Key::Escape) && is_fullscreen_now {
+                    intents.push(ViewerUiIntent::ToggleFullscreen);
                 } else if input.key_pressed(Key::Escape)
                     || (input.modifiers.command && input.key_pressed(Key::Q))
                 {
@@ -696,20 +1049,51 @@ impl eframe::App for ViewerEguiApp {
         let state = self.state_rx.borrow().clone();
         let active_frame = self.frame_rx.borrow().clone();
 
-        // Smart `AutoFit` startup window sizing: apply after Frame 0 so Wayland/X11/Windows
-        // compositor map + real `monitor_size` and DPI `pixels_per_point` have settled.
+        // Persist observed physical monitor size & native PPP hint once per session so the
+        // *next* startup fits directly at Frame 0 with zero initial oversized window flash.
+        let reported_mon = ctx.input(|i| i.viewport().monitor_size);
+        if !self.last_monitor_saved
+            && let Some(mon) = reported_mon
+            && mon.x >= 640.0
+            && mon.y >= 480.0
+        {
+            self.last_monitor_saved = true;
+            let mw = mon.x.round() as u32;
+            let mh = mon.y.round() as u32;
+            let ppp_milli = (scale_state.native_pixels_per_point * 1000.0)
+                .round()
+                .max(500.0) as u32;
+            if self.prefs.last_monitor_w_pt != Some(mw)
+                || self.prefs.last_monitor_h_pt != Some(mh)
+                || self.prefs.last_native_ppp_milli != Some(ppp_milli)
+            {
+                self.prefs.last_monitor_w_pt = Some(mw);
+                self.prefs.last_monitor_h_pt = Some(mh);
+                self.prefs.last_native_ppp_milli = Some(ppp_milli);
+                self.prefs.save_ui_state(&self.paths.ui_state_file());
+            }
+        }
+
+        // Smart `AutoFit` startup window sizing fallback (mostly already settled at Frame 0
+        // via pre-window dimension probing + cached monitor hints).
         if !self.startup_fit_done
             && self.frame_id >= 1
             && self.config.window.startup_fit == StartupWindowFitMode::AutoFit
             && state.load_status == LoadStatus::Ready
             && let Some(info) = &state.image_info
         {
-            let reported_mon = ctx.input(|i| i.viewport().monitor_size);
             if reported_mon.is_none() && self.startup_fit_attempts == 0 {
                 self.startup_fit_attempts = 1;
                 ctx.request_repaint();
             } else {
-                let mon = reported_mon.unwrap_or(egui::Vec2::new(1280.0, 820.0));
+                let fallback_mon =
+                    match (self.prefs.last_monitor_w_pt, self.prefs.last_monitor_h_pt) {
+                        (Some(mw), Some(mh)) if mw >= 640 && mh >= 480 => {
+                            egui::Vec2::new(mw as f32, mh as f32)
+                        }
+                        _ => egui::Vec2::new(1280.0, 820.0),
+                    };
+                let mon = reported_mon.unwrap_or(fallback_mon);
                 let inspector_w = if self.prefs.show_inspector {
                     260.0
                 } else {
@@ -726,12 +1110,15 @@ impl eframe::App for ViewerEguiApp {
                     pixels_per_point: scale_state.effective_pixels_per_point,
                     chrome_size_pt: [
                         inspector_w,
-                        DesignTokens::TOOLBAR_HEIGHT + DesignTokens::STATUSBAR_HEIGHT + filmstrip_h,
+                        DesignTokens::TOOLBAR_HEIGHT
+                            + DesignTokens::STATUSBAR_HEIGHT
+                            + filmstrip_h
+                            + 4.0,
                     ],
                     max_screen_fraction: f32::from(self.config.window.max_screen_pct) / 100.0,
                     min_window_pt: [
-                        self.config.window.min_width_pt as f32,
-                        self.config.window.min_height_pt as f32,
+                        (self.config.window.min_width_pt.max(656)) as f32,
+                        (self.config.window.min_height_pt.max(440)) as f32,
                     ],
                 });
                 let cur_size = ctx.content_rect().size();
@@ -753,6 +1140,19 @@ impl eframe::App for ViewerEguiApp {
         self.semantics.clear();
         let screen_rect = ctx.content_rect();
         let ppp = ctx.pixels_per_point();
+        let size_changed_now = self.last_content_size_pt.is_some_and(|[pw, ph]| {
+            (screen_rect.width() - pw).abs() > 1.0 || (screen_rect.height() - ph).abs() > 1.0
+        });
+        if size_changed_now {
+            self.last_resize_at = Some(Instant::now());
+        }
+        self.last_content_size_pt = Some([screen_rect.width(), screen_rect.height()]);
+        let actively_resizing = self
+            .last_resize_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(85));
+        if actively_resizing && self.last_pending_more_tiles {
+            ctx.request_repaint_after(Duration::from_millis(90));
+        }
         self.last_window_size = [
             (screen_rect.width() * ppp).round().max(1.0) as u32,
             (screen_rect.height() * ppp).round().max(1.0) as u32,
@@ -771,23 +1171,40 @@ impl eframe::App for ViewerEguiApp {
         });
 
         let any_dialog_open = ui_locked;
+        let top_zone = egui::Rect::from_min_max(
+            screen_rect.left_top(),
+            egui::Pos2::new(
+                screen_rect.right(),
+                (screen_rect.top() + DesignTokens::TOOLBAR_HEIGHT).min(screen_rect.bottom()),
+            ),
+        );
+        let status_zone = egui::Rect::from_min_max(
+            egui::Pos2::new(
+                screen_rect.left(),
+                (screen_rect.bottom() - DesignTokens::STATUSBAR_HEIGHT).max(screen_rect.top()),
+            ),
+            screen_rect.right_bottom(),
+        );
+        let ptr_pos = ctx.input(|i| i.pointer.latest_pos().or(i.pointer.hover_pos()));
+        let top_hovered =
+            ptr_pos.is_some_and(|p| top_zone.expand2(egui::vec2(0.0, 4.0)).contains(p));
+        let bottom_hovered =
+            ptr_pos.is_some_and(|p| status_zone.expand2(egui::vec2(0.0, 4.0)).contains(p));
+        let block_canvas_pointer = (self.last_top_bar_visible && top_hovered)
+            || (self.last_bottom_bar_visible && bottom_hovered)
+            || self.toolbar_overflow_open
+            || self.reader_options_open
+            || self.canvas_context_menu_open;
 
         ui.add_enabled_ui(!ui_locked, |ui| {
-            // 1. Top outer toolbar panel
-            render_top_bar(
-                ui,
-                &state,
-                &self.prefs,
-                any_dialog_open,
-                &mut self.semantics,
-                &mut intents,
-            );
-
-            // 2. Bottommost status strip
-            render_status_bar(ui, &state, &scale_state, &mut self.semantics);
-
-            // 3. Optional bottom Filmstrip panel (when OFF, canvas reclaims 100% of this height!)
+            // 1. Optional bottom Filmstrip panel (reserves status-bar gutter underneath when shown;
+            //    when OFF, canvas reclaims 100% of this height!)
             if self.prefs.show_filmstrip {
+                egui::Panel::bottom("viewer_status_gutter")
+                    .exact_size(DesignTokens::STATUSBAR_HEIGHT)
+                    .frame(egui::Frame::NONE)
+                    .show_separator_line(false)
+                    .show(ui, |_| {});
                 render_filmstrip_panel(
                     ui,
                     FilmstripRenderCtx {
@@ -810,24 +1227,256 @@ impl eframe::App for ViewerEguiApp {
                 .map(|g| g.clone())
                 .unwrap_or_default();
 
-            // 4. Optional right outer Inspector panel (before CentralPanel per egui layout order!)
+            // 2. Unified right Sidebar container hosting reorderable/collapsible panels
+            //    (`Image Inspector` without options, session-only `Color & Light` with options)
+            if state.content_generation != self.last_color_content_gen {
+                self.last_color_content_gen = state.content_generation;
+                if !self.color_params.is_identity() {
+                    self.color_params.reset();
+                    self.color_revision = 0;
+                }
+            }
+
+            let mut active_panel_ids: Vec<&'static str> = Vec::with_capacity(2);
             if self.prefs.show_inspector {
+                active_panel_ids.push("inspector");
+            }
+            if self.show_color_panel {
+                active_panel_ids.push("color_adjust");
+            }
+            if !self.show_color_panel {
+                self.color_options_open = false;
+            }
+
+            if !active_panel_ids.is_empty() {
+                let ordered_ids: Vec<&'static str> =
+                    self.sidebar_dock.ordered_visible_ids(&active_panel_ids);
+                let top_inset = DesignTokens::TOOLBAR_HEIGHT + 8.0;
+                let bot_inset = if self.prefs.show_filmstrip {
+                    8.0
+                } else {
+                    DesignTokens::STATUSBAR_HEIGHT + 8.0
+                };
                 let io_diag = self.io_gate.diagnostics();
-                render_inspector_panel(
+                let ptr_drop_pos =
+                    ctx.input(|i| i.pointer.latest_pos().or(i.pointer.interact_pos()));
+
+                sidebar_container(
                     ui,
-                    InspectorPanelCtx {
-                        state: &state,
-                        scale: &scale_state,
-                        font_info: &self.active_font,
-                        io_diag: &io_diag,
-                        strip_diag: &strip_diag,
-                        viewport_diag: &prev_viewport_diag,
+                    "viewer_right_sidebar",
+                    top_inset,
+                    bot_inset,
+                    276.0,
+                    |ui| {
+                        let mut panel_rects: Vec<(&'static str, egui::Rect)> =
+                            Vec::with_capacity(ordered_ids.len());
+                        let mut dragged_dropped: Option<(&'static str, egui::Pos2)> = None;
+                        let total_vis = ordered_ids.len();
+
+                        for (idx, &pid) in ordered_ids.iter().enumerate() {
+                            let can_up = idx > 0;
+                            let can_down = idx + 1 < total_vis;
+                            let mut collapsed = self.sidebar_dock.is_collapsed(pid);
+
+                            let outcome = match pid {
+                                "inspector" => sidebar_panel(
+                                    ui,
+                                    SidebarPanelSpec {
+                                        id: pid,
+                                        title: "Image Inspector",
+                                        icon: Some(Icon::Info),
+                                        has_options: false,
+                                    },
+                                    &mut collapsed,
+                                    can_up,
+                                    can_down,
+                                    |ui| {
+                                        render_inspector_body(
+                                            ui,
+                                            InspectorPanelCtx {
+                                                state: &state,
+                                                scale: &scale_state,
+                                                font_info: &self.active_font,
+                                                io_diag: &io_diag,
+                                                strip_diag: &strip_diag,
+                                                viewport_diag: &prev_viewport_diag,
+                                            },
+                                        );
+                                    },
+                                ),
+                                "color_adjust" => sidebar_panel(
+                                    ui,
+                                    SidebarPanelSpec {
+                                        id: pid,
+                                        title: "Color & Light",
+                                        icon: Some(Icon::ColorTune),
+                                        has_options: true,
+                                    },
+                                    &mut collapsed,
+                                    can_up,
+                                    can_down,
+                                    |ui| {
+                                        render_color_body(
+                                            ui,
+                                            &mut self.color_params,
+                                            &mut self.color_revision,
+                                            &mut self.semantics,
+                                        );
+                                    },
+                                ),
+                                _ => continue,
+                            };
+
+                            self.sidebar_dock.set_collapsed(pid, collapsed);
+                            panel_rects.push((pid, outcome.response.rect));
+
+                            match pid {
+                                "inspector" => {
+                                    self.semantics.record_response(
+                                        "inspector-panel",
+                                        "region",
+                                        "Image & DPI Inspector",
+                                        &outcome.response,
+                                        true,
+                                        Some(format!(
+                                            "ppp={:.2}",
+                                            scale_state.effective_pixels_per_point
+                                        )),
+                                    );
+                                }
+                                "color_adjust" => {
+                                    self.semantics.record_response(
+                                        "color-panel",
+                                        "region",
+                                        "Color & Light",
+                                        &outcome.response,
+                                        true,
+                                        Some(if self.color_params.is_identity() {
+                                            "identity".to_owned()
+                                        } else {
+                                            "modified".to_owned()
+                                        }),
+                                    );
+                                }
+                                _ => {}
+                            }
+
+                            if outcome.close_clicked {
+                                match pid {
+                                    "inspector" => intents.push(ViewerUiIntent::ToggleInspector),
+                                    "color_adjust" => {
+                                        intents.push(ViewerUiIntent::ToggleColorPanel)
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if outcome.move_delta != 0
+                                && self.sidebar_dock.move_step(
+                                    pid,
+                                    &ordered_ids,
+                                    outcome.move_delta,
+                                )
+                            {
+                                ctx.request_repaint();
+                            }
+                            if outcome.options_clicked
+                                && pid == "color_adjust"
+                                && let Some(anchor) = outcome.options_anchor
+                            {
+                                self.color_options_anchor = anchor;
+                                self.color_options_open = !self.color_options_open;
+                            }
+                            if outcome.header_drag_started {
+                                self.sidebar_dock.set_dragging_id(Some(pid));
+                            }
+                            if outcome.header_drag_stopped
+                                && self.sidebar_dock.dragging_id() == Some(pid)
+                                && let Some(pos) = ptr_drop_pos
+                            {
+                                dragged_dropped = Some((pid, pos));
+                            }
+                        }
+
+                        if let Some((drag_id, drop_pos)) = dragged_dropped {
+                            self.sidebar_dock.set_dragging_id(None);
+                            for (tid, rect) in &panel_rects {
+                                if *tid != drag_id && rect.contains(drop_pos) {
+                                    let after = drop_pos.y > rect.center().y;
+                                    self.sidebar_dock.move_relative(drag_id, tid, after);
+                                    ctx.request_repaint();
+                                    break;
+                                }
+                            }
+                        }
                     },
-                    &mut self.semantics,
                 );
             }
 
-            // 5. Central image viewport (always last among panels!)
+            if self.color_options_open && self.show_color_panel {
+                let opt_entries = [
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id: "color-opt-reset",
+                        label: "Reset All Adjustments",
+                        shortcut: "",
+                        icon: Some(Icon::ResetRotate),
+                        enabled: !self.color_params.is_identity(),
+                        danger: false,
+                        active: false,
+                    }),
+                    PopupMenuEntry::Separator,
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id: "color-opt-bw",
+                        label: "Monochrome Preview (B&W)",
+                        shortcut: "",
+                        icon: Some(Icon::ColorTune),
+                        enabled: true,
+                        danger: false,
+                        active: (self.color_params.saturation + 100.0).abs() < 1.0,
+                    }),
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id: "color-opt-boost",
+                        label: "Quick Vividity Boost",
+                        shortcut: "",
+                        icon: Some(Icon::ZoomIn),
+                        enabled: true,
+                        danger: false,
+                        active: false,
+                    }),
+                ];
+                if let Some(clicked) = popup_menu(
+                    &ctx,
+                    "color_panel_options",
+                    self.color_options_anchor,
+                    &opt_entries,
+                    &mut self.color_options_open,
+                ) {
+                    match clicked.as_str() {
+                        "color-opt-reset" => {
+                            self.color_params.reset();
+                            self.color_revision = self.color_revision.wrapping_add(1);
+                        }
+                        "color-opt-bw" => {
+                            self.color_params.saturation = -100.0;
+                            self.color_revision = self.color_revision.wrapping_add(1);
+                        }
+                        "color-opt-boost" => {
+                            self.color_params.exposure = 0.25;
+                            self.color_params.contrast = 18.0;
+                            self.color_params.saturation = 22.0;
+                            self.color_revision = self.color_revision.wrapping_add(1);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            let active_color_lut = if self.color_params.is_identity() {
+                None
+            } else {
+                Some(ColorAdjustLut::from_params(&self.color_params))
+            };
+
+            // 3. Central image viewport (always last among Panel layout widgets!)
             let hover_count = if ui_locked {
                 0
             } else {
@@ -836,16 +1485,32 @@ impl eframe::App for ViewerEguiApp {
             let gl_max_tex = ctx.input(|i| i.max_texture_side).clamp(512, 65_536) as u32;
             self.gpu_max_texture_side_slot
                 .store(gl_max_tex, Ordering::Relaxed);
+            let fit_top_inset_pt = DesignTokens::TOOLBAR_HEIGHT + 2.0;
+            let fit_bottom_inset_pt = if self.prefs.show_filmstrip {
+                2.0
+            } else {
+                DesignTokens::STATUSBAR_HEIGHT + 2.0
+            };
             let stage_out = render_canvas_stage(
                 ui,
                 CanvasStageCtx {
                     state: &state,
                     active_frame: active_frame.as_ref(),
+                    reader_hub: &self.reader_hub,
+                    reader_tex_cache: &mut self.reader_tex_cache,
+                    manhwa_scroll_to_idx: &mut self.manhwa_scroll_to_idx,
                     hovering_drop_files: hover_count,
                     tex_cache: &mut self.tex_cache,
                     tiled_pool: &mut self.tiled_pool,
                     gl_max_texture_side: gl_max_tex,
+                    defer_tile_uploads: actively_resizing,
+                    block_canvas_pointer,
+                    fit_top_inset_pt,
+                    fit_bottom_inset_pt,
+                    prev_effective_pixel_scale: self.last_effective_pixel_scale,
                     prev_rendered_generation: self.rendered_generation,
+                    color_lut: active_color_lut.as_ref(),
+                    color_revision: self.color_revision,
                 },
                 &mut self.semantics,
                 &mut intents,
@@ -853,16 +1518,318 @@ impl eframe::App for ViewerEguiApp {
 
             self.rendered_generation = stage_out.painted_generation;
             self.last_pending_more_tiles = stage_out.pending_more_tiles;
+            self.last_effective_pixel_scale = stage_out.effective_pixel_scale;
             let mut vp_diag = stage_out.diagnostics;
             vp_diag.ui_frames_rendered = self.frame_id + 1;
             if let Ok(mut guard) = self.viewport_diag_slot.write() {
                 *guard = vp_diag;
             }
+
+            // 4. Auto-hiding overlay Toolbar (top) & Status Bar (bottom): visible when unobstructed,
+            //    auto-hide when zoomed/panned image reaches their edge, and reveal cleanly on hover.
+            let (img_overlaps_top, img_overlaps_bot) =
+                stage_out.active_image_rect.map_or((false, false), |img_r| {
+                    compute_top_bottom_bar_overlap(img_r, top_zone, status_zone)
+                });
+            let top_visible = !img_overlaps_top
+                || top_hovered
+                || self.toolbar_overflow_open
+                || self.reader_options_open
+                || any_dialog_open;
+            let bottom_visible = self.prefs.show_filmstrip || !img_overlaps_bot || bottom_hovered;
+            self.last_top_bar_visible = top_visible;
+            self.last_bottom_bar_visible = bottom_visible;
+
+            render_top_bar(
+                ui,
+                &state,
+                &self.prefs,
+                self.show_color_panel,
+                self.reader_options_open,
+                is_fullscreen_now,
+                any_dialog_open,
+                self.last_effective_pixel_scale,
+                top_zone,
+                top_visible,
+                &mut self.toolbar_overflow_open,
+                &mut self.semantics,
+                &mut intents,
+            );
+            let notice_txt = self.status_notice.as_ref().map(|(s, _)| s.as_str());
+            render_status_bar(
+                ui,
+                &state,
+                &scale_state,
+                self.last_effective_pixel_scale,
+                notice_txt,
+                status_zone,
+                bottom_visible,
+                &mut self.semantics,
+            );
+
+            if self.reader_options_open && !any_dialog_open {
+                let r_entries = [
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id: "ro-rtl",
+                        label: "Manga Direction: Right-to-Left (RTL)",
+                        shortcut: "",
+                        icon: None,
+                        enabled: true,
+                        danger: false,
+                        active: state.manga_rtl,
+                    }),
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id: "ro-cover",
+                        label: "Dual View: Separate Cover Page",
+                        shortcut: "",
+                        icon: None,
+                        enabled: true,
+                        danger: false,
+                        active: state.manga_cover_separate,
+                    }),
+                    PopupMenuEntry::Separator,
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id: "ro-gap-0",
+                        label: "Page Gap: None (0 px)",
+                        shortcut: "",
+                        icon: None,
+                        enabled: true,
+                        danger: false,
+                        active: state.manga_page_gap_pt == 0,
+                    }),
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id: "ro-gap-8",
+                        label: "Page Gap: Normal (8 px)",
+                        shortcut: "",
+                        icon: None,
+                        enabled: true,
+                        danger: false,
+                        active: state.manga_page_gap_pt == 8,
+                    }),
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id: "ro-gap-16",
+                        label: "Page Gap: Wide (16 px)",
+                        shortcut: "",
+                        icon: None,
+                        enabled: true,
+                        danger: false,
+                        active: state.manga_page_gap_pt == 16,
+                    }),
+                    PopupMenuEntry::Separator,
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id: "ro-mw-auto",
+                        label: "Manhwa Column: Auto",
+                        shortcut: "",
+                        icon: None,
+                        enabled: true,
+                        danger: false,
+                        active: state.manhwa_fit_mode == ManhwaFitMode::Auto,
+                    }),
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id: "ro-mw-width",
+                        label: "Manhwa Column: Fit Width",
+                        shortcut: "",
+                        icon: None,
+                        enabled: true,
+                        danger: false,
+                        active: state.manhwa_fit_mode == ManhwaFitMode::Width,
+                    }),
+                    PopupMenuEntry::Item(PopupMenuItem {
+                        id: "ro-mw-orig",
+                        label: "Manhwa Column: Original (1:1)",
+                        shortcut: "",
+                        icon: None,
+                        enabled: true,
+                        danger: false,
+                        active: state.manhwa_fit_mode == ManhwaFitMode::Original,
+                    }),
+                ];
+                if let Some(clicked) = popup_menu(
+                    &ctx,
+                    "viewer_reader_options",
+                    self.reader_options_anchor,
+                    &r_entries,
+                    &mut self.reader_options_open,
+                ) {
+                    let cmd = match clicked.as_str() {
+                        "ro-rtl" => Some(ViewerCommand::SetReaderOptions {
+                            manga_rtl: Some(!state.manga_rtl),
+                            manga_cover_separate: None,
+                            manga_page_gap_pt: None,
+                            manhwa_fit_mode: None,
+                        }),
+                        "ro-cover" => Some(ViewerCommand::SetReaderOptions {
+                            manga_rtl: None,
+                            manga_cover_separate: Some(!state.manga_cover_separate),
+                            manga_page_gap_pt: None,
+                            manhwa_fit_mode: None,
+                        }),
+                        "ro-gap-0" => Some(ViewerCommand::SetReaderOptions {
+                            manga_rtl: None,
+                            manga_cover_separate: None,
+                            manga_page_gap_pt: Some(0),
+                            manhwa_fit_mode: None,
+                        }),
+                        "ro-gap-8" => Some(ViewerCommand::SetReaderOptions {
+                            manga_rtl: None,
+                            manga_cover_separate: None,
+                            manga_page_gap_pt: Some(8),
+                            manhwa_fit_mode: None,
+                        }),
+                        "ro-gap-16" => Some(ViewerCommand::SetReaderOptions {
+                            manga_rtl: None,
+                            manga_cover_separate: None,
+                            manga_page_gap_pt: Some(16),
+                            manhwa_fit_mode: None,
+                        }),
+                        "ro-mw-auto" => Some(ViewerCommand::SetReaderOptions {
+                            manga_rtl: None,
+                            manga_cover_separate: None,
+                            manga_page_gap_pt: None,
+                            manhwa_fit_mode: Some(ManhwaFitMode::Auto),
+                        }),
+                        "ro-mw-width" => Some(ViewerCommand::SetReaderOptions {
+                            manga_rtl: None,
+                            manga_cover_separate: None,
+                            manga_page_gap_pt: None,
+                            manhwa_fit_mode: Some(ManhwaFitMode::Width),
+                        }),
+                        "ro-mw-orig" => Some(ViewerCommand::SetReaderOptions {
+                            manga_rtl: None,
+                            manga_cover_separate: None,
+                            manga_page_gap_pt: None,
+                            manhwa_fit_mode: Some(ManhwaFitMode::Original),
+                        }),
+                        _ => None,
+                    };
+                    if let Some(c) = cmd {
+                        intents.push(ViewerUiIntent::Domain(c));
+                    }
+                }
+            }
         });
 
+        // Shared Canvas Right-Click Context Menu
+        if self.canvas_context_menu_open && !ui_locked {
+            let has_path = self.context_target_path.is_some() || state.current_path.is_some();
+            let has_frame = self
+                .context_target_item_id
+                .and_then(|tid| self.reader_hub.get_frame(state.collection_epoch, tid))
+                .is_some()
+                || active_frame.is_some();
+            let ctx_entries = [
+                PopupMenuEntry::Item(PopupMenuItem {
+                    id: "ctx-open",
+                    label: "Open...",
+                    shortcut: "Ctrl+O",
+                    icon: Some(Icon::ImageFile),
+                    enabled: true,
+                    danger: false,
+                    active: false,
+                }),
+                PopupMenuEntry::Item(PopupMenuItem {
+                    id: "ctx-open-with",
+                    label: "Open With...",
+                    shortcut: "",
+                    icon: Some(Icon::ExternalOpen),
+                    enabled: has_path,
+                    danger: false,
+                    active: false,
+                }),
+                PopupMenuEntry::Separator,
+                PopupMenuEntry::Item(PopupMenuItem {
+                    id: "ctx-copy-image",
+                    label: "Copy Image Content",
+                    shortcut: "Ctrl+C",
+                    icon: Some(Icon::Copy),
+                    enabled: has_frame,
+                    danger: false,
+                    active: false,
+                }),
+                PopupMenuEntry::Item(PopupMenuItem {
+                    id: "ctx-copy-path",
+                    label: "Copy Path",
+                    shortcut: "Ctrl+Shift+C",
+                    icon: Some(Icon::CopyPath),
+                    enabled: has_path,
+                    danger: false,
+                    active: false,
+                }),
+                PopupMenuEntry::Separator,
+                PopupMenuEntry::Item(PopupMenuItem {
+                    id: "ctx-copy-to",
+                    label: "Copy To...",
+                    shortcut: "",
+                    icon: Some(Icon::CopyTo),
+                    enabled: has_path,
+                    danger: false,
+                    active: false,
+                }),
+                PopupMenuEntry::Item(PopupMenuItem {
+                    id: "ctx-move-to",
+                    label: "Move To...",
+                    shortcut: "",
+                    icon: Some(Icon::MoveTo),
+                    enabled: has_path,
+                    danger: false,
+                    active: false,
+                }),
+                PopupMenuEntry::Separator,
+                PopupMenuEntry::Item(PopupMenuItem {
+                    id: "ctx-trash",
+                    label: "Move to Trash",
+                    shortcut: "Del",
+                    icon: Some(Icon::Trash),
+                    enabled: has_path,
+                    danger: false,
+                    active: false,
+                }),
+                PopupMenuEntry::Item(PopupMenuItem {
+                    id: "ctx-delete-perm",
+                    label: "Delete Permanent",
+                    shortcut: "Shift+Del",
+                    icon: Some(Icon::DeleteForever),
+                    enabled: has_path,
+                    danger: true,
+                    active: false,
+                }),
+            ];
+            if let Some(clicked) = popup_menu(
+                &ctx,
+                "canvas_context_menu",
+                self.canvas_context_anchor,
+                &ctx_entries,
+                &mut self.canvas_context_menu_open,
+            ) {
+                match clicked.as_str() {
+                    "ctx-open" => intents.push(ViewerUiIntent::OpenDialogRequested),
+                    "ctx-open-with" => intents.push(ViewerUiIntent::OpenWithDialogRequested),
+                    "ctx-copy-image" => intents.push(ViewerUiIntent::CopyImageContentRequested),
+                    "ctx-copy-path" => intents.push(ViewerUiIntent::CopyPathRequested),
+                    "ctx-copy-to" => intents.push(ViewerUiIntent::CopyToRequested),
+                    "ctx-move-to" => intents.push(ViewerUiIntent::MoveToRequested),
+                    "ctx-trash" => intents.push(ViewerUiIntent::MoveToTrashRequested),
+                    "ctx-delete-perm" => intents.push(ViewerUiIntent::DeletePermanentRequested),
+                    _ => {}
+                }
+            }
+        } else if ui_locked {
+            self.canvas_context_menu_open = false;
+            self.toolbar_overflow_open = false;
+            self.reader_options_open = false;
+        } else {
+            self.context_target_path = None;
+            self.context_target_item_id = None;
+        }
+
         if system_dialog_open {
-            let msg = if self.open_folder_dialog.is_open() {
+            let msg = if self.open_folder_dialog.is_open()
+                || self.copy_to_dialog.is_open()
+                || self.move_to_dialog.is_open()
+            {
                 "Waiting for system folder dialog..."
+            } else if self.open_with_dialog.is_open() {
+                "Waiting for system Open With dialog..."
             } else {
                 "Waiting for system file dialog..."
             };
@@ -877,6 +1844,94 @@ impl eframe::App for ViewerEguiApp {
                 visible: true,
                 value: Some("locked".to_owned()),
             });
+        } else if self.confirm_open {
+            let decision = if let Some(op) = &self.pending_confirm {
+                let (title, message, confirm_lbl) = match op {
+                    PendingConfirmOp::MoveToTrash(p) => (
+                        "Move to Trash",
+                        format!(
+                            "Move '{}' to Trash?",
+                            p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+                        ),
+                        "Move to Trash",
+                    ),
+                    PendingConfirmOp::DeletePermanent(p) => (
+                        "Delete Permanently",
+                        format!(
+                            "Permanently delete '{}'? This cannot be undone.",
+                            p.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+                        ),
+                        "Delete Permanently",
+                    ),
+                    PendingConfirmOp::OverwriteCopy { src, dest_dir } => (
+                        "Overwrite Existing File",
+                        format!(
+                            "'{}' already exists in '{}'. Overwrite it?",
+                            src.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+                            dest_dir.display()
+                        ),
+                        "Overwrite",
+                    ),
+                    PendingConfirmOp::OverwriteMove { src, dest_dir } => (
+                        "Overwrite Existing File",
+                        format!(
+                            "'{}' already exists in '{}'. Overwrite and move?",
+                            src.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+                            dest_dir.display()
+                        ),
+                        "Overwrite",
+                    ),
+                };
+                confirm_dialog(
+                    &ctx,
+                    title,
+                    &message,
+                    confirm_lbl,
+                    "Cancel",
+                    &mut self.confirm_open,
+                )
+            } else {
+                self.confirm_open = false;
+                None
+            };
+            if let Some(accepted) = decision {
+                let op = self.pending_confirm.take();
+                if accepted && let Some(op) = op {
+                    match op {
+                        PendingConfirmOp::MoveToTrash(p) => match move_to_trash(&p) {
+                            Ok(()) => {
+                                self.set_notice("Moved to Trash");
+                                self.submit_command(ViewerCommand::RemoveCurrentItem);
+                            }
+                            Err(e) => self.set_notice(format!("Trash failed: {e}")),
+                        },
+                        PendingConfirmOp::DeletePermanent(p) => match delete_file_permanently(&p) {
+                            Ok(()) => {
+                                self.set_notice("Permanently deleted file");
+                                self.submit_command(ViewerCommand::RemoveCurrentItem);
+                            }
+                            Err(e) => self.set_notice(format!("Delete failed: {e}")),
+                        },
+                        PendingConfirmOp::OverwriteCopy { src, dest_dir } => {
+                            match copy_file_to_dir(&src, &dest_dir, true) {
+                                Ok(dst) => self.set_notice(format!("Copied to {}", dst.display())),
+                                Err(e) => self.set_notice(e),
+                            }
+                        }
+                        PendingConfirmOp::OverwriteMove { src, dest_dir } => {
+                            match move_file_to_dir(&src, &dest_dir, true) {
+                                Ok(dst) => {
+                                    self.set_notice(format!("Moved to {}", dst.display()));
+                                    self.submit_command(ViewerCommand::RemoveCurrentItem);
+                                }
+                                Err(e) => self.set_notice(e),
+                            }
+                        }
+                    }
+                }
+            } else if !self.confirm_open {
+                self.pending_confirm = None;
+            }
         } else if self.prefs.show_settings_dialog {
             let outcome = render_settings_dialog(
                 &ctx,
@@ -887,6 +1942,10 @@ impl eframe::App for ViewerEguiApp {
             if outcome.config_changed {
                 self.prefs
                     .sync_into_config_and_save(&mut self.config, &self.config_file_path);
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::Vec2::new(
+                    self.config.window.min_width_pt.max(380) as f32,
+                    self.config.window.min_height_pt.max(300) as f32,
+                )));
             }
             if outcome.io_mode_changed {
                 self.io_gate.set_mode(self.config.io.mode);
@@ -928,6 +1987,16 @@ impl eframe::App for ViewerEguiApp {
             state.load_status == LoadStatus::Loading,
             state.scan_in_progress,
         );
+        let ui_elapsed_ms = ui_t0.elapsed().as_secs_f64() * 1000.0;
+        if ui_elapsed_ms > 16.0 {
+            tracing::debug!(
+                target: "viewer::perf",
+                frame_id = self.frame_id,
+                ui_elapsed_ms,
+                actively_resizing,
+                "slow_ui_frame"
+            );
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1002,6 +2071,15 @@ fn main() -> ExitCode {
         }
     });
 
+    let focus_seq = Arc::new(AtomicU64::new(0));
+    let focus_seq_hook = focus_seq.clone();
+    let wake_on_focus = wake_fn.clone();
+    let focus_hook: WindowFocusHook = Arc::new(move || {
+        focus_seq_hook.fetch_add(1, Ordering::Release);
+        wake_on_focus();
+    });
+
+    let initial_open_hint = cli.files.first().cloned();
     let (debug_router, debug_rx) = DebugRouter::with_gui_channel(32, Some(wake_fn.clone()));
     let filmstrip_diag_slot: FilmstripDiagnosticsSlot =
         Arc::new(RwLock::new(FilmstripDiagnostics::default()));
@@ -1024,6 +2102,8 @@ fn main() -> ExitCode {
             filmstrip_diag: Some(filmstrip_diag_slot.clone()),
             viewport_diag: Some(viewport_diag_slot.clone()),
             gpu_max_texture_side: Some(gpu_max_texture_side_slot.clone()),
+            focus_hook: Some(focus_hook),
+            repaint_hook: Some(wake_fn.clone()),
         },
         debug_router,
     ) {
@@ -1065,6 +2145,7 @@ fn main() -> ExitCode {
     let app_journal = host.journal.clone();
     let app_state_rx = host.core.subscribe_state();
     let app_frame_rx = host.frames.subscribe();
+    let app_reader_hub = host.reader_hub.clone();
     let app_quit_rx = host.quit_rx.clone();
     let app_quit_tx = host.quit_tx.clone();
     let app_milestones = host.milestones.clone();
@@ -1095,31 +2176,69 @@ fn main() -> ExitCode {
 
     let (init_w, init_h) = match app_config.window.startup_fit {
         StartupWindowFitMode::AutoFit => {
-            if let Some(frame0) = app_frame_rx.borrow().as_ref() {
-                let est_ppp = dpi_ctl
-                    .probe()
-                    .xft_dpi
-                    .map(|d| (d / 96.0).clamp(1.0, 3.0))
+            let pre_dims = if let Some(frame0) = app_frame_rx.borrow().as_ref() {
+                Some([frame0.image.width, frame0.image.height])
+            } else if let Some(hint) = initial_open_hint.as_deref()
+                && let Some(candidate) = decode_uri_or_path(hint)
+                && candidate.is_file()
+            {
+                probe_oriented_dimensions(
+                    &candidate,
+                    &app_limits,
+                    app_config.decode.auto_orient_exif,
+                )
+                .ok()
+            } else {
+                None
+            };
+
+            if let Some(image_size_px) = pre_dims {
+                let est_mon = match (
+                    initial_prefs.last_monitor_w_pt,
+                    initial_prefs.last_monitor_h_pt,
+                ) {
+                    (Some(mw), Some(mh)) if mw >= 640 && mh >= 480 => [mw as f32, mh as f32],
+                    _ => [1280.0, 820.0],
+                };
+                let host_native_ppp = initial_prefs
+                    .last_native_ppp_milli
+                    .map(|m| (m as f32 / 1000.0).clamp(1.0, 4.0))
+                    .or_else(|| dpi_ctl.probe().xft_dpi.map(|d| (d / 96.0).clamp(1.0, 4.0)))
                     .unwrap_or(1.0);
+                let est_ppp = (host_native_ppp * f32::from(initial_prefs.ui_scale_pct) / 100.0)
+                    .clamp(0.75, 4.0);
+                let inspector_w = if initial_prefs.show_inspector {
+                    260.0
+                } else {
+                    0.0
+                };
+                let filmstrip_h = if initial_prefs.show_filmstrip {
+                    f32::from(initial_prefs.tile_height_pt) + 20.0
+                } else {
+                    0.0
+                };
                 let fit = compute_startup_window_fit(StartupWindowFitInput {
-                    image_size_px: [frame0.image.width, frame0.image.height],
-                    monitor_size_pt: [1280.0, 820.0],
+                    image_size_px,
+                    monitor_size_pt: est_mon,
                     pixels_per_point: est_ppp,
                     chrome_size_pt: [
-                        0.0,
-                        DesignTokens::TOOLBAR_HEIGHT + DesignTokens::STATUSBAR_HEIGHT + 4.0,
+                        inspector_w,
+                        DesignTokens::TOOLBAR_HEIGHT
+                            + DesignTokens::STATUSBAR_HEIGHT
+                            + filmstrip_h
+                            + 4.0,
                     ],
                     max_screen_fraction: f32::from(app_config.window.max_screen_pct) / 100.0,
                     min_window_pt: [
-                        app_config.window.min_width_pt as f32,
-                        app_config.window.min_height_pt as f32,
+                        (app_config.window.min_width_pt.max(656)) as f32,
+                        (app_config.window.min_height_pt.max(440)) as f32,
                     ],
                 });
                 (fit.target_window_pt[0], fit.target_window_pt[1])
             } else {
                 (
-                    app_config.window.fixed_width_pt as f32,
-                    app_config.window.fixed_height_pt as f32,
+                    (app_config.window.min_width_pt.max(656)) as f32,
+                    (app_config.window.min_height_pt.max(440)) as f32,
                 )
             }
         }
@@ -1132,6 +2251,8 @@ fn main() -> ExitCode {
             app_config.window.fixed_height_pt as f32,
         ),
     };
+    let min_w = app_config.window.min_width_pt.max(380) as f32;
+    let min_h = app_config.window.min_height_pt.max(300) as f32;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!(
@@ -1139,7 +2260,8 @@ fn main() -> ExitCode {
                 host.identity.display_name, resolved_instance
             ))
             .with_app_id(host.identity.app_id.clone())
-            .with_inner_size([init_w, init_h]),
+            .with_min_inner_size([min_w, min_h])
+            .with_inner_size([init_w.max(min_w), init_h.max(min_h)]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -1172,6 +2294,7 @@ fn main() -> ExitCode {
                 journal: app_journal,
                 state_rx: app_state_rx,
                 frame_rx: app_frame_rx,
+                reader_hub: app_reader_hub,
                 quit_rx: app_quit_rx,
                 quit_tx: app_quit_tx,
                 debug_rx,
@@ -1186,7 +2309,32 @@ fn main() -> ExitCode {
                 theme_ctl,
                 open_dialog: PendingDialog::new(),
                 open_folder_dialog: PendingDialog::new(),
+                open_with_dialog: PendingDialog::new(),
+                copy_to_dialog: PendingDialog::new(),
+                move_to_dialog: PendingDialog::new(),
+                pending_copy_src: None,
+                pending_move_src: None,
+                pending_confirm: None,
+                confirm_open: false,
+                clipboard: ClipboardService::new(),
+                toolbar_overflow_open: false,
+                reader_options_open: false,
+                reader_options_anchor: egui::Pos2::ZERO,
+                canvas_context_menu_open: false,
+                canvas_context_anchor: egui::Pos2::ZERO,
+                context_target_path: None,
+                context_target_item_id: None,
+                manhwa_scroll_to_idx: None,
+                status_notice: None,
+                show_color_panel: false,
+                color_options_open: false,
+                color_options_anchor: egui::Pos2::ZERO,
+                color_params: ColorAdjustParams::default(),
+                color_revision: 0,
+                last_color_content_gen: 0,
+                sidebar_dock: SidebarDockState::new(&["inspector", "color_adjust"]),
                 tex_cache: GenerationTextureCache::new(),
+                reader_tex_cache: ReaderTextureCache::default(),
                 tiled_pool: TiledViewportPool::new(gpu_tile_budget_bytes),
                 thumb_coord,
                 thumb_textures: ThumbnailTextureCache::new(gpu_budget_bytes),
@@ -1205,7 +2353,16 @@ fn main() -> ExitCode {
                 rendered_generation: 0,
                 last_pending_more_tiles: false,
                 last_window_size: [init_w as u32, init_h as u32],
+                last_content_size_pt: None,
+                last_resize_at: None,
                 last_ppp: 1.0,
+                last_effective_pixel_scale: 1.0,
+                last_top_bar_visible: true,
+                last_bottom_bar_visible: true,
+                is_fullscreen: false,
+                focus_seq,
+                handled_focus_seq: 0,
+                last_monitor_saved: false,
                 startup_fit_attempts: 0,
                 startup_fit_done: false,
                 close_sent: false,

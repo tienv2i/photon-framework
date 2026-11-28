@@ -51,10 +51,13 @@ fn default_window_h() -> u32 {
     640
 }
 fn default_min_window_w() -> u32 {
-    560
+    460
 }
 fn default_min_window_h() -> u32 {
-    440
+    360
+}
+fn default_manga_page_gap_pt() -> u16 {
+    8
 }
 fn default_max_screen_pct() -> u8 {
     85
@@ -276,6 +279,70 @@ impl Default for AppearanceConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewerViewMode {
+    #[default]
+    Single,
+    Dual,
+    Vertical,
+}
+
+impl ViewerViewMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Dual => "dual",
+            Self::Vertical => "vertical",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ManhwaFitMode {
+    #[default]
+    Auto,
+    Width,
+    Original,
+}
+
+impl ManhwaFitMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Width => "width",
+            Self::Original => "original",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReaderConfig {
+    #[serde(default)]
+    pub default_view_mode: ViewerViewMode,
+    #[serde(default = "default_true")]
+    pub manga_rtl: bool,
+    #[serde(default = "default_true")]
+    pub manga_cover_separate: bool,
+    #[serde(default = "default_manga_page_gap_pt")]
+    pub manga_page_gap_pt: u16,
+    #[serde(default)]
+    pub manhwa_fit_mode: ManhwaFitMode,
+}
+
+impl Default for ReaderConfig {
+    fn default() -> Self {
+        Self {
+            default_view_mode: ViewerViewMode::Single,
+            manga_rtl: true,
+            manga_cover_separate: true,
+            manga_page_gap_pt: default_manga_page_gap_pt(),
+            manhwa_fit_mode: ManhwaFitMode::Auto,
+        }
+    }
+}
+
 /// Durable user & policy configuration specific to `photon-image-viewer` (`config.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ViewerConfig {
@@ -293,6 +360,8 @@ pub struct ViewerConfig {
     pub appearance: AppearanceConfig,
     #[serde(default)]
     pub window: WindowConfig,
+    #[serde(default)]
+    pub reader: ReaderConfig,
 }
 
 impl Default for ViewerConfig {
@@ -305,6 +374,7 @@ impl Default for ViewerConfig {
             filmstrip: FilmstripConfig::default(),
             appearance: AppearanceConfig::default(),
             window: WindowConfig::default(),
+            reader: ReaderConfig::default(),
         }
     }
 }
@@ -328,8 +398,8 @@ impl ViewerConfig {
         self.appearance.ui_scale_pct = self.appearance.ui_scale_pct.clamp(75, 200);
         self.appearance.font_scale_pct = self.appearance.font_scale_pct.clamp(75, 200);
         self.window.max_screen_pct = self.window.max_screen_pct.clamp(50, 96);
-        self.window.min_width_pt = self.window.min_width_pt.clamp(480, 1920);
-        self.window.min_height_pt = self.window.min_height_pt.clamp(360, 1440);
+        self.window.min_width_pt = self.window.min_width_pt.clamp(380, 1920);
+        self.window.min_height_pt = self.window.min_height_pt.clamp(300, 1440);
         self.window.fixed_width_pt = self
             .window
             .fixed_width_pt
@@ -338,6 +408,7 @@ impl ViewerConfig {
             .window
             .fixed_height_pt
             .clamp(self.window.min_height_pt, 4320);
+        self.reader.manga_page_gap_pt = self.reader.manga_page_gap_pt.clamp(0, 64);
         self
     }
 }
@@ -354,6 +425,12 @@ pub struct ViewerUiState {
     pub show_inspector: bool,
     #[serde(default)]
     pub show_filmstrip: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_monitor_w_pt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_monitor_h_pt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_native_ppp_milli: Option<u32>,
 }
 
 impl Default for ViewerUiState {
@@ -363,6 +440,9 @@ impl Default for ViewerUiState {
             window_height: default_window_h(),
             show_inspector: false,
             show_filmstrip: false,
+            last_monitor_w_pt: None,
+            last_monitor_h_pt: None,
+            last_native_ppp_milli: None,
         }
     }
 }

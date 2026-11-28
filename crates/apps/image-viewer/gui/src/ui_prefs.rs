@@ -27,6 +27,9 @@ pub struct ViewerUiPrefs {
     pub tile_height_pt: u16,
     pub show_settings_dialog: bool,
     pub settings_tab: usize,
+    pub last_monitor_w_pt: Option<u32>,
+    pub last_monitor_h_pt: Option<u32>,
+    pub last_native_ppp_milli: Option<u32>,
 }
 
 impl Default for ViewerUiPrefs {
@@ -57,6 +60,9 @@ impl ViewerUiPrefs {
             tile_height_pt: cfg.filmstrip.tile_height_pt.clamp(64, 180),
             show_settings_dialog: false,
             settings_tab: 0,
+            last_monitor_w_pt: ui_state.last_monitor_w_pt,
+            last_monitor_h_pt: ui_state.last_monitor_h_pt,
+            last_native_ppp_milli: ui_state.last_native_ppp_milli,
         }
     }
 
@@ -82,6 +88,9 @@ impl ViewerUiPrefs {
             window_height: self.window_height,
             show_inspector: self.show_inspector,
             show_filmstrip: self.show_filmstrip,
+            last_monitor_w_pt: self.last_monitor_w_pt,
+            last_monitor_h_pt: self.last_monitor_h_pt,
+            last_native_ppp_milli: self.last_native_ppp_milli,
         };
         save_viewer_ui_state(&state, ui_state_path);
     }

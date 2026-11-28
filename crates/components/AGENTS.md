@@ -5,6 +5,7 @@
 ## Sứ mệnh & Yêu cầu Từng Module
 
 1. **Nguyên tắc chung L2**:
+   - **Ưu tiên tái sử dụng & mở rộng các crate L2 hiện có, không tự ý tạo crate mới**: Trước khi viết control/logic mới, luôn kiểm tra xem `comp-egui-kit`, `comp-egui-viewport`, `comp-image`, `comp-dir-scan` hoặc `comp-open` đã đáp ứng hay có thể mở rộng thêm module/hàm dùng chung hay chưa. Hạn chế tối đa phình to danh sách workspace crates.
    - Mọi crate trong `crates/components/` là thư viện chọn lọc **dùng chung cho nhiều ứng dụng** (`Viewer`, `Browser`, `Editor`). Tuyệt đối không chứa `ViewerCommand`, `ViewerState` hay phụ thuộc `fw-*` / `crates/apps/*`.
    - Mọi tính năng chỉ dùng riêng cho 1 app (như Filmstrip của Viewer hay Toolbar riêng) phải để App-local tại `crates/apps/<app>/`.
 

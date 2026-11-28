@@ -129,6 +129,8 @@ fn main() -> ExitCode {
             filmstrip_diag: None,
             viewport_diag: None,
             gpu_max_texture_side: None,
+            focus_hook: None,
+            repaint_hook: None,
         },
         DebugRouter::headless(),
     ) {
