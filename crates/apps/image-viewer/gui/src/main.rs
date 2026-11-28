@@ -20,10 +20,11 @@ use std::time::{Duration, Instant};
 use clap::{Parser, ValueEnum};
 use comp_egui_kit::{
     ActiveFontInfo, ClipboardService, DesignTokens, DpiController, FileFilterSpec, FontManager,
-    Icon, PendingDialog, PopupMenuEntry, PopupMenuItem, SidebarDockState, SidebarPanelSpec,
-    ThemeController, confirm_dialog, copy_file_to_dir, delete_file_permanently, move_file_to_dir,
-    move_to_trash, paint_modal_lock_scrim, poll_file_drop, popup_menu, popup_menu_with_rects,
-    sidebar_container, sidebar_panel, sidebar_splitter,
+    Icon, PendingDialog, PopupMenuEntry, PopupMenuItem, SegmentOption, SidebarDockState,
+    SidebarPanelSpec, ThemeController, ThemeMode, confirm_dialog, copy_file_to_dir,
+    delete_file_permanently, move_file_to_dir, move_to_trash, paint_modal_lock_scrim,
+    poll_file_drop, popup_menu, popup_menu_with_rects, sidebar_container, sidebar_panel,
+    sidebar_splitter,
 };
 use comp_egui_viewport::{
     GenerationTextureCache, SemanticCollector, StartupWindowFitInput, TiledViewportPool,
@@ -491,6 +492,11 @@ impl ViewerEguiApp {
                 }
                 ViewerUiIntent::ToggleInspector => {
                     self.prefs.show_inspector = !self.prefs.show_inspector;
+                }
+                ViewerUiIntent::SetThemeMode(mode) => {
+                    self.prefs.theme_mode = mode;
+                    self.prefs
+                        .sync_into_config_and_save(&mut self.config, &self.config_file_path);
                 }
                 ViewerUiIntent::ResetLayoutRequested => {
                     self.prefs.show_inspector = false;
@@ -1689,6 +1695,7 @@ impl eframe::App for ViewerEguiApp {
                 ui,
                 &state,
                 &self.prefs,
+                &self.config.quick_actions,
                 self.show_color_panel,
                 self.reader_options_open,
                 self.workspace_menu_open,
@@ -1855,6 +1862,31 @@ impl eframe::App for ViewerEguiApp {
             }
 
             if self.workspace_menu_open && !any_dialog_open {
+                let theme_modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
+                let theme_segs = [
+                    SegmentOption {
+                        id: "ws-theme-dark",
+                        label: "Dark",
+                        icon: None,
+                        tooltip: "Switch to Dark theme",
+                    },
+                    SegmentOption {
+                        id: "ws-theme-light",
+                        label: "Light",
+                        icon: None,
+                        tooltip: "Switch to Light theme",
+                    },
+                    SegmentOption {
+                        id: "ws-theme-system",
+                        label: "System",
+                        icon: None,
+                        tooltip: "Follow OS theme",
+                    },
+                ];
+                let theme_sel = theme_modes
+                    .iter()
+                    .position(|&m| m == self.prefs.theme_mode)
+                    .unwrap_or(0);
                 let ws_specs: [(&'static str, &'static str, &'static str, Icon, bool); 5] = [
                     (
                         "ws-panel-inspector",
@@ -1905,6 +1937,11 @@ impl eframe::App for ViewerEguiApp {
                     })
                 };
                 let ws_entries = [
+                    PopupMenuEntry::Segmented {
+                        items: &theme_segs,
+                        selected: theme_sel,
+                    },
+                    PopupMenuEntry::Separator,
                     ws_item(0),
                     ws_item(1),
                     ws_item(2),
@@ -1934,10 +1971,34 @@ impl eframe::App for ViewerEguiApp {
                             visible: true,
                             value: None,
                         });
+                    } else if let Some((s_idx, seg)) = theme_segs
+                        .iter()
+                        .enumerate()
+                        .find(|(_, s)| s.id == id.as_str())
+                    {
+                        self.semantics.push(ViewportSemanticNode {
+                            id: id.clone(),
+                            role: "menuitem".to_owned(),
+                            label: seg.label.to_owned(),
+                            rect: Some(*rect),
+                            enabled: true,
+                            selected: s_idx == theme_sel,
+                            visible: true,
+                            value: None,
+                        });
                     }
                 }
                 if let Some(clicked) = ws_out.clicked_id {
                     match clicked.as_str() {
+                        "ws-theme-dark" => {
+                            intents.push(ViewerUiIntent::SetThemeMode(ThemeMode::Dark))
+                        }
+                        "ws-theme-light" => {
+                            intents.push(ViewerUiIntent::SetThemeMode(ThemeMode::Light))
+                        }
+                        "ws-theme-system" => {
+                            intents.push(ViewerUiIntent::SetThemeMode(ThemeMode::System))
+                        }
                         "ws-panel-inspector" => intents.push(ViewerUiIntent::ToggleInspector),
                         "ws-panel-color" => intents.push(ViewerUiIntent::ToggleColorPanel),
                         "ws-panel-filmstrip" => intents.push(ViewerUiIntent::ToggleFilmstrip),

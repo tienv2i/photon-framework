@@ -317,6 +317,9 @@ def main() -> int:
             assert rc_ws == 0, tree_ws
             ws_ids = {n["id"] for n in tree_ws.get("nodes", [])}
             for ws_req in (
+                "ws-theme-dark",
+                "ws-theme-light",
+                "ws-theme-system",
                 "ws-panel-qa",
                 "ws-panel-explorer",
                 "ws-panel-preview",

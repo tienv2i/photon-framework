@@ -65,3 +65,17 @@ Luôn chạy đủ và kiểm tra kết quả thực tế (`just check`):
    - Mọi tiến độ hoàn thành từng phase được ghi vào `docs/WALKTHROUGH.md` theo tiêu đề `## Phase <N> — ...`.
    - Luôn chạy `python3 scripts/archive_walkthrough.py` sau khi cập nhật `docs/WALKTHROUGH.md`. Khi tệp vượt ngưỡng (`220` dòng và có trên `2` mục `## Phase`), script tự động chuyển các phase cũ sang `docs/archive/walkthrough-archive.md`.
 4. **Commit & Push sau mỗi Phase**: Sau khi toàn bộ bài kiểm thử, bump version và tài liệu của một phase hoàn tất, thực hiện `git commit` với thông điệp rõ ràng (ghi kèm số phiên bản mới) và `git push origin main` (khi môi trường có quyền truy cập remote).
+
+## 4. Luật Thiết kế Giao diện Dùng Chung (UI Design Rules — Bắt buộc)
+
+Mọi giao diện mới hoặc chỉnh sửa trên tầng **L2 (`comp-egui-kit`)** và **L3 (`image-viewer`, `image-browser`, `image-editor`)** phải tuân thủ:
+1. **Segmented Control `[op1 | op2 | op3]` (`comp_egui_kit::segmented_control`)**:
+   - Chỉ dùng cho nhóm `2–3` tuỳ chọn rời rạc, ngắn gọn và ngang cấp (ví dụ `Dark | Light | System`, `Grid | List | Details`, `Asc | Desc`).
+   - Bắt buộc render thành **một khối liền lạc duy nhất** có **viền bao quanh** (`border_strong`) và **separator dọc** giữa các đoạn (không tách thành nhiều nút rời rạc).
+2. **Ưu tiên Dropdown (`ComboBox`) cho tập tuỳ chọn lớn hoặc có Custom Option**:
+   - Tuyệt đối KHÔNG dùng segmented control khi có nhiều lựa chọn (`>= 4` mục) hoặc chứa tuỳ chọn tuỳ chỉnh (`Custom...`); luôn ưu tiên **Dropdown (`ComboBox`)** trong `setting_row` (ví dụ `Display Font`, `Viewport Background`, `I/O Profile`, `Thumbnail Size`, `Sort Field`, `Startup Folder`).
+3. **Bố cục Settings dạng Grid 2 cột ngay ngắn**:
+   - Sử dụng thống nhất `setting_row`, `setting_toggle_row` và `setting_pair_row` để căn thẳng cột nhãn bên trái và cột control bên phải; loại bỏ hiệu ứng mở rộng/thu nhỏ (animate resize) dialog khi chuyển tab.
+4. **Modal Layering & Dialog Resize**:
+   - Nền mờ modal backdrop đặt ở `Order::Middle` (`move_to_top` trong `Middle`), luôn thấp hơn `Order::Foreground` của Dialog Window để khi bấm ra ngoài không bao giờ đẩy scrim lên che mờ chính dialog hay làm kẹt UI.
+   - Dialog chỉ cho phép resize duy nhất qua grip tại **góc dưới bên phải**.

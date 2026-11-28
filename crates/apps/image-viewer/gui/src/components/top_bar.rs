@@ -11,7 +11,7 @@ use comp_egui_kit::{
 };
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use egui::{Align, Frame, Id, Layout, Margin, Order, Pos2, Rect, Stroke, Ui, UiBuilder};
-use viewer_protocol::{ViewerCommand, ViewerState, ViewerViewMode};
+use viewer_protocol::{ViewerCommand, ViewerQuickActionConfig, ViewerState, ViewerViewMode};
 
 use super::ViewerUiIntent;
 use crate::ui_prefs::ViewerUiPrefs;
@@ -141,28 +141,60 @@ fn center_cluster_width(
     w
 }
 
-/// Choose how many lowest-priority buttons (`0..=19`) collapse one-by-one into the inline `...`
+pub fn is_quick_action_visible(act: ToolbarAction, cfg: &ViewerQuickActionConfig) -> bool {
+    match act {
+        ToolbarAction::Open => cfg.show_open,
+        ToolbarAction::Refresh => cfg.show_refresh,
+        ToolbarAction::ZoomIn
+        | ToolbarAction::ZoomOut
+        | ToolbarAction::ActualSize
+        | ToolbarAction::FitWindow => cfg.show_zoom,
+        ToolbarAction::FlipH | ToolbarAction::FlipV => cfg.show_flip,
+        ToolbarAction::Prev | ToolbarAction::Fullscreen | ToolbarAction::Next => true,
+        ToolbarAction::RotateLeft | ToolbarAction::RotateRight | ToolbarAction::ResetRotate => {
+            cfg.show_rotate
+        }
+        ToolbarAction::ViewSingle
+        | ToolbarAction::ViewDual
+        | ToolbarAction::ViewManhwa
+        | ToolbarAction::ReaderOptions => cfg.show_view_modes,
+        ToolbarAction::Filmstrip => cfg.show_filmstrip,
+        ToolbarAction::ColorAdjust => cfg.show_color_adjust,
+        ToolbarAction::Inspector => cfg.show_inspector,
+        ToolbarAction::BackToBrowser => cfg.show_back_to_browser,
+        ToolbarAction::Settings => true,
+    }
+}
+
+/// Choose how many enabled buttons collapse one-by-one into the inline `...`
 /// trigger at the right end of the center quick toolbar so remaining buttons fit inside `row_width`.
 /// `Prev`, `Fullscreen`, and `Next` are NEVER collapsed into overflow.
-pub fn resolve_toolbar_overflow_count(row_width: f32) -> usize {
+pub fn resolve_toolbar_overflow_count(
+    row_width: f32,
+    quick_cfg: &ViewerQuickActionConfig,
+) -> Vec<ToolbarAction> {
     let btn_w = TOOLBAR_BTN_SIZE;
     let gap = TOOLBAR_GAP;
     let sep_w = TOOLBAR_SEP_W;
+    let demotion_pool: Vec<ToolbarAction> = DEMOTION_ORDER
+        .iter()
+        .copied()
+        .filter(|a| is_quick_action_visible(*a, quick_cfg))
+        .collect();
 
-    for k in 0..=DEMOTION_ORDER.len() {
-        let is_hidden = |act: ToolbarAction| DEMOTION_ORDER[..k].contains(&act);
-        let left_cnt = LEFT_GROUP.iter().filter(|a| !is_hidden(**a)).count();
-        let rf_cnt = REFRESH_GROUP.iter().filter(|a| !is_hidden(**a)).count();
-        let z_cnt = ZOOM_GROUP.iter().filter(|a| !is_hidden(**a)).count();
-        let fl_cnt = FLIP_GROUP.iter().filter(|a| !is_hidden(**a)).count();
-        let n_cnt = NAV_GROUP.iter().filter(|a| !is_hidden(**a)).count();
-        let r_cnt = ROTATE_GROUP.iter().filter(|a| !is_hidden(**a)).count();
-        let vm_cnt = VIEW_MODE_GROUP.iter().filter(|a| !is_hidden(**a)).count();
-        let p_cnt = PANEL_GROUP.iter().filter(|a| !is_hidden(**a)).count();
-        let rs_cnt = RIGHT_SETTINGS_GROUP
-            .iter()
-            .filter(|a| !is_hidden(**a))
-            .count();
+    for k in 0..=demotion_pool.len() {
+        let hidden = &demotion_pool[..k];
+        let is_vis =
+            |act: ToolbarAction| is_quick_action_visible(act, quick_cfg) && !hidden.contains(&act);
+        let left_cnt = LEFT_GROUP.iter().filter(|a| is_vis(**a)).count();
+        let rf_cnt = REFRESH_GROUP.iter().filter(|a| is_vis(**a)).count();
+        let z_cnt = ZOOM_GROUP.iter().filter(|a| is_vis(**a)).count();
+        let fl_cnt = FLIP_GROUP.iter().filter(|a| is_vis(**a)).count();
+        let n_cnt = NAV_GROUP.iter().filter(|a| is_vis(**a)).count();
+        let r_cnt = ROTATE_GROUP.iter().filter(|a| is_vis(**a)).count();
+        let vm_cnt = VIEW_MODE_GROUP.iter().filter(|a| is_vis(**a)).count();
+        let p_cnt = PANEL_GROUP.iter().filter(|a| is_vis(**a)).count();
+        let rs_cnt = RIGHT_SETTINGS_GROUP.iter().filter(|a| is_vis(**a)).count();
 
         let left_w = group_width(left_cnt, btn_w, gap);
         let center_w = center_cluster_width(
@@ -185,10 +217,10 @@ pub fn resolve_toolbar_overflow_count(row_width: f32) -> usize {
         });
 
         if left_w + center_w + right_w + inter_gaps <= row_width {
-            return k;
+            return hidden.to_vec();
         }
     }
-    DEMOTION_ORDER.len()
+    demotion_pool
 }
 
 struct ActionMeta {
@@ -442,7 +474,7 @@ fn describe_action(
         },
         ToolbarAction::Settings => ActionMeta {
             semantic_id: "btn-appearance",
-            label: "Workspace & Settings",
+            label: "Appearance & Settings",
             shortcut: "",
             icon: Icon::Settings,
             active: workspace_menu_open || prefs.show_settings_dialog,
@@ -581,6 +613,7 @@ pub fn render_top_bar(
     ui: &mut Ui,
     state: &ViewerState,
     prefs: &ViewerUiPrefs,
+    quick_cfg: &ViewerQuickActionConfig,
     show_color_panel: bool,
     reader_options_open: bool,
     workspace_menu_open: bool,
@@ -631,11 +664,12 @@ pub fn render_top_bar(
                 ui.set_max_size(egui::vec2(inner_w, inner_h));
                 let row_rect = ui.available_rect_before_wrap();
 
-                let k = resolve_toolbar_overflow_count(row_rect.width());
-                hidden_actions = DEMOTION_ORDER[..k].to_vec();
-                let is_hidden = |act: ToolbarAction| DEMOTION_ORDER[..k].contains(&act);
+                hidden_actions = resolve_toolbar_overflow_count(row_rect.width(), quick_cfg);
+                let is_visible = |act: ToolbarAction| {
+                    is_quick_action_visible(act, quick_cfg) && !hidden_actions.contains(&act)
+                };
 
-                if k == 0 {
+                if hidden_actions.is_empty() {
                     *overflow_open = false;
                 }
 
@@ -647,7 +681,7 @@ pub fn render_top_bar(
                     ui.scope_builder(UiBuilder::new().max_rect(row_rect), |ui| {
                         ui.horizontal_centered(|ui| {
                             for act in LEFT_GROUP {
-                                if !is_hidden(act) {
+                                if is_visible(act) {
                                     let r = render_toolbar_btn(
                                         ui,
                                         act,
@@ -673,7 +707,7 @@ pub fn render_top_bar(
                     let visible_settings: Vec<ToolbarAction> = RIGHT_SETTINGS_GROUP
                         .iter()
                         .copied()
-                        .filter(|a| !is_hidden(*a))
+                        .filter(|a| is_visible(*a))
                         .collect();
                     if !visible_settings.is_empty() {
                         ui.scope_builder(UiBuilder::new().max_rect(row_rect), |ui| {
@@ -703,33 +737,33 @@ pub fn render_top_bar(
                     let vis_rf: Vec<ToolbarAction> = REFRESH_GROUP
                         .iter()
                         .copied()
-                        .filter(|a| !is_hidden(*a))
+                        .filter(|a| is_visible(*a))
                         .collect();
                     let vis_z: Vec<ToolbarAction> = ZOOM_GROUP
                         .iter()
                         .copied()
-                        .filter(|a| !is_hidden(*a))
+                        .filter(|a| is_visible(*a))
                         .collect();
                     let vis_fl: Vec<ToolbarAction> = FLIP_GROUP
                         .iter()
                         .copied()
-                        .filter(|a| !is_hidden(*a))
+                        .filter(|a| is_visible(*a))
                         .collect();
                     let vis_n: Vec<ToolbarAction> = NAV_GROUP.to_vec();
                     let vis_r: Vec<ToolbarAction> = ROTATE_GROUP
                         .iter()
                         .copied()
-                        .filter(|a| !is_hidden(*a))
+                        .filter(|a| is_visible(*a))
                         .collect();
                     let vis_vm: Vec<ToolbarAction> = VIEW_MODE_GROUP
                         .iter()
                         .copied()
-                        .filter(|a| !is_hidden(*a))
+                        .filter(|a| is_visible(*a))
                         .collect();
                     let vis_p: Vec<ToolbarAction> = PANEL_GROUP
                         .iter()
                         .copied()
-                        .filter(|a| !is_hidden(*a))
+                        .filter(|a| is_visible(*a))
                         .collect();
 
                     let has_overflow = !hidden_actions.is_empty();
@@ -894,18 +928,19 @@ mod tests {
 
     #[test]
     fn default_startup_width_has_zero_toolbar_overflow() {
+        let cfg = ViewerQuickActionConfig::default();
         // Default AutoFit startup floor is 680 pt (`row_width = 660 pt`)
-        assert_eq!(resolve_toolbar_overflow_count(660.0), 0);
+        assert!(resolve_toolbar_overflow_count(660.0, &cfg).is_empty());
     }
 
     #[test]
     fn toolbar_overflows_one_button_at_a_time_and_never_hides_nav_or_fullscreen() {
-        assert_eq!(resolve_toolbar_overflow_count(950.0), 0);
+        let cfg = ViewerQuickActionConfig::default();
+        assert!(resolve_toolbar_overflow_count(950.0, &cfg).is_empty());
         let mut counts = Vec::new();
         for w in (160..=660).step_by(20) {
-            let k = resolve_toolbar_overflow_count(w as f32);
-            counts.push(k);
-            let hidden = &DEMOTION_ORDER[..k];
+            let hidden = resolve_toolbar_overflow_count(w as f32, &cfg);
+            counts.push(hidden.len());
             assert!(!hidden.contains(&ToolbarAction::Prev));
             assert!(!hidden.contains(&ToolbarAction::Fullscreen));
             assert!(!hidden.contains(&ToolbarAction::Next));
@@ -923,8 +958,7 @@ mod tests {
             saw_partial,
             "must observe progressive 1-by-1 collapsing: {counts:?}"
         );
-        let k_mid = resolve_toolbar_overflow_count(480.0);
-        let hidden_mid = &DEMOTION_ORDER[..k_mid];
+        let hidden_mid = resolve_toolbar_overflow_count(480.0, &cfg);
         assert!(hidden_mid.contains(&ToolbarAction::Inspector));
         assert!(!hidden_mid.contains(&ToolbarAction::BackToBrowser));
     }

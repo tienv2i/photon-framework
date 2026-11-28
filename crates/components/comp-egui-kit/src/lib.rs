@@ -47,9 +47,11 @@ pub use theme::{
 };
 pub use widgets::{
     BannerKind, BreadcrumbOutcome, ButtonVariant, DetailsTableColumn, FilterBarOutcome,
-    ListRowSpec, ScrubberSpec, ThumbnailCardSpec, breadcrumbs_bar, button, details_table_header,
-    details_table_row, edge_nav_button, filter_search_bar, icon_button, key_value_row,
-    labeled_scrubber, list_row, paint_modal_lock_scrim, section_heading, setting_row, sized_button,
-    status_banner, thumbnail_card, toolbar_icon_button, toolbar_separator, toolbar_separator_sized,
+    ListRowSpec, ScrubberSpec, SegmentOption, SegmentedControlOutcome, ThumbnailCardSpec,
+    breadcrumbs_bar, button, details_table_header, details_table_row, edge_nav_button,
+    filter_search_bar, icon_button, key_value_row, labeled_scrubber, list_row,
+    paint_modal_lock_scrim, section_heading, segmented_control, segmented_control_sized,
+    setting_dimensions_row, setting_row, setting_toggle_row, sized_button, status_banner,
+    thumbnail_card, toolbar_icon_button, toolbar_separator, toolbar_separator_sized,
     truncated_label,
 };

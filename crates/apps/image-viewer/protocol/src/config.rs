@@ -423,6 +423,38 @@ impl Default for ReaderConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ViewerQuickActionConfig {
+    pub show_open: bool,
+    pub show_refresh: bool,
+    pub show_zoom: bool,
+    pub show_flip: bool,
+    pub show_rotate: bool,
+    pub show_view_modes: bool,
+    pub show_filmstrip: bool,
+    pub show_color_adjust: bool,
+    pub show_inspector: bool,
+    pub show_back_to_browser: bool,
+}
+
+impl Default for ViewerQuickActionConfig {
+    fn default() -> Self {
+        Self {
+            show_open: true,
+            show_refresh: true,
+            show_zoom: true,
+            show_flip: true,
+            show_rotate: true,
+            show_view_modes: true,
+            show_filmstrip: true,
+            show_color_adjust: true,
+            show_inspector: true,
+            show_back_to_browser: true,
+        }
+    }
+}
+
 /// Durable user & policy configuration specific to `photon-image-viewer` (`config.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ViewerConfig {
@@ -442,6 +474,8 @@ pub struct ViewerConfig {
     pub window: WindowConfig,
     #[serde(default)]
     pub reader: ReaderConfig,
+    #[serde(default)]
+    pub quick_actions: ViewerQuickActionConfig,
 }
 
 impl Default for ViewerConfig {
@@ -455,6 +489,7 @@ impl Default for ViewerConfig {
             appearance: AppearanceConfig::default(),
             window: WindowConfig::default(),
             reader: ReaderConfig::default(),
+            quick_actions: ViewerQuickActionConfig::default(),
         }
     }
 }

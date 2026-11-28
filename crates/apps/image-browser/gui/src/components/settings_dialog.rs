@@ -1,6 +1,8 @@
 //! App-local compact modal Settings dialog for `photon-image-browser` built directly on
-//! [`comp_egui_kit::settings_dialog`], [`comp_egui_kit::labeled_scrubber`], and aligned
-//! `ComboBox` dropdown selections.
+//! [`comp_egui_kit::settings_dialog`], [`comp_egui_kit::segmented_control_sized`],
+//! [`comp_egui_kit::setting_row`], [`comp_egui_kit::setting_toggle_row`],
+//! [`comp_egui_kit::setting_dimensions_row`], and [`comp_egui_kit::labeled_scrubber`] using a
+//! clean two-column grid.
 
 use browser_protocol::{
     BrowserConfig, BrowserSortField, BrowserSortOrder, BrowserThumbSize, BrowserViewMode,
@@ -8,32 +10,26 @@ use browser_protocol::{
 };
 use comp_egui_kit::{
     AntiAliasingMode, DesignTokens, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, FontChoice,
-    ScrubberSpec, ThemeMode, UI_SCALE_PCT_MAX, UI_SCALE_PCT_MIN, active_palette, labeled_scrubber,
-    section_heading, setting_row, settings_dialog, sized_button,
+    ScrubberSpec, SegmentOption, ThemeMode, UI_SCALE_PCT_MAX, UI_SCALE_PCT_MIN, active_palette,
+    labeled_scrubber, section_heading, segmented_control_sized, setting_dimensions_row,
+    setting_row, setting_toggle_row, settings_dialog, sized_button,
 };
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use egui::{ComboBox, Context, TextEdit};
 
 use crate::ui_prefs::BrowserUiPrefs;
 
-const SETTINGS_TABS: [(&str, &str); 3] = [
+const SETTINGS_TABS: [(&str, &str); 4] = [
     ("appearance", "Appearance"),
-    ("browser", "Browser & Navigation"),
-    ("cache", "Thumbnail Cache & I/O"),
+    ("browser", "Browser & Window"),
+    ("quick_actions", "Quick Actions"),
+    ("cache", "Cache & I/O"),
 ];
 
 pub struct BrowserSettingsOutcome {
     pub config_changed: bool,
     pub io_mode_changed: bool,
     pub browse_custom_folder_requested: bool,
-}
-
-fn view_mode_label(m: BrowserViewMode) -> &'static str {
-    match m {
-        BrowserViewMode::Grid => "Grid",
-        BrowserViewMode::List => "List",
-        BrowserViewMode::Details => "Details",
-    }
 }
 
 fn thumb_size_label(s: BrowserThumbSize) -> &'static str {
@@ -52,13 +48,6 @@ fn sort_field_label(f: BrowserSortField) -> &'static str {
         BrowserSortField::Modified => "Modified",
         BrowserSortField::Size => "Size",
         BrowserSortField::Kind => "Type",
-    }
-}
-
-fn sort_order_label(o: BrowserSortOrder) -> &'static str {
-    match o {
-        BrowserSortOrder::Asc => "Ascending",
-        BrowserSortOrder::Desc => "Descending",
     }
 }
 
@@ -95,7 +84,7 @@ pub fn render_browser_settings_dialog(
     let dlg_resp = settings_dialog(
         ctx,
         "Browser Settings",
-        415.0,
+        480.0,
         &SETTINGS_TABS,
         &mut tab_idx,
         &mut open,
@@ -104,16 +93,43 @@ pub fn render_browser_settings_dialog(
         |ui, tab| match tab {
             0 => {
                 section_heading(ui, "Appearance");
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 setting_row(ui, "Theme", |ui, ctrl_w| {
-                    ComboBox::from_id_salt("browser_theme_mode")
-                        .selected_text(prefs.theme_mode.label())
-                        .width(ctrl_w)
-                        .show_ui(ui, |ui| {
-                            for mode in ThemeMode::ALL {
-                                ui.selectable_value(&mut prefs.theme_mode, mode, mode.label());
-                            }
-                        });
+                    let modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
+                    let segs = [
+                        SegmentOption {
+                            id: "theme-dark",
+                            label: "Dark",
+                            icon: None,
+                            tooltip: "Dark studio theme",
+                        },
+                        SegmentOption {
+                            id: "theme-light",
+                            label: "Light",
+                            icon: None,
+                            tooltip: "Light studio theme",
+                        },
+                        SegmentOption {
+                            id: "theme-system",
+                            label: "System",
+                            icon: None,
+                            tooltip: "Follow OS preference",
+                        },
+                    ];
+                    let sel = modes
+                        .iter()
+                        .position(|&m| m == prefs.theme_mode)
+                        .unwrap_or(0);
+                    let out = segmented_control_sized(
+                        ui,
+                        &segs,
+                        sel,
+                        ctrl_w,
+                        DesignTokens::CONTROL_HEIGHT,
+                    );
+                    if let Some(idx) = out.clicked_index {
+                        prefs.theme_mode = modes[idx];
+                    }
                 });
                 setting_row(ui, "Display Font", |ui, ctrl_w| {
                     ComboBox::from_id_salt("browser_font_choice")
@@ -126,14 +142,40 @@ pub fn render_browser_settings_dialog(
                         });
                 });
                 setting_row(ui, "Anti-Aliasing", |ui, ctrl_w| {
-                    ComboBox::from_id_salt("browser_aa_mode")
-                        .selected_text(prefs.anti_aliasing.label())
-                        .width(ctrl_w)
-                        .show_ui(ui, |ui| {
-                            for aa in AntiAliasingMode::ALL {
-                                ui.selectable_value(&mut prefs.anti_aliasing, aa, aa.label());
-                            }
-                        });
+                    let segs = [
+                        SegmentOption {
+                            id: "aa-off",
+                            label: "Off",
+                            icon: None,
+                            tooltip: "Crisp pixels without feathering",
+                        },
+                        SegmentOption {
+                            id: "aa-smooth",
+                            label: "Smooth",
+                            icon: None,
+                            tooltip: "Sub-pixel edge feathering",
+                        },
+                        SegmentOption {
+                            id: "aa-msaa",
+                            label: "4x MSAA",
+                            icon: None,
+                            tooltip: "Hardware 4x multisampling (restart)",
+                        },
+                    ];
+                    let sel = AntiAliasingMode::ALL
+                        .iter()
+                        .position(|&a| a == prefs.anti_aliasing)
+                        .unwrap_or(1);
+                    let out = segmented_control_sized(
+                        ui,
+                        &segs,
+                        sel,
+                        ctrl_w,
+                        DesignTokens::CONTROL_HEIGHT,
+                    );
+                    if let Some(idx) = out.clicked_index {
+                        prefs.anti_aliasing = AntiAliasingMode::ALL[idx];
+                    }
                 });
 
                 ui.add_space(6.0);
@@ -175,10 +217,12 @@ pub fn render_browser_settings_dialog(
                 ui.add_space(8.0);
                 section_heading(ui, "Icons & Graphics");
                 ui.add_space(4.0);
-                ui.checkbox(&mut prefs.use_svg_icons, "Use SVG Icons (Lucide vectors)");
-                ui.checkbox(
+                setting_toggle_row(ui, "SVG Icons", &mut prefs.use_svg_icons, "Lucide vectors");
+                setting_toggle_row(
+                    ui,
+                    "GPU Acceleration",
                     &mut prefs.hardware_acceleration,
-                    "Hardware Acceleration (GPU / Glow)",
+                    "Hardware Glow",
                 );
                 ui.label(
                     egui::RichText::new(
@@ -189,25 +233,48 @@ pub fn render_browser_settings_dialog(
                 );
             }
             1 => {
-                section_heading(ui, "Default View & Sorting");
-                ui.add_space(4.0);
+                section_heading(ui, "Default View, Sorting & Window");
+                ui.add_space(6.0);
                 setting_row(ui, "Default View Mode", |ui, ctrl_w| {
-                    ComboBox::from_id_salt("browser_def_view")
-                        .selected_text(view_mode_label(config.browser.default_view_mode))
-                        .width(ctrl_w)
-                        .show_ui(ui, |ui| {
-                            for m in [
-                                BrowserViewMode::Grid,
-                                BrowserViewMode::List,
-                                BrowserViewMode::Details,
-                            ] {
-                                ui.selectable_value(
-                                    &mut config.browser.default_view_mode,
-                                    m,
-                                    view_mode_label(m),
-                                );
-                            }
-                        });
+                    let modes = [
+                        BrowserViewMode::Grid,
+                        BrowserViewMode::List,
+                        BrowserViewMode::Details,
+                    ];
+                    let segs = [
+                        SegmentOption {
+                            id: "view-grid",
+                            label: "Grid",
+                            icon: None,
+                            tooltip: "Thumbnail grid cards",
+                        },
+                        SegmentOption {
+                            id: "view-list",
+                            label: "List",
+                            icon: None,
+                            tooltip: "Compact single-line rows",
+                        },
+                        SegmentOption {
+                            id: "view-details",
+                            label: "Details",
+                            icon: None,
+                            tooltip: "Columns for Name, Type, Size, Modified",
+                        },
+                    ];
+                    let sel = modes
+                        .iter()
+                        .position(|&m| m == config.browser.default_view_mode)
+                        .unwrap_or(0);
+                    let out = segmented_control_sized(
+                        ui,
+                        &segs,
+                        sel,
+                        ctrl_w,
+                        DesignTokens::CONTROL_HEIGHT,
+                    );
+                    if let Some(idx) = out.clicked_index {
+                        config.browser.default_view_mode = modes[idx];
+                    }
                 });
                 setting_row(ui, "Thumbnail Size", |ui, ctrl_w| {
                     ComboBox::from_id_salt("browser_def_thumb_sz")
@@ -249,18 +316,35 @@ pub fn render_browser_settings_dialog(
                         });
                 });
                 setting_row(ui, "Default Sort Order", |ui, ctrl_w| {
-                    ComboBox::from_id_salt("browser_def_sort_order")
-                        .selected_text(sort_order_label(config.browser.default_sort_order))
-                        .width(ctrl_w)
-                        .show_ui(ui, |ui| {
-                            for o in [BrowserSortOrder::Asc, BrowserSortOrder::Desc] {
-                                ui.selectable_value(
-                                    &mut config.browser.default_sort_order,
-                                    o,
-                                    sort_order_label(o),
-                                );
-                            }
-                        });
+                    let orders = [BrowserSortOrder::Asc, BrowserSortOrder::Desc];
+                    let segs = [
+                        SegmentOption {
+                            id: "ord-asc",
+                            label: "Ascending",
+                            icon: None,
+                            tooltip: "Sort A -> Z / smallest first",
+                        },
+                        SegmentOption {
+                            id: "ord-desc",
+                            label: "Descending",
+                            icon: None,
+                            tooltip: "Sort Z -> A / largest first",
+                        },
+                    ];
+                    let sel = orders
+                        .iter()
+                        .position(|&o| o == config.browser.default_sort_order)
+                        .unwrap_or(0);
+                    let out = segmented_control_sized(
+                        ui,
+                        &segs,
+                        sel,
+                        ctrl_w,
+                        DesignTokens::CONTROL_HEIGHT,
+                    );
+                    if let Some(idx) = out.clicked_index {
+                        config.browser.default_sort_order = orders[idx];
+                    }
                 });
                 setting_row(ui, "Startup Folder", |ui, ctrl_w| {
                     ComboBox::from_id_salt("browser_startup_folder_mode")
@@ -316,17 +400,85 @@ pub fn render_browser_settings_dialog(
                         });
                     });
                 }
-                ui.add_space(4.0);
-                ui.checkbox(
+
+                let mut min_w = u32::from(config.browser.min_width_pt);
+                let mut min_h = u32::from(config.browser.min_height_pt);
+                if setting_dimensions_row(
+                    ui,
+                    "Min Window Size",
+                    &mut min_w,
+                    480..=1920,
+                    &mut min_h,
+                    360..=1440,
+                    " pt",
+                ) {
+                    config.browser.min_width_pt = min_w as u16;
+                    config.browser.min_height_pt = min_h as u16;
+                }
+                setting_toggle_row(
+                    ui,
+                    "Session State",
                     &mut config.browser.remember_ui_state,
-                    "Save & restore UI state (panels, tree & view)",
+                    "Restore panels, tree & view",
                 );
-                ui.add_space(2.0);
-                ui.checkbox(&mut config.browser.show_hidden, "Show hidden files");
+                setting_toggle_row(
+                    ui,
+                    "Hidden Files",
+                    &mut config.browser.show_hidden,
+                    "Show dot-files by default",
+                );
+            }
+            2 => {
+                section_heading(ui, "Toolbar Quick Actions");
+                ui.add_space(6.0);
+                setting_toggle_row(
+                    ui,
+                    "Open Folder",
+                    &mut config.quick_actions.show_open_folder,
+                    "Ctrl+O",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Copy Files",
+                    &mut config.quick_actions.show_copy,
+                    "Ctrl+C",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Paste Files",
+                    &mut config.quick_actions.show_paste,
+                    "Ctrl+V",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Rename Entry",
+                    &mut config.quick_actions.show_rename,
+                    "F2",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Move to Trash",
+                    &mut config.quick_actions.show_trash,
+                    "Delete",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Refresh Folder",
+                    &mut config.quick_actions.show_refresh,
+                    "F5",
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Appearance & Settings remains pinned on the right end of the bar.",
+                    )
+                    .size(DesignTokens::TEXT_CAPTION)
+                    .color(pal.text_muted),
+                );
             }
             _ => {
                 section_heading(ui, "Thumbnail Cache & I/O");
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 setting_row(ui, "I/O Profile", |ui, ctrl_w| {
                     ComboBox::from_id_salt("browser_io_mode")
                         .selected_text(io_mode_label(config.cache.io_mode))
@@ -449,23 +601,26 @@ pub fn render_browser_settings_dialog(
             enabled: true,
             selected: false,
             visible: true,
-            value: Some(SETTINGS_TABS[prefs.settings_tab.min(2)].0.to_owned()),
+            value: Some(
+                SETTINGS_TABS[prefs.settings_tab.min(SETTINGS_TABS.len() - 1)]
+                    .0
+                    .to_owned(),
+            ),
         });
     }
 
-    config.browser.remember_last_folder =
-        config.browser.startup_folder_mode == StartupFolderMode::LastFolder;
     *config = config.clone().sanitized();
 
-    let io_mode_changed = before_cfg.cache.io_mode != config.cache.io_mode;
-    let config_changed = before_cfg != *config
-        || before_prefs.theme_mode != prefs.theme_mode
-        || before_prefs.ui_scale_pct != prefs.ui_scale_pct
-        || before_prefs.font_scale_pct != prefs.font_scale_pct
-        || before_prefs.font_choice != prefs.font_choice
-        || before_prefs.use_svg_icons != prefs.use_svg_icons
-        || before_prefs.hardware_acceleration != prefs.hardware_acceleration
-        || before_prefs.anti_aliasing != prefs.anti_aliasing;
+    let appearance_changed = prefs.theme_mode != before_prefs.theme_mode
+        || prefs.ui_scale_pct != before_prefs.ui_scale_pct
+        || prefs.font_scale_pct != before_prefs.font_scale_pct
+        || prefs.font_choice != before_prefs.font_choice
+        || prefs.custom_font_path != before_prefs.custom_font_path
+        || prefs.use_svg_icons != before_prefs.use_svg_icons
+        || prefs.hardware_acceleration != before_prefs.hardware_acceleration
+        || prefs.anti_aliasing != before_prefs.anti_aliasing;
+    let io_mode_changed = config.cache.io_mode != before_cfg.cache.io_mode;
+    let config_changed = appearance_changed || *config != before_cfg;
 
     BrowserSettingsOutcome {
         config_changed,

@@ -42,6 +42,7 @@ pub enum ViewerUiIntent {
     ToggleColorPanel,
     ToggleAppearance,
     ToggleInspector,
+    SetThemeMode(comp_egui_kit::ThemeMode),
     ResetLayoutRequested,
     BackToBrowserRequested,
     QuitRequested,

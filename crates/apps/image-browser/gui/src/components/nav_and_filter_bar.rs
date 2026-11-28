@@ -10,11 +10,11 @@ use browser_protocol::{
 };
 use comp_dir_scan::browser::{step_thumb_size, thumb_size_label};
 use comp_egui_kit::{
-    ButtonVariant, DesignTokens, Icon, PopupMenuEntry, PopupMenuItem, active_palette,
-    breadcrumbs_bar, button, filter_search_bar, popup_menu, sized_button, toolbar_icon_button,
-    toolbar_separator_sized,
+    ButtonVariant, DesignTokens, Icon, PopupMenuEntry, PopupMenuItem, SegmentOption,
+    active_palette, breadcrumbs_bar, button, filter_search_bar, popup_menu, segmented_control,
+    sized_button, toolbar_icon_button, toolbar_separator_sized,
 };
-use comp_egui_viewport::SemanticCollector;
+use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use egui::{Align, Frame, Layout, Margin, Pos2, RichText, Stroke, TextEdit, Ui, Vec2};
 
 use super::top_bar::from_scan_thumb;
@@ -101,15 +101,19 @@ fn controls_cluster_width(hidden: &[HeaderControl], is_grid: bool, sort_label: &
     .collect();
 
     let mut groups_w = Vec::new();
-    for grp in [&g1, &g2, &g3, &g4] {
+    for (g_idx, grp) in [&g1, &g2, &g3, &g4].iter().enumerate() {
         if grp.is_empty() {
             continue;
         }
-        let gw: f32 = grp
-            .iter()
-            .map(|c| control_width(*c, sort_label))
-            .sum::<f32>()
-            + ((grp.len() - 1) as f32) * HEADER_GAP;
+        let gw: f32 = if g_idx == 3 {
+            // Segmented control `[Grid | List | Details]` has zero gaps inside its bordered group.
+            (grp.len() as f32) * HEADER_BTN_SIZE
+        } else {
+            grp.iter()
+                .map(|c| control_width(*c, sort_label))
+                .sum::<f32>()
+                + ((grp.len() - 1) as f32) * HEADER_GAP
+        };
         groups_w.push(gw);
     }
 
@@ -451,7 +455,7 @@ fn render_header_controls(
         need_sep = true;
     }
 
-    // Group 4: View Modes
+    // Group 4: View Modes (`[Grid | List | Details]` unified bordered segmented control)
     let g4: Vec<(HeaderControl, BrowserViewMode, Icon, &str, &str)> = [
         (
             HeaderControl::ViewGrid,
@@ -482,15 +486,38 @@ fn render_header_controls(
         if need_sep {
             toolbar_separator_sized(ui, HEADER_SEP_W, 16.0);
         }
-        for (_, mode, ic, id, tip) in g4 {
-            let active = state.view_mode == mode;
-            let r = toolbar_icon_button(ui, ic, active, true, tip, HEADER_BTN_SIZE);
-            if r.clicked() {
-                intents.push(BrowserUiIntent::Domain(BrowserCommand::SetViewMode {
-                    mode,
-                }));
-            }
-            semantics.record_response(id, "button", tip, &r, active, None);
+        let segs: Vec<SegmentOption<'_>> = g4
+            .iter()
+            .map(|&(_, _, ic, id, tip)| SegmentOption {
+                id,
+                label: "",
+                icon: Some(ic),
+                tooltip: tip,
+            })
+            .collect();
+        let sel_idx = g4
+            .iter()
+            .position(|&(_, m, _, _, _)| state.view_mode == m)
+            .unwrap_or(usize::MAX);
+        let seg_out = segmented_control(ui, &segs, sel_idx, HEADER_BTN_SIZE);
+        for ((_, mode, _, id, tip), &seg_r) in g4.iter().zip(seg_out.item_rects.iter()) {
+            semantics.push(ViewportSemanticNode {
+                id: (*id).to_owned(),
+                role: "button".to_owned(),
+                label: (*tip).to_owned(),
+                rect: Some(seg_r),
+                enabled: true,
+                selected: state.view_mode == *mode,
+                visible: true,
+                value: None,
+            });
+        }
+        if let Some(c_idx) = seg_out.clicked_index
+            && let Some(&(_, mode, _, _, _)) = g4.get(c_idx)
+        {
+            intents.push(BrowserUiIntent::Domain(BrowserCommand::SetViewMode {
+                mode,
+            }));
         }
         need_sep = true;
     }

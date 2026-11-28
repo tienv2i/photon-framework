@@ -183,6 +183,30 @@ impl StartupFolderMode {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct BrowserQuickActionConfig {
+    pub show_open_folder: bool,
+    pub show_copy: bool,
+    pub show_paste: bool,
+    pub show_rename: bool,
+    pub show_trash: bool,
+    pub show_refresh: bool,
+}
+
+impl Default for BrowserQuickActionConfig {
+    fn default() -> Self {
+        Self {
+            show_open_folder: true,
+            show_copy: true,
+            show_paste: true,
+            show_rename: true,
+            show_trash: true,
+            show_refresh: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct BrowserBehaviorConfig {
@@ -201,6 +225,8 @@ pub struct BrowserBehaviorConfig {
     pub last_folder: Option<String>,
     pub left_sidebar_width: u16,
     pub right_sidebar_width: u16,
+    pub min_width_pt: u16,
+    pub min_height_pt: u16,
     pub window_width: u16,
     pub window_height: u16,
     pub favorites: Vec<String>,
@@ -221,6 +247,8 @@ impl Default for BrowserBehaviorConfig {
             last_folder: None,
             left_sidebar_width: 268,
             right_sidebar_width: 280,
+            min_width_pt: 640,
+            min_height_pt: 440,
             window_width: 1280,
             window_height: 840,
             favorites: default_favorites(),
@@ -279,6 +307,7 @@ pub struct BrowserConfig {
     pub appearance: AppearanceConfig,
     pub browser: BrowserBehaviorConfig,
     pub cache: BrowserCacheConfig,
+    pub quick_actions: BrowserQuickActionConfig,
 }
 
 impl Default for BrowserConfig {
@@ -288,6 +317,7 @@ impl Default for BrowserConfig {
             appearance: AppearanceConfig::default(),
             browser: BrowserBehaviorConfig::default(),
             cache: BrowserCacheConfig::default(),
+            quick_actions: BrowserQuickActionConfig::default(),
         }
     }
 }
@@ -299,8 +329,16 @@ impl BrowserConfig {
         self.appearance.font_scale_pct = self.appearance.font_scale_pct.clamp(75, 200);
         self.browser.left_sidebar_width = self.browser.left_sidebar_width.clamp(170, 520);
         self.browser.right_sidebar_width = self.browser.right_sidebar_width.clamp(210, 560);
-        self.browser.window_width = self.browser.window_width.clamp(720, 4096);
-        self.browser.window_height = self.browser.window_height.clamp(480, 4096);
+        self.browser.min_width_pt = self.browser.min_width_pt.clamp(480, 1920);
+        self.browser.min_height_pt = self.browser.min_height_pt.clamp(360, 1440);
+        self.browser.window_width = self
+            .browser
+            .window_width
+            .clamp(self.browser.min_width_pt, 4096);
+        self.browser.window_height = self
+            .browser
+            .window_height
+            .clamp(self.browser.min_height_pt, 4096);
         self.browser.custom_startup_folder = self
             .browser
             .custom_startup_folder

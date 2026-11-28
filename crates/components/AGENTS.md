@@ -11,6 +11,7 @@
 
 2. **UI Kit & Viewport (`comp-egui-kit`, `comp-egui-viewport`)**:
    - **Không bọc lại `egui`**: Widget nhận `&egui::Context` / `&mut egui::Ui` (hoặc closure nội dung) và trả về `egui::Response` / `InnerResponse<R>` gốc.
+   - **Tuân thủ UI Design Rules (`[op1 | op2 | op3]` vs Dropdown & Grid)**: Dùng `segmented_control` liền khối có viền + separator dọc cho tối đa `2–3` tuỳ chọn ngang cấp; ưu tiên `ComboBox` dropdown cho danh sách `>= 4` mục hoặc có custom options; Settings trình bày dạng Grid 2 cột ngay ngắn không animate khi chuyển tab; modal backdrop luôn nằm `Order::Middle` dưới Dialog (`Order::Foreground`), resize dialog chỉ qua góc dưới bên phải.
    - **Theme & Token đồng nhất**: Mọi nút, toolbar, panel, popover/modal lấy màu từ `PaletteTokens` và kích thước từ `DesignTokens` (không hardcode màu lệch tone hay làm biến dạng độ tương phản Dark/Light).
    - **Anti-Double-Scaling**: Bảo toàn 4 bất biến DPI cho GNOME Wayland/X11, KDE Plasma và Windows. Không cộng dồn `Style.text_styles` giữa các frame.
    - **Zero Font-Cache Startup**: Giữ mặc định `FontSourcePolicy::BuiltinNotoOnly` (nhúng duy nhất `NotoSans-Regular.ttf`, `0 ms` quét font hệ thống); giữ `CustomFontFiles` và optional feature `system-fonts` sẵn sàng.

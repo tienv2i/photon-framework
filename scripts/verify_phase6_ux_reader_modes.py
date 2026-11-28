@@ -268,7 +268,16 @@ def main() -> None:
         rc_ws, tree_ws = ctl(sb, "p6", ["debug", "ui-tree"])
         assert rc_ws == 0
         ws_ids = {n["id"] for n in tree_ws["nodes"]}
-        for ws_req in ("ws-panel-inspector", "ws-panel-color", "ws-panel-filmstrip", "ws-reset-layout", "ws-open-settings"):
+        for ws_req in (
+            "ws-theme-dark",
+            "ws-theme-light",
+            "ws-theme-system",
+            "ws-panel-inspector",
+            "ws-panel-color",
+            "ws-panel-filmstrip",
+            "ws-reset-layout",
+            "ws-open-settings",
+        ):
             assert ws_req in ws_ids, f"missing workspace popup item {ws_req} in {sorted(ws_ids)}"
         assert ctl(sb, "p6", ["debug", "action", "--target-id", "ws-open-settings", "--action", "click"])[0] == 0
         time.sleep(0.28)

@@ -236,6 +236,10 @@ impl BrowserEguiApp {
 
     fn apply_config_if_dirty(&mut self, ctx: &egui::Context) {
         self.save_config_preserving_favorites();
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::Vec2::new(
+            f32::from(self.config.browser.min_width_pt.max(480)),
+            f32::from(self.config.browser.min_height_pt.max(360)),
+        )));
         let policy = match self.prefs.font_choice {
             FontChoice::BuiltinNoto => FontSourcePolicy::BuiltinNotoOnly,
             other => {
@@ -780,6 +784,10 @@ impl BrowserEguiApp {
                     self.is_fullscreen = !self.is_fullscreen;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
                 }
+                BrowserUiIntent::SetThemeMode(mode) => {
+                    self.prefs.theme_mode = mode;
+                    self.apply_config_if_dirty(ctx);
+                }
                 BrowserUiIntent::OpenSettings => {
                     self.prefs.show_settings_dialog = !self.prefs.show_settings_dialog;
                 }
@@ -1105,6 +1113,7 @@ impl eframe::App for BrowserEguiApp {
             &ctx,
             &state,
             &self.prefs,
+            &self.config.quick_actions,
             self.filter_bar_open,
             self.is_fullscreen,
             &mut self.active_menu,
@@ -1855,8 +1864,8 @@ impl eframe::App for BrowserEguiApp {
 
         // Keep window geometry tracked cleanly for optional ui_state persistence
         let sz = content_rect.size();
-        self.last_window_width = sz.x.round().clamp(720.0, 4096.0) as u16;
-        self.last_window_height = sz.y.round().clamp(480.0, 4096.0) as u16;
+        self.last_window_width = sz.x.round().clamp(480.0, 4096.0) as u16;
+        self.last_window_height = sz.y.round().clamp(360.0, 4096.0) as u16;
 
         let _ = visible_indices;
         self.last_nodes = semantics.nodes().to_vec();
@@ -2077,14 +2086,16 @@ fn main() -> ExitCode {
     );
     let thumb_pool = ThumbnailTexturePool::new(gpu_budget);
 
+    let min_win_w = browser_cfg.browser.min_width_pt.max(480);
+    let min_win_h = browser_cfg.browser.min_height_pt.max(360);
     let init_win_w = saved_ui
         .as_ref()
         .map_or(browser_cfg.browser.window_width, |s| s.window_width)
-        .clamp(720, 4096);
+        .clamp(min_win_w, 4096);
     let init_win_h = saved_ui
         .as_ref()
         .map_or(browser_cfg.browser.window_height, |s| s.window_height)
-        .clamp(480, 4096);
+        .clamp(min_win_h, 4096);
     let init_w = f32::from(init_win_w);
     let init_h = f32::from(init_win_h);
     let options = eframe::NativeOptions {
@@ -2094,7 +2105,7 @@ fn main() -> ExitCode {
                 host.identity.display_name, resolved_instance
             ))
             .with_app_id(host.identity.app_id.clone())
-            .with_min_inner_size([720.0, 480.0])
+            .with_min_inner_size([f32::from(min_win_w), f32::from(min_win_h)])
             .with_inner_size([init_w, init_h]),
         multisampling: if browser_cfg.appearance.anti_aliasing
             == browser_protocol::ConfigAntiAliasingMode::HighQuality

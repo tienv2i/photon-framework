@@ -201,6 +201,223 @@ pub fn toolbar_icon_button(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SegmentOption<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub icon: Option<Icon>,
+    pub tooltip: &'a str,
+}
+
+#[derive(Debug, Clone)]
+pub struct SegmentedControlOutcome {
+    pub clicked_index: Option<usize>,
+    pub item_rects: Vec<Rect>,
+    pub group_rect: Rect,
+    pub response: Response,
+}
+
+/// Render a seamless contiguous `[op1 | op2 | op3]` segmented control surrounded by a single
+/// outer border with vertical dividers between segments (zero outer gaps).
+///
+/// Design rule: reserve for `2..=3` cohesive options without custom choices; prefer dropdowns
+/// (`ComboBox`) when there are more options or custom variants.
+pub fn segmented_control(
+    ui: &mut Ui,
+    options: &[SegmentOption<'_>],
+    selected_idx: usize,
+    height_pt: f32,
+) -> SegmentedControlOutcome {
+    render_segmented_control_inner(ui, options, selected_idx, None, height_pt)
+}
+
+/// Variant of [`segmented_control`] stretching segments evenly across `total_width_pt` (e.g.
+/// inside two-column `setting_row` grids or full-width popup menu headers).
+pub fn segmented_control_sized(
+    ui: &mut Ui,
+    options: &[SegmentOption<'_>],
+    selected_idx: usize,
+    total_width_pt: f32,
+    height_pt: f32,
+) -> SegmentedControlOutcome {
+    render_segmented_control_inner(ui, options, selected_idx, Some(total_width_pt), height_pt)
+}
+
+fn render_segmented_control_inner(
+    ui: &mut Ui,
+    options: &[SegmentOption<'_>],
+    selected_idx: usize,
+    total_width_pt: Option<f32>,
+    height_pt: f32,
+) -> SegmentedControlOutcome {
+    let pal = active_palette(ui.ctx());
+    let h = height_pt.max(20.0);
+    if options.is_empty() {
+        let (group_rect, response) = ui.allocate_exact_size(Vec2::new(24.0, h), Sense::hover());
+        return SegmentedControlOutcome {
+            clicked_index: None,
+            item_rects: Vec::new(),
+            group_rect,
+            response,
+        };
+    }
+
+    let font_id: FontId = ui
+        .style()
+        .text_styles
+        .get(&TextStyle::Button)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(DesignTokens::TEXT_CONTROL));
+    let icon_side = (h * 0.56).clamp(11.0, 18.0);
+    let n = options.len();
+
+    let mut natural_ws = Vec::with_capacity(n);
+    let mut galleys = Vec::with_capacity(n);
+    for opt in options {
+        let g = if opt.label.is_empty() {
+            None
+        } else {
+            Some(ui.painter().layout_no_wrap(
+                opt.label.to_owned(),
+                font_id.clone(),
+                Color32::PLACEHOLDER,
+            ))
+        };
+        let gap = if opt.icon.is_some() && g.is_some() {
+            5.0
+        } else {
+            0.0
+        };
+        let content_w =
+            opt.icon.map_or(0.0, |_| icon_side) + gap + g.as_ref().map_or(0.0, |gx| gx.size().x);
+        let pad_x = if g.is_some() { 10.0 } else { 5.0 };
+        natural_ws.push((content_w + pad_x * 2.0).max(h));
+        galleys.push((g, gap, content_w));
+    }
+
+    let (group_w, seg_widths): (f32, Vec<f32>) = if let Some(tw) = total_width_pt {
+        let w = tw.max(h * n as f32);
+        let each = w / n as f32;
+        (w, vec![each; n])
+    } else {
+        let sum: f32 = natural_ws.iter().sum();
+        (sum, natural_ws)
+    };
+
+    let (group_rect, group_resp) = ui.allocate_exact_size(Vec2::new(group_w, h), Sense::hover());
+    let cr_outer = CornerRadius::same(DesignTokens::RADIUS_SM);
+    if ui.is_rect_visible(group_rect) {
+        ui.painter()
+            .rect_filled(group_rect, cr_outer, pal.bg_elevated);
+    }
+
+    let mut clicked_index = None;
+    let mut item_rects = Vec::with_capacity(n);
+    let mut x = group_rect.left();
+    let inner_r = DesignTokens::RADIUS_SM.saturating_sub(1);
+
+    for (idx, (opt, seg_w)) in options.iter().zip(seg_widths.iter().copied()).enumerate() {
+        let seg_right = if idx + 1 == n {
+            group_rect.right()
+        } else {
+            x + seg_w
+        };
+        let seg_rect = Rect::from_min_max(
+            Pos2::new(x, group_rect.top()),
+            Pos2::new(seg_right, group_rect.bottom()),
+        );
+        x = seg_right;
+        item_rects.push(seg_rect);
+
+        let resp = ui.interact(
+            seg_rect,
+            ui.scope_id().with(("photon_seg", idx, opt.id)),
+            Sense::click(),
+        );
+        if resp.clicked() {
+            clicked_index = Some(idx);
+        }
+
+        if ui.is_rect_visible(seg_rect) {
+            let is_active = idx == selected_idx;
+            let bg = if is_active {
+                if resp.hovered() {
+                    pal.accent_hover
+                } else {
+                    pal.accent
+                }
+            } else if resp.is_pointer_button_down_on() {
+                pal.bg_pressed
+            } else if resp.hovered() {
+                pal.bg_hover
+            } else {
+                Color32::TRANSPARENT
+            };
+            let fg = if is_active {
+                pal.accent_text
+            } else if resp.hovered() {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            };
+
+            if bg != Color32::TRANSPARENT {
+                let seg_cr = CornerRadius {
+                    nw: if idx == 0 { inner_r } else { 0 },
+                    sw: if idx == 0 { inner_r } else { 0 },
+                    ne: if idx + 1 == n { inner_r } else { 0 },
+                    se: if idx + 1 == n { inner_r } else { 0 },
+                };
+                ui.painter().rect_filled(seg_rect, seg_cr, bg);
+            }
+
+            let (galley_opt, gap, content_w) = &galleys[idx];
+            let mut cx = seg_rect.center().x - *content_w * 0.5;
+            if let Some(ic) = opt.icon {
+                let ic_rect = Rect::from_min_size(
+                    Pos2::new(cx, seg_rect.center().y - icon_side * 0.5),
+                    Vec2::splat(icon_side),
+                );
+                paint_icon(ui.painter(), ic_rect, ic, fg);
+                cx += icon_side + *gap;
+            }
+            if let Some(g) = galley_opt {
+                let text_pos = Pos2::new(cx, seg_rect.center().y - g.size().y * 0.5);
+                ui.painter().galley(text_pos, g.clone(), fg);
+            }
+        }
+
+        if !opt.tooltip.is_empty() {
+            let _ = resp.on_hover_text(opt.tooltip);
+        }
+    }
+
+    if ui.is_rect_visible(group_rect) {
+        for seg_r in item_rects.iter().skip(1) {
+            ui.painter().line_segment(
+                [
+                    Pos2::new(seg_r.left(), group_rect.top() + 1.0),
+                    Pos2::new(seg_r.left(), group_rect.bottom() - 1.0),
+                ],
+                Stroke::new(1.0, pal.border_strong),
+            );
+        }
+        ui.painter().rect_stroke(
+            group_rect,
+            cr_outer,
+            Stroke::new(1.0, pal.border_strong),
+            StrokeKind::Inside,
+        );
+    }
+
+    SegmentedControlOutcome {
+        clicked_index,
+        item_rects,
+        group_rect,
+        response: group_resp,
+    }
+}
+
 pub fn toolbar_separator(ui: &mut Ui) {
     toolbar_separator_sized(ui, 8.0, 20.0);
 }
@@ -446,6 +663,69 @@ pub fn setting_row(ui: &mut Ui, label: &str, add_control: impl FnOnce(&mut Ui, f
         },
     );
     ui.add_space(4.0);
+}
+
+/// Grid-aligned boolean toggle row matching [`setting_row`] column alignment so checkboxes in
+/// Settings panels line up flush with dropdowns and segmented controls.
+pub fn setting_toggle_row(
+    ui: &mut Ui,
+    label: &str,
+    checked: &mut bool,
+    toggle_caption: &str,
+) -> Response {
+    let mut out_resp: Option<Response> = None;
+    setting_row(ui, label, |ui, _ctrl_w| {
+        ui.horizontal_centered(|ui| {
+            out_resp = Some(ui.checkbox(checked, toggle_caption));
+        });
+    });
+    out_resp.unwrap_or_else(|| ui.label(""))
+}
+
+/// Grid-aligned `Width × Height` integer dimension inputs for Settings panels (e.g. minimum
+/// window size), aligning flush with dropdowns and segmented controls inside [`setting_row`].
+pub fn setting_dimensions_row(
+    ui: &mut Ui,
+    label: &str,
+    width_val: &mut u32,
+    w_range: std::ops::RangeInclusive<u32>,
+    height_val: &mut u32,
+    h_range: std::ops::RangeInclusive<u32>,
+    suffix: &str,
+) -> bool {
+    let pal = active_palette(ui.ctx());
+    let mut changed = false;
+    setting_row(ui, label, |ui, ctrl_w| {
+        let sep_w = 18.0_f32;
+        let box_w = ((ctrl_w - sep_w) * 0.5).max(52.0);
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let r_w = ui.add_sized(
+                Vec2::new(box_w, DesignTokens::CONTROL_HEIGHT),
+                egui::DragValue::new(width_val)
+                    .range(w_range)
+                    .speed(4.0)
+                    .suffix(suffix),
+            );
+            changed |= r_w.changed();
+            ui.allocate_ui_with_layout(
+                Vec2::new(sep_w, DesignTokens::CONTROL_HEIGHT),
+                Layout::centered_and_justified(egui::Direction::LeftToRight),
+                |ui| {
+                    ui.label(RichText::new("×").color(pal.text_muted));
+                },
+            );
+            let r_h = ui.add_sized(
+                Vec2::new(box_w, DesignTokens::CONTROL_HEIGHT),
+                egui::DragValue::new(height_val)
+                    .range(h_range)
+                    .speed(4.0)
+                    .suffix(suffix),
+            );
+            changed |= r_h.changed();
+        });
+    });
+    changed
 }
 
 /// Single-line label that strictly bounds itself to `max_width_pt` and elides overflow with `...`,

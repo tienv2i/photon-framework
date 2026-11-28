@@ -1,10 +1,13 @@
 //! App-local compact modal Settings dialog built directly on [`comp_egui_kit::settings_dialog`],
-//! [`comp_egui_kit::labeled_scrubber`], and aligned `ComboBox` dropdown selections.
+//! [`comp_egui_kit::segmented_control_sized`], [`comp_egui_kit::setting_row`],
+//! [`comp_egui_kit::setting_toggle_row`], [`comp_egui_kit::setting_dimensions_row`], and
+//! [`comp_egui_kit::labeled_scrubber`] using a clean two-column grid.
 
 use comp_egui_kit::{
     AntiAliasingMode, DesignTokens, FONT_SCALE_PCT_MAX, FONT_SCALE_PCT_MIN, FontChoice,
-    ScrubberSpec, ThemeMode, UI_SCALE_PCT_MAX, UI_SCALE_PCT_MIN, active_palette, labeled_scrubber,
-    section_heading, setting_row, settings_dialog,
+    ScrubberSpec, SegmentOption, ThemeMode, UI_SCALE_PCT_MAX, UI_SCALE_PCT_MIN, active_palette,
+    labeled_scrubber, section_heading, segmented_control_sized, setting_dimensions_row,
+    setting_row, setting_toggle_row, settings_dialog,
 };
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use egui::{Align, ComboBox, Context, Layout, Vec2};
@@ -19,26 +22,12 @@ pub struct SettingsRenderOutcome {
     pub io_mode_changed: bool,
 }
 
-const SETTINGS_TABS: [(&str, &str); 3] = [
+const SETTINGS_TABS: [(&str, &str); 4] = [
     ("appearance", "Appearance"),
     ("window", "Window & Startup"),
+    ("quick_actions", "Quick Actions"),
     ("performance", "I/O & Cache"),
 ];
-
-fn startup_fit_label(mode: StartupWindowFitMode) -> &'static str {
-    match mode {
-        StartupWindowFitMode::AutoFit => "AutoFit (Smart)",
-        StartupWindowFitMode::RememberLastSize => "Remember Last Size",
-        StartupWindowFitMode::FixedSize => "Fixed Size",
-    }
-}
-
-fn instance_mode_label(mode: WindowInstanceMode) -> &'static str {
-    match mode {
-        WindowInstanceMode::MultiWindow => "Multi-Window (Parallel)",
-        WindowInstanceMode::SingleWindowReuse => "Reuse Single Window (IPC)",
-    }
-}
 
 fn io_mode_label(mode: IoModeSetting) -> &'static str {
     match mode {
@@ -72,7 +61,7 @@ pub fn render_settings_dialog(
     let dlg_resp = settings_dialog(
         ctx,
         "Settings",
-        410.0,
+        480.0,
         &SETTINGS_TABS,
         &mut tab_idx,
         &mut open,
@@ -81,16 +70,43 @@ pub fn render_settings_dialog(
         |ui, tab| match tab {
             0 => {
                 section_heading(ui, "Appearance");
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 setting_row(ui, "Theme", |ui, ctrl_w| {
-                    ComboBox::from_id_salt("viewer_theme_mode")
-                        .selected_text(prefs.theme_mode.label())
-                        .width(ctrl_w)
-                        .show_ui(ui, |ui| {
-                            for mode in ThemeMode::ALL {
-                                ui.selectable_value(&mut prefs.theme_mode, mode, mode.label());
-                            }
-                        });
+                    let modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
+                    let segs = [
+                        SegmentOption {
+                            id: "theme-dark",
+                            label: "Dark",
+                            icon: None,
+                            tooltip: "Dark studio theme",
+                        },
+                        SegmentOption {
+                            id: "theme-light",
+                            label: "Light",
+                            icon: None,
+                            tooltip: "Light studio theme",
+                        },
+                        SegmentOption {
+                            id: "theme-system",
+                            label: "System",
+                            icon: None,
+                            tooltip: "Follow OS preference",
+                        },
+                    ];
+                    let sel = modes
+                        .iter()
+                        .position(|&m| m == prefs.theme_mode)
+                        .unwrap_or(0);
+                    let out = segmented_control_sized(
+                        ui,
+                        &segs,
+                        sel,
+                        ctrl_w,
+                        DesignTokens::CONTROL_HEIGHT,
+                    );
+                    if let Some(idx) = out.clicked_index {
+                        prefs.theme_mode = modes[idx];
+                    }
                 });
                 setting_row(ui, "Display Font", |ui, ctrl_w| {
                     ComboBox::from_id_salt("viewer_font_choice")
@@ -134,14 +150,40 @@ pub fn render_settings_dialog(
                     });
                 });
                 setting_row(ui, "Anti-Aliasing", |ui, ctrl_w| {
-                    ComboBox::from_id_salt("viewer_aa_mode")
-                        .selected_text(prefs.anti_aliasing.label())
-                        .width(ctrl_w)
-                        .show_ui(ui, |ui| {
-                            for aa in AntiAliasingMode::ALL {
-                                ui.selectable_value(&mut prefs.anti_aliasing, aa, aa.label());
-                            }
-                        });
+                    let segs = [
+                        SegmentOption {
+                            id: "aa-off",
+                            label: "Off",
+                            icon: None,
+                            tooltip: "Crisp pixels without feathering",
+                        },
+                        SegmentOption {
+                            id: "aa-smooth",
+                            label: "Smooth",
+                            icon: None,
+                            tooltip: "Sub-pixel edge feathering",
+                        },
+                        SegmentOption {
+                            id: "aa-msaa",
+                            label: "4x MSAA",
+                            icon: None,
+                            tooltip: "Hardware 4x multisampling (restart)",
+                        },
+                    ];
+                    let sel = AntiAliasingMode::ALL
+                        .iter()
+                        .position(|&a| a == prefs.anti_aliasing)
+                        .unwrap_or(1);
+                    let out = segmented_control_sized(
+                        ui,
+                        &segs,
+                        sel,
+                        ctrl_w,
+                        DesignTokens::CONTROL_HEIGHT,
+                    );
+                    if let Some(idx) = out.clicked_index {
+                        prefs.anti_aliasing = AntiAliasingMode::ALL[idx];
+                    }
                 });
 
                 ui.add_space(6.0);
@@ -183,10 +225,12 @@ pub fn render_settings_dialog(
                 ui.add_space(8.0);
                 section_heading(ui, "Icons & Graphics");
                 ui.add_space(4.0);
-                ui.checkbox(&mut prefs.use_svg_icons, "Use SVG Icons (Lucide vectors)");
-                ui.checkbox(
+                setting_toggle_row(ui, "SVG Icons", &mut prefs.use_svg_icons, "Lucide vectors");
+                setting_toggle_row(
+                    ui,
+                    "GPU Acceleration",
                     &mut prefs.hardware_acceleration,
-                    "Hardware Acceleration (GPU / Glow)",
+                    "Hardware Glow",
                 );
                 ui.label(
                     egui::RichText::new(
@@ -197,43 +241,98 @@ pub fn render_settings_dialog(
                 );
             }
             1 => {
-                section_heading(ui, "Startup & Instances");
-                ui.add_space(4.0);
+                section_heading(ui, "Window & Startup");
+                ui.add_space(6.0);
                 setting_row(ui, "Startup Sizing", |ui, ctrl_w| {
-                    ComboBox::from_id_salt("viewer_startup_fit")
-                        .selected_text(startup_fit_label(config.window.startup_fit))
-                        .width(ctrl_w)
-                        .show_ui(ui, |ui| {
-                            for mode in [
-                                StartupWindowFitMode::AutoFit,
-                                StartupWindowFitMode::RememberLastSize,
-                                StartupWindowFitMode::FixedSize,
-                            ] {
-                                ui.selectable_value(
-                                    &mut config.window.startup_fit,
-                                    mode,
-                                    startup_fit_label(mode),
-                                );
-                            }
-                        });
+                    let modes = [
+                        StartupWindowFitMode::AutoFit,
+                        StartupWindowFitMode::RememberLastSize,
+                        StartupWindowFitMode::FixedSize,
+                    ];
+                    let segs = [
+                        SegmentOption {
+                            id: "fit-auto",
+                            label: "AutoFit",
+                            icon: None,
+                            tooltip: "Smart fit to first opened image",
+                        },
+                        SegmentOption {
+                            id: "fit-last",
+                            label: "Last Size",
+                            icon: None,
+                            tooltip: "Restore last closed window dimensions",
+                        },
+                        SegmentOption {
+                            id: "fit-fixed",
+                            label: "Fixed",
+                            icon: None,
+                            tooltip: "Open at fixed configured size",
+                        },
+                    ];
+                    let sel = modes
+                        .iter()
+                        .position(|&m| m == config.window.startup_fit)
+                        .unwrap_or(0);
+                    let out = segmented_control_sized(
+                        ui,
+                        &segs,
+                        sel,
+                        ctrl_w,
+                        DesignTokens::CONTROL_HEIGHT,
+                    );
+                    if let Some(idx) = out.clicked_index {
+                        config.window.startup_fit = modes[idx];
+                    }
                 });
                 setting_row(ui, "Window Policy", |ui, ctrl_w| {
-                    ComboBox::from_id_salt("viewer_instance_mode")
-                        .selected_text(instance_mode_label(config.window.instance_mode))
-                        .width(ctrl_w)
-                        .show_ui(ui, |ui| {
-                            for mode in [
-                                WindowInstanceMode::MultiWindow,
-                                WindowInstanceMode::SingleWindowReuse,
-                            ] {
-                                ui.selectable_value(
-                                    &mut config.window.instance_mode,
-                                    mode,
-                                    instance_mode_label(mode),
-                                );
-                            }
-                        });
+                    let modes = [
+                        WindowInstanceMode::MultiWindow,
+                        WindowInstanceMode::SingleWindowReuse,
+                    ];
+                    let segs = [
+                        SegmentOption {
+                            id: "win-multi",
+                            label: "Multi-Window",
+                            icon: None,
+                            tooltip: "Open each launch in a parallel window",
+                        },
+                        SegmentOption {
+                            id: "win-reuse",
+                            label: "Reuse Single",
+                            icon: None,
+                            tooltip: "Forward file opens to active window over IPC",
+                        },
+                    ];
+                    let sel = modes
+                        .iter()
+                        .position(|&m| m == config.window.instance_mode)
+                        .unwrap_or(0);
+                    let out = segmented_control_sized(
+                        ui,
+                        &segs,
+                        sel,
+                        ctrl_w,
+                        DesignTokens::CONTROL_HEIGHT,
+                    );
+                    if let Some(idx) = out.clicked_index {
+                        config.window.instance_mode = modes[idx];
+                    }
                 });
+                setting_dimensions_row(
+                    ui,
+                    "Min Window Size",
+                    &mut config.window.min_width_pt,
+                    380..=1920,
+                    &mut config.window.min_height_pt,
+                    300..=1440,
+                    " pt",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Session State",
+                    &mut config.window.remember_ui_state,
+                    "Restore panels & filmstrip",
+                );
 
                 ui.add_space(6.0);
                 let mut pct = f32::from(config.window.max_screen_pct);
@@ -252,15 +351,77 @@ pub fn render_settings_dialog(
                     },
                 );
                 config.window.max_screen_pct = pct.round().clamp(50.0, 96.0) as u8;
+            }
+            2 => {
+                section_heading(ui, "Toolbar Quick Actions");
                 ui.add_space(6.0);
-                ui.checkbox(
-                    &mut config.window.remember_ui_state,
-                    "Save & restore UI state on close (panels, filmstrip & window)",
+                setting_toggle_row(
+                    ui,
+                    "Open Images",
+                    &mut config.quick_actions.show_open,
+                    "Ctrl+O",
+                );
+                setting_toggle_row(ui, "Refresh", &mut config.quick_actions.show_refresh, "F5");
+                setting_toggle_row(
+                    ui,
+                    "Zoom Group",
+                    &mut config.quick_actions.show_zoom,
+                    "+ / - / 100% / Fit",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Flip Controls",
+                    &mut config.quick_actions.show_flip,
+                    "Flip H / V",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Rotate Group",
+                    &mut config.quick_actions.show_rotate,
+                    "Left / Right / Reset",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Reader Modes",
+                    &mut config.quick_actions.show_view_modes,
+                    "Single / Dual / Manhwa",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Filmstrip Toggle",
+                    &mut config.quick_actions.show_filmstrip,
+                    "F",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Color & Light",
+                    &mut config.quick_actions.show_color_adjust,
+                    "A",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Image Inspector",
+                    &mut config.quick_actions.show_inspector,
+                    "I",
+                );
+                setting_toggle_row(
+                    ui,
+                    "Back to Browser",
+                    &mut config.quick_actions.show_back_to_browser,
+                    "Arrow Left",
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Prev, Fullscreen, Next, and Appearance & Settings stay pinned.",
+                    )
+                    .size(DesignTokens::TEXT_CAPTION)
+                    .color(pal.text_muted),
                 );
             }
             _ => {
                 section_heading(ui, "Storage I/O & Filmstrip");
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 setting_row(ui, "I/O Profile", |ui, ctrl_w| {
                     ComboBox::from_id_salt("viewer_io_mode")
                         .selected_text(io_mode_label(config.io.mode))
@@ -276,13 +437,17 @@ pub fn render_settings_dialog(
                             }
                         });
                 });
-                ui.checkbox(
+                setting_toggle_row(
+                    ui,
+                    "Fast Prefetch",
                     &mut config.io.prefetch_enabled,
-                    "Prefetch next neighbor image in Fast mode",
+                    "Preload neighbor in Fast mode",
                 );
-                ui.checkbox(
+                setting_toggle_row(
+                    ui,
+                    "Startup Filmstrip",
                     &mut config.filmstrip.default_visible,
-                    "Show thumbnail filmstrip on startup",
+                    "Show strip when opening folder",
                 );
 
                 ui.add_space(6.0);

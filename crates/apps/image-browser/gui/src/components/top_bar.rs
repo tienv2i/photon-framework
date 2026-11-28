@@ -4,13 +4,13 @@
 //! - Far right: `Fullscreen` & `Settings` (`Ctrl+,`).
 
 use browser_protocol::{
-    BrowserCommand, BrowserSortField, BrowserSortOrder, BrowserState, BrowserThumbSize,
-    BrowserViewMode,
+    BrowserCommand, BrowserQuickActionConfig, BrowserSortField, BrowserSortOrder, BrowserState,
+    BrowserThumbSize, BrowserViewMode,
 };
 use comp_dir_scan::browser::{ThumbSize, step_thumb_size};
 use comp_egui_kit::{
-    Icon, MenubarItemSpec, PopupMenuEntry, PopupMenuItem, active_palette, menubar_row, popup_menu,
-    popup_menu_with_rects, toolbar_icon_button, toolbar_separator_sized,
+    Icon, MenubarItemSpec, PopupMenuEntry, PopupMenuItem, SegmentOption, ThemeMode, active_palette,
+    menubar_row, popup_menu, popup_menu_with_rects, toolbar_icon_button, toolbar_separator_sized,
 };
 use comp_egui_viewport::{SemanticCollector, ViewportSemanticNode};
 use egui::{
@@ -132,11 +132,23 @@ fn group_width(cnt: usize) -> f32 {
     }
 }
 
+fn is_quick_enabled(act: QuickAction, cfg: &BrowserQuickActionConfig) -> bool {
+    match act {
+        QuickAction::OpenFolder => cfg.show_open_folder,
+        QuickAction::Copy => cfg.show_copy,
+        QuickAction::Paste => cfg.show_paste,
+        QuickAction::Rename => cfg.show_rename,
+        QuickAction::Trash => cfg.show_trash,
+        QuickAction::Refresh => cfg.show_refresh,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_top_bar_inner(
     ui: &mut Ui,
     state: &BrowserState,
     prefs: &BrowserUiPrefs,
+    quick_cfg: &BrowserQuickActionConfig,
     active_menu: &mut Option<BrowserMenuKind>,
     overflow_open: &mut bool,
     semantics: &mut SemanticCollector,
@@ -152,22 +164,28 @@ fn render_top_bar_inner(
     let menu_est_w = 240.0_f32;
     let right_w = TOOLBAR_BTN_SIZE;
 
+    let enabled_demotion: Vec<QuickAction> = QUICK_DEMOTION_ORDER
+        .iter()
+        .copied()
+        .filter(|a| is_quick_enabled(*a, quick_cfg))
+        .collect();
     let mut demoted_count = 0usize;
     let avail_for_quick = (row_w - menu_est_w - right_w - 24.0).max(0.0);
-    for k in 0..=QUICK_DEMOTION_ORDER.len() {
-        let hidden = &QUICK_DEMOTION_ORDER[..k];
-        let g0 = usize::from(!hidden.contains(&QuickAction::OpenFolder));
+    for k in 0..=enabled_demotion.len() {
+        let hidden = &enabled_demotion[..k];
+        let is_vis = |act: QuickAction| is_quick_enabled(act, quick_cfg) && !hidden.contains(&act);
+        let g0 = usize::from(is_vis(QuickAction::OpenFolder));
         let g1 = [QuickAction::Copy, QuickAction::Paste]
             .iter()
-            .filter(|a| !hidden.contains(a))
+            .filter(|a| is_vis(**a))
             .count();
         let g2 = [QuickAction::Rename, QuickAction::Trash]
             .iter()
-            .filter(|a| !hidden.contains(a))
+            .filter(|a| is_vis(**a))
             .count();
         let g3 = [QuickAction::Refresh]
             .iter()
-            .filter(|a| !hidden.contains(a))
+            .filter(|a| is_vis(**a))
             .count();
         let groups_present =
             usize::from(g0 > 0) + usize::from(g1 > 0) + usize::from(g2 > 0) + usize::from(g3 > 0);
@@ -185,7 +203,7 @@ fn render_top_bar_inner(
         demoted_count = k;
     }
 
-    let hidden = &QUICK_DEMOTION_ORDER[..demoted_count];
+    let hidden = &enabled_demotion[..demoted_count];
     *overflow_actions = hidden.to_vec();
     if hidden.is_empty() {
         *overflow_open = false;
@@ -251,19 +269,19 @@ fn render_top_bar_inner(
 
         let g0: Vec<QuickAction> = [QuickAction::OpenFolder]
             .into_iter()
-            .filter(|a| !hidden.contains(a))
+            .filter(|a| is_quick_enabled(*a, quick_cfg) && !hidden.contains(a))
             .collect();
         let g1: Vec<QuickAction> = [QuickAction::Copy, QuickAction::Paste]
             .into_iter()
-            .filter(|a| !hidden.contains(a))
+            .filter(|a| is_quick_enabled(*a, quick_cfg) && !hidden.contains(a))
             .collect();
         let g2: Vec<QuickAction> = [QuickAction::Rename, QuickAction::Trash]
             .into_iter()
-            .filter(|a| !hidden.contains(a))
+            .filter(|a| is_quick_enabled(*a, quick_cfg) && !hidden.contains(a))
             .collect();
         let g3: Vec<QuickAction> = [QuickAction::Refresh]
             .into_iter()
-            .filter(|a| !hidden.contains(a))
+            .filter(|a| is_quick_enabled(*a, quick_cfg) && !hidden.contains(a))
             .collect();
 
         ui.spacing_mut().item_spacing.x = TOOLBAR_GAP;
@@ -329,7 +347,7 @@ fn render_top_bar_inner(
             Icon::Settings,
             ws_active,
             true,
-            "Workspace & Settings",
+            "Appearance & Settings",
             TOOLBAR_BTN_SIZE,
         );
         *workspace_anchor = Some(Pos2::new(
@@ -347,7 +365,7 @@ fn render_top_bar_inner(
         semantics.record_response(
             "btn-settings",
             "button",
-            "Workspace & Settings",
+            "Appearance & Settings",
             &settings_r,
             ws_active,
             None,
@@ -361,6 +379,7 @@ pub fn render_top_bar(
     ctx: &Context,
     state: &BrowserState,
     prefs: &BrowserUiPrefs,
+    quick_cfg: &BrowserQuickActionConfig,
     filter_bar_open: bool,
     fullscreen: bool,
     active_menu: &mut Option<BrowserMenuKind>,
@@ -390,6 +409,7 @@ pub fn render_top_bar(
                     ui,
                     state,
                     prefs,
+                    quick_cfg,
                     active_menu,
                     overflow_open,
                     semantics,
@@ -434,6 +454,7 @@ pub fn render_top_bar(
                                 ui,
                                 state,
                                 prefs,
+                                quick_cfg,
                                 active_menu,
                                 overflow_open,
                                 semantics,
@@ -539,11 +560,36 @@ pub fn render_top_bar(
         }
     }
 
-    // Workspace & Settings Dropdown Menu (far right `Workspace & Settings` gear button)
+    // Appearance & Settings Dropdown Menu (far right `Appearance & Settings` gear button)
     if *active_menu == Some(BrowserMenuKind::Workspace)
         && let Some(anchor) = workspace_anchor
     {
         let menu_triggered_in_bar = *active_menu != prev_menu_before_bar;
+        let theme_modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
+        let theme_segs = [
+            SegmentOption {
+                id: "ws-theme-dark",
+                label: "Dark",
+                icon: None,
+                tooltip: "Switch to Dark theme",
+            },
+            SegmentOption {
+                id: "ws-theme-light",
+                label: "Light",
+                icon: None,
+                tooltip: "Switch to Light theme",
+            },
+            SegmentOption {
+                id: "ws-theme-system",
+                label: "System",
+                icon: None,
+                tooltip: "Follow OS theme",
+            },
+        ];
+        let theme_sel = theme_modes
+            .iter()
+            .position(|&m| m == prefs.theme_mode)
+            .unwrap_or(0);
         let ws_specs: [(&'static str, &'static str, &'static str, Icon, bool); 6] = [
             (
                 "ws-panel-qa",
@@ -595,6 +641,11 @@ pub fn render_top_bar(
             })
         };
         let entries = [
+            PopupMenuEntry::Segmented {
+                items: &theme_segs,
+                selected: theme_sel,
+            },
+            PopupMenuEntry::Separator,
             ws_item(0),
             ws_item(1),
             ws_item(2),
@@ -619,11 +670,29 @@ pub fn render_top_bar(
                     visible: true,
                     value: None,
                 });
+            } else if let Some((s_idx, seg)) = theme_segs
+                .iter()
+                .enumerate()
+                .find(|(_, s)| s.id == id.as_str())
+            {
+                semantics.push(ViewportSemanticNode {
+                    id: id.clone(),
+                    role: "menuitem".to_owned(),
+                    label: seg.label.to_owned(),
+                    rect: Some(*rect),
+                    enabled: true,
+                    selected: s_idx == theme_sel,
+                    visible: true,
+                    value: None,
+                });
             }
         }
         if let Some(clicked_id) = ws_out.clicked_id {
             *active_menu = None;
             match clicked_id.as_str() {
+                "ws-theme-dark" => intents.push(BrowserUiIntent::SetThemeMode(ThemeMode::Dark)),
+                "ws-theme-light" => intents.push(BrowserUiIntent::SetThemeMode(ThemeMode::Light)),
+                "ws-theme-system" => intents.push(BrowserUiIntent::SetThemeMode(ThemeMode::System)),
                 "ws-panel-qa" => intents.push(BrowserUiIntent::ToggleQuickAccessPanel),
                 "ws-panel-explorer" => intents.push(BrowserUiIntent::ToggleExplorerPanel),
                 "ws-panel-preview" => intents.push(BrowserUiIntent::TogglePreviewPanel),

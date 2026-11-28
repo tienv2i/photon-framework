@@ -72,6 +72,7 @@ pub enum BrowserUiIntent {
     ToggleInfoPanel,
     ResetLayoutRequested,
     ToggleFullscreen,
+    SetThemeMode(comp_egui_kit::ThemeMode),
     OpenSettings,
     OpenShortcuts,
     SelectAllRequested,
