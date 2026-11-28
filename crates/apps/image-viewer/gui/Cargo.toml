@@ -1,0 +1,26 @@
+[package]
+name = "viewer-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "photon-image-viewer"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+comp-egui-viewport = { workspace = true }
+comp-image = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+fw-observe = { workspace = true, features = ["router"] }
+fw-protocol = { workspace = true }
+fw-runtime = { workspace = true }
+fw-storage = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+viewer-core = { workspace = true }
+viewer-host = { workspace = true }
+viewer-protocol = { workspace = true }
