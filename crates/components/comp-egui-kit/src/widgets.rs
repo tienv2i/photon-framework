@@ -418,14 +418,103 @@ pub fn section_heading(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).strong().color(pal.text_secondary));
 }
 
+/// Single-line label that strictly bounds itself to `max_width_pt` and elides overflow with `...`,
+/// preventing horizontal collisions inside dense multi-column or key/value rows.
+pub fn truncated_label(
+    ui: &mut Ui,
+    text: impl Into<egui::WidgetText>,
+    max_width_pt: f32,
+) -> Response {
+    let widget_text = text.into();
+    let max_w = max_width_pt.max(8.0);
+    let full_str = widget_text.text().to_owned();
+    let line_h = ui.text_style_height(&TextStyle::Body).max(16.0);
+    let gal = widget_text.clone().into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Body,
+    );
+    let truncated = gal.size().x > max_w - 0.5;
+    let out = ui
+        .allocate_ui_with_layout(
+            Vec2::new(max_w, line_h.max(gal.size().y)),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_max_width(max_w);
+                ui.add(egui::Label::new(widget_text).truncate())
+            },
+        )
+        .inner;
+    if truncated {
+        out.on_hover_text(full_str)
+    } else {
+        out
+    }
+}
+
 pub fn key_value_row(ui: &mut Ui, key: &str, value: &str) {
     let pal = active_palette(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(key).color(pal.text_muted));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(value).color(pal.text_primary));
-        });
-    });
+    let row_w = ui.available_width().max(1.0);
+    let gap = ui.spacing().item_spacing.x.max(8.0);
+    let body_font = TextStyle::Body.resolve(ui.style());
+    let key_galley = ui
+        .painter()
+        .layout_no_wrap(key.to_owned(), body_font.clone(), pal.text_muted);
+    let val_galley = ui
+        .painter()
+        .layout_no_wrap(value.to_owned(), body_font, pal.text_primary);
+    let line_h = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(key_galley.size().y)
+        .max(val_galley.size().y);
+
+    let max_key_w = (row_w * 0.48).max(40.0).min((row_w - gap - 24.0).max(20.0));
+    let key_w = key_galley.size().x.min(max_key_w);
+    let val_max_w = (row_w - key_w - gap).max(16.0);
+    let key_elided = key_galley.size().x > key_w + 0.5;
+    let val_elided = val_galley.size().x > val_max_w - 0.5;
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_w, line_h),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            let key_resp = ui
+                .allocate_ui_with_layout(
+                    Vec2::new(key_w, line_h),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_max_width(key_w);
+                        ui.add(
+                            egui::Label::new(RichText::new(key).color(pal.text_muted)).truncate(),
+                        )
+                    },
+                )
+                .inner;
+            if key_elided {
+                let _ = key_resp.on_hover_text(key);
+            }
+
+            let val_resp = ui
+                .allocate_ui_with_layout(
+                    Vec2::new(val_max_w, line_h),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        ui.set_max_width(val_max_w);
+                        ui.add(
+                            egui::Label::new(RichText::new(value).color(pal.text_primary))
+                                .truncate(),
+                        )
+                    },
+                )
+                .inner;
+            if val_elided {
+                let _ = val_resp.on_hover_text(value);
+            }
+        },
+    );
 }
 
 pub fn status_banner(ui: &mut Ui, rect: Rect, title: &str, detail: Option<&str>, kind: BannerKind) {
@@ -617,6 +706,19 @@ mod tests {
             toolbar_separator(ui);
             section_heading(ui, "Metadata");
             key_value_row(ui, "Size", "320x240");
+            ui.allocate_ui(Vec2::new(220.0, 28.0), |ui| {
+                key_value_row(
+                    ui,
+                    "File",
+                    "extremely_long_filename_that_must_truncate_without_overlapping_the_key_column_2026_11_28.png",
+                );
+            });
+            let trunc = truncated_label(
+                ui,
+                "Another long single-line status string that must elide cleanly",
+                120.0,
+            );
+            assert!(trunc.rect.width() <= 121.0);
             let mut exposure = 0.0_f32;
             let sr = labeled_scrubber(
                 ui,

@@ -8,6 +8,7 @@ use egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2};
 pub enum Icon {
     ImageFile,
     FolderOpen,
+    Refresh,
     ChevronLeft,
     ChevronRight,
     ChevronUp,
@@ -580,6 +581,24 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 ],
                 stroke,
             );
+        }
+        Icon::Refresh => {
+            let radius = side * 0.31;
+            let steps = 18;
+            let start_ang = -std::f32::consts::FRAC_PI_4;
+            let sweep = std::f32::consts::PI * 1.55;
+            let mut pts = Vec::with_capacity(steps + 1);
+            for idx in 0..=steps {
+                let ang = start_ang - sweep * (idx as f32 / steps as f32);
+                pts.push(c + Vec2::new(ang.cos(), ang.sin()) * radius);
+            }
+            for win in pts.windows(2) {
+                painter.line_segment([win[0], win[1]], stroke);
+            }
+            let tip = pts[0];
+            let arr = side * 0.16;
+            painter.line_segment([tip, tip + Vec2::new(-arr, -arr * 0.25)], stroke);
+            painter.line_segment([tip, tip + Vec2::new(arr * 0.2, -arr)], stroke);
         }
         Icon::Close => {
             let d = side * 0.24;

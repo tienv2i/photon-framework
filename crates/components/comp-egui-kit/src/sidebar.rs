@@ -182,21 +182,21 @@ pub fn sidebar_container(
     default_width_pt: f32,
     add_panels: impl FnOnce(&mut Ui),
 ) -> Response {
-    let pal = active_palette(ui.ctx());
     let frame = Frame::NONE
-        .fill(pal.bg_app)
+        .fill(egui::Color32::TRANSPARENT)
         .inner_margin(Margin {
             left: 8,
             right: 8,
             top: top_inset_pt.round().max(0.0) as i8,
             bottom: bottom_inset_pt.round().max(0.0) as i8,
         })
-        .stroke(Stroke::new(1.0, pal.border));
+        .stroke(Stroke::NONE);
 
     let resp = egui::Panel::right(id_salt)
         .default_size(default_width_pt)
         .size_range(235.0..=400.0)
         .frame(frame)
+        .show_separator_line(false)
         .show(ui, |ui| {
             ScrollArea::vertical()
                 .id_salt(("photon_sidebar_scroll", id_salt))

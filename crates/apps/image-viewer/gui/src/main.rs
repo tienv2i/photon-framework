@@ -8,6 +8,7 @@ mod components;
 mod thumbnail_coordinator;
 mod thumbnail_textures;
 mod ui_prefs;
+mod window_focus;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -227,6 +228,8 @@ struct ViewerEguiApp {
     is_fullscreen: bool,
     focus_seq: Arc<AtomicU64>,
     handled_focus_seq: u64,
+    pending_activation_token: window_focus::PendingActivationTokenSlot,
+    focus_helper: window_focus::WindowFocusHelper,
     last_monitor_saved: bool,
     startup_fit_attempts: u8,
     startup_fit_done: bool,
@@ -311,6 +314,23 @@ impl ViewerEguiApp {
                     let _ =
                         self.open_folder_dialog
                             .pick_folder(ctx, "Open Image Folder", start_dir);
+                }
+                ViewerUiIntent::RefreshRequested => {
+                    let st_snap = self.state_rx.borrow().clone();
+                    self.tex_cache.clear();
+                    self.reader_tex_cache.clear();
+                    self.tiled_pool.clear();
+                    self.thumb_coord.clear_ram_cache();
+                    self.thumb_textures.clear();
+                    if let Some(cur) = st_snap.current_path.clone() {
+                        self.submit_command(ViewerCommand::Open { path: cur });
+                        self.set_notice("Refreshed");
+                    } else if !st_snap.playlist.is_empty() {
+                        self.submit_command(ViewerCommand::OpenFiles {
+                            paths: st_snap.playlist.clone(),
+                        });
+                        self.set_notice("Refreshed");
+                    }
                 }
                 ViewerUiIntent::OpenWithDialogRequested => {
                     if let Some(p) = self.context_or_active_path() {
@@ -767,15 +787,17 @@ impl ViewerEguiApp {
         self.pending_screenshots = still_waiting;
     }
 
-    fn service_focus_request(&mut self, ctx: &egui::Context) {
+    fn service_focus_request(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        self.focus_helper.sync_attention_state(ctx);
         let seq = self.focus_seq.load(Ordering::Acquire);
         if seq != self.handled_focus_seq {
             self.handled_focus_seq = seq;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-            ctx.request_repaint();
+            let token = self
+                .pending_activation_token
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            self.focus_helper.restore_and_focus(ctx, frame, token);
         }
     }
 }
@@ -787,8 +809,8 @@ impl eframe::App for ViewerEguiApp {
         }
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.service_focus_request(ctx);
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.service_focus_request(ctx, frame);
         if *self.quit_rx.borrow() && !self.close_sent {
             self.close_sent = true;
             self.thumb_coord.shutdown();
@@ -802,10 +824,10 @@ impl eframe::App for ViewerEguiApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ui_t0 = Instant::now();
         let ctx = ui.ctx().clone();
-        self.service_focus_request(&ctx);
+        self.service_focus_request(&ctx, frame);
         if ctx.input(|i| i.viewport().close_requested()) {
             self.thumb_coord.shutdown();
             let _ = self.quit_tx.send(true);
@@ -1002,6 +1024,8 @@ impl eframe::App for ViewerEguiApp {
                     || (input.modifiers.command && input.key_pressed(Key::R))
                 {
                     intents.push(ViewerUiIntent::Domain(ViewerCommand::RotateRight));
+                } else if input.key_pressed(Key::F5) {
+                    intents.push(ViewerUiIntent::RefreshRequested);
                 } else if input.key_pressed(Key::F11) {
                     intents.push(ViewerUiIntent::ToggleFullscreen);
                 } else if input.key_pressed(Key::H) && !input.modifiers.command {
@@ -1117,7 +1141,7 @@ impl eframe::App for ViewerEguiApp {
                     ],
                     max_screen_fraction: f32::from(self.config.window.max_screen_pct) / 100.0,
                     min_window_pt: [
-                        (self.config.window.min_width_pt.max(656)) as f32,
+                        (self.config.window.min_width_pt.max(680)) as f32,
                         (self.config.window.min_height_pt.max(440)) as f32,
                     ],
                 });
@@ -1185,7 +1209,14 @@ impl eframe::App for ViewerEguiApp {
             ),
             screen_rect.right_bottom(),
         );
-        let ptr_pos = ctx.input(|i| i.pointer.latest_pos().or(i.pointer.hover_pos()));
+        let ptr_pos = ctx.input(|i| {
+            i.pointer.hover_pos().or_else(|| {
+                i.pointer
+                    .any_down()
+                    .then(|| i.pointer.interact_pos())
+                    .flatten()
+            })
+        });
         let top_hovered =
             ptr_pos.is_some_and(|p| top_zone.expand2(egui::vec2(0.0, 4.0)).contains(p));
         let bottom_hovered =
@@ -1251,11 +1282,25 @@ impl eframe::App for ViewerEguiApp {
             if !active_panel_ids.is_empty() {
                 let ordered_ids: Vec<&'static str> =
                     self.sidebar_dock.ordered_visible_ids(&active_panel_ids);
-                let top_inset = DesignTokens::TOOLBAR_HEIGHT + 8.0;
+                let top_bar_factor = ctx.animate_bool_with_time(
+                    egui::Id::unique("viewer_sidebar_top_shift"),
+                    self.last_top_bar_visible,
+                    0.12,
+                );
+                let bottom_bar_factor = if self.prefs.show_filmstrip {
+                    0.0
+                } else {
+                    ctx.animate_bool_with_time(
+                        egui::Id::unique("viewer_sidebar_bot_shift"),
+                        self.last_bottom_bar_visible,
+                        0.12,
+                    )
+                };
+                let top_inset = 8.0 + top_bar_factor * DesignTokens::TOOLBAR_HEIGHT;
                 let bot_inset = if self.prefs.show_filmstrip {
                     8.0
                 } else {
-                    DesignTokens::STATUSBAR_HEIGHT + 8.0
+                    8.0 + bottom_bar_factor * DesignTokens::STATUSBAR_HEIGHT
                 };
                 let io_diag = self.io_gate.diagnostics();
                 let ptr_drop_pos =
@@ -1537,6 +1582,11 @@ impl eframe::App for ViewerEguiApp {
                 || self.reader_options_open
                 || any_dialog_open;
             let bottom_visible = self.prefs.show_filmstrip || !img_overlaps_bot || bottom_hovered;
+            if top_visible != self.last_top_bar_visible
+                || bottom_visible != self.last_bottom_bar_visible
+            {
+                ctx.request_repaint();
+            }
             self.last_top_bar_visible = top_visible;
             self.last_bottom_bar_visible = bottom_visible;
 
@@ -1999,6 +2049,10 @@ impl eframe::App for ViewerEguiApp {
         }
     }
 
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.extreme_bg_color.to_normalized_gamma_f32()
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.thumb_coord.shutdown();
         self.thumb_textures.clear();
@@ -2072,9 +2126,17 @@ fn main() -> ExitCode {
     });
 
     let focus_seq = Arc::new(AtomicU64::new(0));
+    let pending_activation_token: window_focus::PendingActivationTokenSlot =
+        Arc::new(Mutex::new(None));
     let focus_seq_hook = focus_seq.clone();
+    let token_slot_hook = pending_activation_token.clone();
     let wake_on_focus = wake_fn.clone();
-    let focus_hook: WindowFocusHook = Arc::new(move || {
+    let focus_hook: WindowFocusHook = Arc::new(move |token| {
+        if let Some(tok) = token.filter(|t| !t.trim().is_empty())
+            && let Ok(mut guard) = token_slot_hook.lock()
+        {
+            *guard = Some(tok);
+        }
         focus_seq_hook.fetch_add(1, Ordering::Release);
         wake_on_focus();
     });
@@ -2230,14 +2292,14 @@ fn main() -> ExitCode {
                     ],
                     max_screen_fraction: f32::from(app_config.window.max_screen_pct) / 100.0,
                     min_window_pt: [
-                        (app_config.window.min_width_pt.max(656)) as f32,
+                        (app_config.window.min_width_pt.max(680)) as f32,
                         (app_config.window.min_height_pt.max(440)) as f32,
                     ],
                 });
                 (fit.target_window_pt[0], fit.target_window_pt[1])
             } else {
                 (
-                    (app_config.window.min_width_pt.max(656)) as f32,
+                    (app_config.window.min_width_pt.max(680)) as f32,
                     (app_config.window.min_height_pt.max(440)) as f32,
                 )
             }
@@ -2362,6 +2424,8 @@ fn main() -> ExitCode {
                 is_fullscreen: false,
                 focus_seq,
                 handled_focus_seq: 0,
+                pending_activation_token,
+                focus_helper: window_focus::WindowFocusHelper::new(),
                 last_monitor_saved: false,
                 startup_fit_attempts: 0,
                 startup_fit_done: false,

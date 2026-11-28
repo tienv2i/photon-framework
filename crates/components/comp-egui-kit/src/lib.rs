@@ -41,5 +41,5 @@ pub use theme::{DesignTokens, PaletteTokens, ThemeController, ThemeMode, active_
 pub use widgets::{
     BannerKind, ButtonVariant, ScrubberSpec, button, edge_nav_button, icon_button, key_value_row,
     labeled_scrubber, paint_modal_lock_scrim, section_heading, status_banner, toolbar_icon_button,
-    toolbar_separator, toolbar_separator_sized,
+    toolbar_separator, toolbar_separator_sized, truncated_label,
 };

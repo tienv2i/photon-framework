@@ -229,6 +229,9 @@ pub fn resolve_gui_launch_decision(
             Ok(GuiLaunchDecision::StartNewWindow("default".to_owned()))
         }
         WindowInstanceMode::MultiWindow => {
+            // Temporarily disabled: allow opening the same image freely in as many
+            // parallel windows as desired instead of focusing the existing window.
+            const PREVENT_DUPLICATE_IMAGE_WINDOWS: bool = false;
             let mut first_free: Option<String> = None;
             let slots = std::iter::once("default".to_owned())
                 .chain((2..=64u32).map(|slot| format!("win-{slot}")));
@@ -236,7 +239,8 @@ pub fn resolve_gui_launch_decision(
                 let (_, cand_paths) =
                     resolve_viewer_identity(req.profile, req.sandbox_dir.clone(), Some(&slot))?;
                 if cand_paths.socket_path.exists() && is_socket_alive(&cand_paths.socket_path) {
-                    if let Some(target) = &target_norm
+                    if PREVENT_DUPLICATE_IMAGE_WINDOWS
+                        && let Some(target) = &target_norm
                         && query_instance_current_path(rt_handle, &cand_paths.socket_path)
                             .as_deref()
                             == Some(target.as_path())
@@ -248,7 +252,7 @@ pub fn resolve_gui_launch_decision(
                 }
                 if first_free.is_none() {
                     first_free = Some(slot);
-                    if target_norm.is_none() {
+                    if !PREVENT_DUPLICATE_IMAGE_WINDOWS || target_norm.is_none() {
                         break;
                     }
                 }
@@ -290,12 +294,27 @@ fn query_instance_current_path(
     }
 }
 
+fn read_activation_token_from_env() -> Option<String> {
+    for var in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
 fn send_focus_window(rt_handle: &tokio::runtime::Handle, socket_path: &Path) -> bool {
-    let env = Envelope::new(
-        format!("focus-{}", now_ms()),
-        ClientKind::Cli,
-        ViewerCommand::FocusWindow,
-    );
+    let activation_token = read_activation_token_from_env();
+    let cmd = match activation_token {
+        Some(token) => ViewerCommand::ActivateWindow {
+            activation_token: Some(token),
+        },
+        None => ViewerCommand::FocusWindow,
+    };
+    let env = Envelope::new(format!("focus-{}", now_ms()), ClientKind::Cli, cmd);
     let req: IpcRequest<ViewerCommand, ViewerQuery> = IpcRequest::Dispatch { envelope: env };
     let resp: Result<IpcResponse<ViewerEvent>, String> = rt_handle.block_on(send_once_timeout(
         socket_path,

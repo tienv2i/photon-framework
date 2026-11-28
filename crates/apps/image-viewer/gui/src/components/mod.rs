@@ -19,6 +19,7 @@ use viewer_protocol::ViewerCommand;
 pub enum ViewerUiIntent {
     OpenDialogRequested,
     OpenFolderDialogRequested,
+    RefreshRequested,
     OpenWithDialogRequested,
     CopyImageContentRequested,
     CopyPathRequested,

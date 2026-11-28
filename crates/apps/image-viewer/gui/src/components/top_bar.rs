@@ -25,6 +25,7 @@ const TOOLBAR_SEP_H: f32 = 16.0;
 pub enum ToolbarAction {
     Open,
     OpenFolder,
+    Refresh,
     ZoomIn,
     ZoomOut,
     ActualSize,
@@ -48,8 +49,9 @@ pub enum ToolbarAction {
 }
 
 // Progressive 1-by-1 demotion order (`Prev`, `Fullscreen`, `Next` NEVER enter overflow!).
-const DEMOTION_ORDER: [ToolbarAction; 19] = [
+const DEMOTION_ORDER: [ToolbarAction; 20] = [
     ToolbarAction::ReaderOptions,
+    ToolbarAction::Refresh,
     ToolbarAction::OpenFolder,
     ToolbarAction::FlipV,
     ToolbarAction::FlipH,
@@ -70,7 +72,11 @@ const DEMOTION_ORDER: [ToolbarAction; 19] = [
     ToolbarAction::Settings,
 ];
 
-const LEFT_GROUP: [ToolbarAction; 2] = [ToolbarAction::Open, ToolbarAction::OpenFolder];
+const LEFT_GROUP: [ToolbarAction; 3] = [
+    ToolbarAction::Open,
+    ToolbarAction::OpenFolder,
+    ToolbarAction::Refresh,
+];
 const ZOOM_GROUP: [ToolbarAction; 4] = [
     ToolbarAction::ZoomIn,
     ToolbarAction::ZoomOut,
@@ -232,6 +238,15 @@ fn describe_action(
             icon: Icon::FolderOpen,
             active: false,
             enabled: !dialog_open,
+            value: None,
+        },
+        ToolbarAction::Refresh => ActionMeta {
+            semantic_id: "btn-refresh",
+            label: "Refresh",
+            shortcut: "F5",
+            icon: Icon::Refresh,
+            active: false,
+            enabled: !dialog_open && (state.current_path.is_some() || has_playlist),
             value: None,
         },
         ToolbarAction::ZoomIn => ActionMeta {
@@ -453,6 +468,7 @@ fn emit_intent(
     match act {
         ToolbarAction::Open => intents.push(ViewerUiIntent::OpenDialogRequested),
         ToolbarAction::OpenFolder => intents.push(ViewerUiIntent::OpenFolderDialogRequested),
+        ToolbarAction::Refresh => intents.push(ViewerUiIntent::RefreshRequested),
         ToolbarAction::ZoomIn => intents.push(ViewerUiIntent::Domain(make_zoom(1.25))),
         ToolbarAction::ZoomOut => intents.push(ViewerUiIntent::Domain(make_zoom(0.8))),
         ToolbarAction::ActualSize => {
@@ -855,8 +871,8 @@ mod tests {
 
     #[test]
     fn default_startup_width_has_zero_toolbar_overflow() {
-        // Default AutoFit startup floor is 656 pt (`row_width = 636 pt`)
-        assert_eq!(resolve_toolbar_overflow_count(636.0), 0);
+        // Default AutoFit startup floor is 680 pt (`row_width = 660 pt`)
+        assert_eq!(resolve_toolbar_overflow_count(660.0), 0);
     }
 
     #[test]

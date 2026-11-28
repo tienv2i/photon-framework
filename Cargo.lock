@@ -3876,6 +3876,7 @@ dependencies = [
  "fw-protocol",
  "fw-runtime",
  "fw-storage",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tokio",
@@ -3883,6 +3884,8 @@ dependencies = [
  "viewer-core",
  "viewer-host",
  "viewer-protocol",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

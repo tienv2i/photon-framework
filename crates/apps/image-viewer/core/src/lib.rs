@@ -336,7 +336,7 @@ pub enum ViewerCustomMsg {
 }
 
 pub type ContentSettledHook = Arc<dyn Fn(u64, Option<&ProtocolError>) + Send + Sync>;
-pub type WindowFocusHook = Arc<dyn Fn() + Send + Sync>;
+pub type WindowFocusHook = Arc<dyn Fn(Option<String>) + Send + Sync>;
 pub type RepaintHook = Arc<dyn Fn() + Send + Sync>;
 pub type FilmstripDiagnosticsSlot = Arc<RwLock<FilmstripDiagnostics>>;
 pub type ViewportDiagnosticsSlot = Arc<RwLock<ViewportDiagnostics>>;
@@ -1375,7 +1375,7 @@ impl AppCore for ViewerCore {
                 self.state.revision += 1;
                 CommandResponse::completed(envelope.id, self.state.revision)
             }
-            ViewerCommand::FocusWindow => {
+            ViewerCommand::FocusWindow | ViewerCommand::ActivateWindow { .. } => {
                 CommandResponse::completed(envelope.id, self.state.revision)
             }
         }
@@ -1439,13 +1439,23 @@ impl AppCore for ViewerCore {
         response: &CommandResponse,
         ctx: &RuntimeContext<Self>,
     ) {
-        if matches!(envelope.command, ViewerCommand::FocusWindow)
+        let focus_req = match &envelope.command {
+            ViewerCommand::FocusWindow => Some(None),
+            ViewerCommand::ActivateWindow { activation_token } => Some(activation_token.clone()),
+            _ => None,
+        };
+        if let Some(token) = focus_req
             && response.ok
             && let Some(hook) = &self.focus_hook
         {
-            hook();
+            hook(token);
         }
-        if response.ok && !matches!(envelope.command, ViewerCommand::FocusWindow) {
+        if response.ok
+            && !matches!(
+                envelope.command,
+                ViewerCommand::FocusWindow | ViewerCommand::ActivateWindow { .. }
+            )
+        {
             ctx.emit_event(ViewerEvent::StateChanged {
                 revision: self.state.revision,
                 current_index: self.state.current_index,

@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use comp_egui_kit::{
-    BannerKind, DesignTokens, active_palette, edge_nav_button, paint_drop_overlay, status_banner,
+    BannerKind, active_palette, edge_nav_button, paint_drop_overlay, status_banner,
 };
 use comp_egui_viewport::{
     EDGE_NAV_ZONE_WIDTH, GenerationTextureCache, ManhwaFitKind, OVERVIEW_TEXTURE_OPTIONS,
@@ -199,8 +199,6 @@ pub fn render_canvas_stage(
                 tex_cache.clear();
                 tiled_pool.clear();
                 let (canvas_rect, resp) = ui.allocate_exact_size(avail, Sense::hover());
-                let fit_rect =
-                    compute_safe_fit_rect(canvas_rect, fit_top_inset_pt, fit_bottom_inset_pt);
 
                 if !block_canvas_pointer && resp.hovered() {
                     let (ctrl_held, scroll_y) =
@@ -242,10 +240,10 @@ pub fn render_canvas_stage(
                 let mut visible_demanded: Vec<u64> = Vec::new();
                 let mut center_vis_idx: Option<usize> = None;
                 let mut manhwa_context_req: Option<(Pos2, String, u64)> = None;
-                let mut any_visible_under_bars = false;
+                let mut manhwa_vis_bounds: Option<Rect> = None;
 
-                let top_pad = DesignTokens::TOOLBAR_HEIGHT + 4.0;
-                let bot_pad = DesignTokens::STATUSBAR_HEIGHT + 4.0;
+                let top_pad = fit_top_inset_pt + 2.0;
+                let bot_pad = fit_bottom_inset_pt + 2.0;
 
                 ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_rect), |ui| {
                     ScrollArea::vertical()
@@ -262,8 +260,13 @@ pub fn render_canvas_stage(
                                 && let Some(slot) = slots.get(target_idx)
                             {
                                 let x0 = strip_rect.center().x - slot.width * 0.5;
+                                let top_y = if target_idx == 0 {
+                                    strip_rect.top()
+                                } else {
+                                    strip_rect.top() + top_pad + slot.y_top
+                                };
                                 let target_r = Rect::from_min_size(
-                                    Pos2::new(x0, strip_rect.top() + top_pad + slot.y_top),
+                                    Pos2::new(x0, top_y),
                                     Vec2::new(slot.width, slot.height),
                                 );
                                 ui.scroll_to_rect(target_r, Some(Align::TOP));
@@ -302,11 +305,13 @@ pub fn render_canvas_stage(
                                     Pos2::new(x0, strip_rect.top() + top_pad + slot.y_top),
                                     Vec2::new(slot.width, slot.height),
                                 );
-                                let screen_page_rect = page_rect.translate(Vec2::new(0.0, -viewport.min.y));
-                                if screen_page_rect.top() <= fit_rect.top() + 2.0
-                                    || screen_page_rect.bottom() >= fit_rect.bottom() - 2.0
-                                {
-                                    any_visible_under_bars = true;
+                                // `page_rect` inside ScrollArea is already in screen coordinates.
+                                let clipped_page = page_rect.intersect(canvas_rect);
+                                if clipped_page.is_positive() {
+                                    manhwa_vis_bounds = Some(match manhwa_vis_bounds {
+                                        Some(acc) => acc.union(clipped_page),
+                                        None => clipped_page,
+                                    });
                                 }
 
                                 let page_id = ui.make_persistent_id(("manhwa_page", item_id));
@@ -393,9 +398,7 @@ pub fn render_canvas_stage(
                         target_item_id: Some(tid),
                     });
                 }
-                if any_visible_under_bars {
-                    active_image_rect = Some(canvas_rect);
-                }
+                active_image_rect = manhwa_vis_bounds;
                 if let Some(af) = active_frame {
                     diagnostics.image_width = af.image.width;
                     diagnostics.image_height = af.image.height;

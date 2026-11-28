@@ -136,6 +136,7 @@ def main() -> None:
         for req in (
             "viewer-toolbar",
             "btn-open",
+            "btn-refresh",
             "btn-prev",
             "btn-fullscreen",
             "btn-next",
@@ -156,6 +157,7 @@ def main() -> None:
             assert req in nodes and nodes[req]["visible"], f"missing/hidden {req} in {list(nodes)}"
         assert nodes["viewer-toolbar"]["value"] == "overflow=0", nodes["viewer-toolbar"]
         assert "btn-overflow" not in nodes, "no overflow trigger expected at startup"
+        assert nodes["btn-refresh"]["bounds"]["x"] < nodes["btn-zoom-in"]["bounds"]["x"]
         # Color & Inspector sit in center cluster strictly to the left of Settings
         assert nodes["btn-info"]["bounds"]["x"] < nodes["btn-appearance"]["bounds"]["x"]
 
@@ -222,18 +224,27 @@ def main() -> None:
         _, st_dual_next = ctl(sb, "p6", ["query", "state"])
         assert st_dual_next["current_index"] == 3, st_dual_next
 
-        # 5. Vertical Strip View (Manhwa style)
+        # 5. Vertical Strip View (Manhwa style): top toolbar stays visible at top of strip!
         assert ctl(sb, "p6", ["select", "0"])[0] == 0
         wait_ready(sb, "p6", min_gen=4)
         assert ctl(sb, "p6", ["view-mode", "vertical"])[0] == 0
         time.sleep(0.35)
         _, vp_mw = ctl(sb, "p6", ["query", "viewport-diagnostics"])
         assert vp_mw["render_tier"] == "manhwa_strip", vp_mw
+        rc_mw, tree_mw = ctl(sb, "p6", ["debug", "ui-tree"])
+        assert rc_mw == 0
+        mw_nodes = {n["id"]: n for n in tree_mw["nodes"]}
+        assert mw_nodes["viewer-toolbar"]["visible"] is True, (
+            f"Manhwa at scroll=0 must keep top toolbar visible: {mw_nodes['viewer-toolbar']}"
+        )
         shot_mw = ARTIFACTS_DIR / "verified_phase6_manhwa_strip.png"
         assert ctl(sb, "p6", ["debug", "screenshot", "--output", str(shot_mw)])[0] == 0
 
-        # Back to Single & open resizable/tab-fit Settings dialog
+        # Refresh button triggers clean reload of current image
         assert ctl(sb, "p6", ["view-mode", "single"])[0] == 0
+        time.sleep(0.15)
+        assert ctl(sb, "p6", ["debug", "action", "--target-id", "btn-refresh", "--action", "click"])[0] == 0
+        wait_ready(sb, "p6", min_gen=5)
         assert ctl(sb, "p6", ["debug", "action", "--target-id", "btn-appearance", "--action", "click"])[0] == 0
         time.sleep(0.28)
         rc, tree_dlg = ctl(sb, "p6", ["debug", "ui-tree"])

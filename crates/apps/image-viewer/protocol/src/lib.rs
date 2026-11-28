@@ -242,6 +242,10 @@ pub enum ViewerCommand {
         mode: IoModeSetting,
     },
     FocusWindow,
+    ActivateWindow {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activation_token: Option<String>,
+    },
 }
 
 impl ProtocolCommand for ViewerCommand {
@@ -268,6 +272,7 @@ impl ProtocolCommand for ViewerCommand {
             Self::SetReaderOptions { .. } => "set_reader_options",
             Self::SetIoMode { .. } => "set_io_mode",
             Self::FocusWindow => "focus_window",
+            Self::ActivateWindow { .. } => "activate_window",
         }
     }
 
