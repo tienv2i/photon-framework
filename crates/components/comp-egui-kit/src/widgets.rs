@@ -843,6 +843,8 @@ pub struct ColorPresetOption<'a> {
 pub struct ColorDropdownOutcome {
     pub selected_index: Option<usize>,
     pub open_custom_picker: bool,
+    pub button_rect: Option<Rect>,
+    pub custom_item_rect: Option<Rect>,
 }
 
 /// Single-cell right-aligned color dropdown matching `ComboBox` geometry with NO external swatch
@@ -953,7 +955,10 @@ pub fn preset_color_dropdown(
         is_open = !is_open;
     }
 
-    let mut outcome = ColorDropdownOutcome::default();
+    let mut outcome = ColorDropdownOutcome {
+        button_rect: Some(rect),
+        ..ColorDropdownOutcome::default()
+    };
     if is_open {
         let ctx = ui.ctx().clone();
         let pop_pos = Pos2::new(rect.left(), rect.bottom() + 4.0);
@@ -1043,6 +1048,9 @@ pub fn preset_color_dropdown(
                                 pal.text_secondary
                             },
                         );
+                        if opt.is_custom {
+                            outcome.custom_item_rect = Some(r);
+                        }
                         if r_resp.clicked() {
                             if opt.is_custom {
                                 outcome.open_custom_picker = true;
@@ -1079,15 +1087,21 @@ pub struct OrganizerItem<'a> {
     pub id: &'a str,
     pub label: &'a str,
     pub icon: Option<Icon>,
+    /// When `true` (e.g. a toolbar Separator), multiple copies may be added and the item stays
+    /// visible on the left list after adding.
+    pub repeatable: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct DualListSelection {
     left_idx: Option<usize>,
     right_pos: Option<usize>,
+    filter: String,
 }
 
-/// Microsoft Office-style two-pane toolbar customizer (`All` | `Add >` / `< Remove` | `Active` | `↑` / `↓`).
+/// Microsoft Office-style two-pane toolbar customizer (`All` | `Add >` / `< Remove` | `Active` | `↑` / `↓`)
+/// with top search filter input, automatic hiding of already-added non-repeatable actions, and
+/// support for repeatable items (such as `Separator`).
 /// Returns `true` whenever `active_indices` is modified (added, removed, or reordered).
 pub fn dual_list_organizer(
     ui: &mut Ui,
@@ -1104,21 +1118,65 @@ pub fn dual_list_organizer(
         .ctx()
         .data(|d| d.get_temp::<DualListSelection>(st_id))
         .unwrap_or_default();
-    if sel.left_idx.is_some_and(|i| i >= all_items.len()) {
-        sel.left_idx = (!all_items.is_empty()).then_some(0);
-    } else if sel.left_idx.is_none() && !all_items.is_empty() {
-        sel.left_idx = Some(0);
+
+    let total_w = ui.available_width().max(260.0);
+
+    // Search input spanning cleanly across both columns
+    egui::Frame::NONE
+        .fill(pal.bg_app)
+        .corner_radius(CornerRadius::same(DesignTokens::RADIUS_SM))
+        .stroke(Stroke::new(1.0, pal.border))
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.set_min_size(Vec2::new((total_w - 18.0).max(160.0), 20.0));
+            ui.set_max_size(Vec2::new((total_w - 18.0).max(160.0), 20.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                paint_icon(ui.painter(), ic_r, Icon::Search, pal.text_muted);
+                let has_q = !sel.filter.is_empty();
+                let edit_w = (ui.available_width() - if has_q { 22.0 } else { 2.0 }).max(80.0);
+                ui.add_sized(
+                    Vec2::new(edit_w, 18.0),
+                    egui::TextEdit::singleline(&mut sel.filter)
+                        .hint_text("Search quick actions…")
+                        .frame(egui::Frame::NONE),
+                );
+                if has_q
+                    && toolbar_icon_button(ui, Icon::Close, false, true, "Clear filter", 18.0)
+                        .clicked()
+                {
+                    sel.filter.clear();
+                }
+            });
+        });
+    ui.add_space(6.0);
+
+    let q_lower = sel.filter.trim().to_ascii_lowercase();
+    let visible_left: Vec<usize> = all_items
+        .iter()
+        .enumerate()
+        .filter(|(idx, item)| {
+            let not_taken = item.repeatable || !active_indices.contains(idx);
+            let matches_q =
+                q_lower.is_empty() || item.label.to_ascii_lowercase().contains(&q_lower);
+            not_taken && matches_q
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+
+    if sel.left_idx.is_none_or(|i| !visible_left.contains(&i)) {
+        sel.left_idx = visible_left.first().copied();
     }
     if sel.right_pos.is_some_and(|p| p >= active_indices.len()) {
         sel.right_pos = active_indices.len().checked_sub(1);
     }
 
-    let total_w = ui.available_width().max(260.0);
     let mid_w = 58.0_f32;
     let move_w = 28.0_f32;
     let gaps = 18.0_f32;
     let list_w = ((total_w - mid_w - move_w - gaps) * 0.5).floor().max(88.0);
-    let list_h = height_pt.max(140.0);
+    let list_h = (height_pt - 34.0).max(120.0);
     let box_total_h = list_h + 22.0;
     let mut changed = false;
     let mut pending_add: Option<usize> = None;
@@ -1173,26 +1231,38 @@ pub fn dual_list_organizer(
             ui.set_max_size(Vec2::new(total_w, box_total_h));
             ui.spacing_mut().item_spacing.x = 6.0;
 
-            // 1. Left: All Available Quick Actions
+            // 1. Left: Available (only remaining or repeatable items, filtered by search)
             render_box(ui, available_title, list_w, &mut |ui| {
-                for (idx, item) in all_items.iter().enumerate() {
-                    let already = active_indices.contains(&idx);
+                if visible_left.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(if q_lower.is_empty() {
+                            "All actions added"
+                        } else {
+                            "No matches"
+                        })
+                        .size(DesignTokens::TEXT_CAPTION)
+                        .color(pal.text_muted),
+                    );
+                }
+                for &idx in &visible_left {
+                    let item = &all_items[idx];
                     let is_sel = sel.left_idx == Some(idx);
                     let r = list_row(
                         ui,
                         ListRowSpec {
                             icon: item.icon.unwrap_or(Icon::Settings),
                             label: item.label,
-                            trailing: if already { Some("•") } else { None },
+                            trailing: if item.repeatable { Some("+") } else { None },
                             active: is_sel,
-                            accent_icon: !already,
+                            accent_icon: is_sel || item.repeatable,
                             height: 24.0,
                         },
                     );
                     if r.clicked() {
                         sel.left_idx = Some(idx);
                     }
-                    if r.double_clicked() && !already {
+                    if r.double_clicked() {
                         pending_add = Some(idx);
                     }
                 }
@@ -1206,9 +1276,10 @@ pub fn dual_list_organizer(
                     ui.set_min_size(Vec2::new(mid_w, box_total_h));
                     ui.set_max_size(Vec2::new(mid_w, box_total_h));
                     ui.add_space((list_h * 0.34).max(20.0));
-                    let can_add = sel
-                        .left_idx
-                        .is_some_and(|i| i < all_items.len() && !active_indices.contains(&i));
+                    let can_add = sel.left_idx.is_some_and(|i| {
+                        i < all_items.len()
+                            && (all_items[i].repeatable || !active_indices.contains(&i))
+                    });
                     if sized_button(
                         ui,
                         "Add >",
@@ -1246,10 +1317,15 @@ pub fn dual_list_organizer(
 
             // 3. Right: Active Ordered Quick Actions
             render_box(ui, active_title, list_w, &mut |ui| {
+                let mut shown = 0usize;
                 for (pos, &item_idx) in active_indices.iter().enumerate() {
                     let Some(item) = all_items.get(item_idx) else {
                         continue;
                     };
+                    if !q_lower.is_empty() && !item.label.to_ascii_lowercase().contains(&q_lower) {
+                        continue;
+                    }
+                    shown += 1;
                     let is_sel = sel.right_pos == Some(pos);
                     let r = list_row(
                         ui,
@@ -1268,6 +1344,18 @@ pub fn dual_list_organizer(
                     if r.double_clicked() {
                         pending_remove = Some(pos);
                     }
+                }
+                if shown == 0 {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(if active_indices.is_empty() {
+                            "No active actions"
+                        } else {
+                            "No matches"
+                        })
+                        .size(DesignTokens::TEXT_CAPTION)
+                        .color(pal.text_muted),
+                    );
                 }
             });
 
@@ -1302,23 +1390,30 @@ pub fn dual_list_organizer(
     );
 
     if let Some(left_idx) = pending_add
-        && !active_indices.contains(&left_idx)
+        && let Some(item) = all_items.get(left_idx)
+        && (item.repeatable || !active_indices.contains(&left_idx))
     {
         let insert_at = sel
             .right_pos
             .map_or(active_indices.len(), |p| (p + 1).min(active_indices.len()));
         active_indices.insert(insert_at, left_idx);
         sel.right_pos = Some(insert_at);
+        if !item.repeatable {
+            sel.left_idx = visible_left.iter().copied().find(|&i| i != left_idx);
+        }
         changed = true;
     } else if let Some(right_pos) = pending_remove
         && right_pos < active_indices.len()
     {
-        active_indices.remove(right_pos);
+        let removed_idx = active_indices.remove(right_pos);
         sel.right_pos = if active_indices.is_empty() {
             None
         } else {
             Some(right_pos.min(active_indices.len() - 1))
         };
+        if all_items.get(removed_idx).is_some_and(|it| !it.repeatable) {
+            sel.left_idx = Some(removed_idx);
+        }
         changed = true;
     } else if let Some(delta) = pending_move
         && let Some(p) = sel.right_pos
@@ -2408,22 +2503,31 @@ mod tests {
         crate::fonts::install_builtin_noto(&ctx);
         let items = [
             OrganizerItem {
+                id: "sep",
+                label: "─── Separator ───",
+                icon: Some(Icon::Separator),
+                repeatable: true,
+            },
+            OrganizerItem {
                 id: "open",
                 label: "Open",
-                icon: Some(Icon::FolderOpen),
+                icon: Some(Icon::OpenFile),
+                repeatable: false,
             },
             OrganizerItem {
                 id: "refresh",
                 label: "Refresh",
                 icon: Some(Icon::Refresh),
+                repeatable: false,
             },
             OrganizerItem {
                 id: "settings",
                 label: "Settings",
                 icon: Some(Icon::Settings),
+                repeatable: false,
             },
         ];
-        let mut active = vec![2, 0];
+        let mut active = vec![3, 0, 1];
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 260.0))),
             ..Default::default()
@@ -2435,6 +2539,6 @@ mod tests {
             assert!(!changed);
         });
         out.textures_delta.clear();
-        assert_eq!(active, vec![2, 0]);
+        assert_eq!(active, vec![3, 0, 1]);
     }
 }

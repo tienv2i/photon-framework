@@ -61,6 +61,7 @@ fn io_mode_label(m: IoModeSetting) -> &'static str {
 
 fn browser_quick_icon(id: BrowserQuickActionId) -> Icon {
     match id {
+        BrowserQuickActionId::Separator => Icon::Separator,
         BrowserQuickActionId::OpenFolder => Icon::FolderOpen,
         BrowserQuickActionId::Copy => Icon::Copy,
         BrowserQuickActionId::Paste => Icon::Paste,
@@ -445,6 +446,7 @@ pub fn render_browser_settings_dialog(
                     .iter()
                     .map(|&id| OrganizerItem {
                         id: match id {
+                            BrowserQuickActionId::Separator => "qa-separator",
                             BrowserQuickActionId::OpenFolder => "qa-open-folder",
                             BrowserQuickActionId::Copy => "qa-copy",
                             BrowserQuickActionId::Paste => "qa-paste",
@@ -454,6 +456,7 @@ pub fn render_browser_settings_dialog(
                         },
                         label: id.label(),
                         icon: Some(browser_quick_icon(id)),
+                        repeatable: id == BrowserQuickActionId::Separator,
                     })
                     .collect();
                 let mut active_indices: Vec<usize> = config

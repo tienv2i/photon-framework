@@ -132,14 +132,15 @@ fn group_width(cnt: usize) -> f32 {
     }
 }
 
-fn to_quick_action(id: BrowserQuickActionId) -> QuickAction {
+fn to_quick_action(id: BrowserQuickActionId) -> Option<QuickAction> {
     match id {
-        BrowserQuickActionId::OpenFolder => QuickAction::OpenFolder,
-        BrowserQuickActionId::Copy => QuickAction::Copy,
-        BrowserQuickActionId::Paste => QuickAction::Paste,
-        BrowserQuickActionId::Rename => QuickAction::Rename,
-        BrowserQuickActionId::Trash => QuickAction::Trash,
-        BrowserQuickActionId::Refresh => QuickAction::Refresh,
+        BrowserQuickActionId::Separator => None,
+        BrowserQuickActionId::OpenFolder => Some(QuickAction::OpenFolder),
+        BrowserQuickActionId::Copy => Some(QuickAction::Copy),
+        BrowserQuickActionId::Paste => Some(QuickAction::Paste),
+        BrowserQuickActionId::Rename => Some(QuickAction::Rename),
+        BrowserQuickActionId::Trash => Some(QuickAction::Trash),
+        BrowserQuickActionId::Refresh => Some(QuickAction::Refresh),
     }
 }
 
@@ -158,12 +159,20 @@ fn ordered_quick_groups(
 ) -> Vec<Vec<QuickAction>> {
     let mut groups: Vec<Vec<QuickAction>> = Vec::new();
     let mut last_bucket: Option<u8> = None;
+    let has_explicit_sep = cfg.active.contains(&BrowserQuickActionId::Separator);
     for &id in &cfg.active {
-        let act = to_quick_action(id);
+        let Some(act) = to_quick_action(id) else {
+            last_bucket = None;
+            continue;
+        };
         if hidden.contains(&act) {
             continue;
         }
-        let b = quick_group_bucket(act);
+        let b = if has_explicit_sep {
+            0
+        } else {
+            quick_group_bucket(act)
+        };
         if last_bucket == Some(b) {
             if let Some(cur) = groups.last_mut() {
                 cur.push(act);
@@ -201,7 +210,7 @@ fn render_top_bar_inner(
         .active
         .iter()
         .copied()
-        .map(to_quick_action)
+        .filter_map(to_quick_action)
         .collect();
     let enabled_demotion: Vec<QuickAction> = QUICK_DEMOTION_ORDER
         .iter()

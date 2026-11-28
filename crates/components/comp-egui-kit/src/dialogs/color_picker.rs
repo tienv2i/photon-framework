@@ -178,8 +178,8 @@ pub fn color_picker_dialog(
     }
 
     let init_pos = Pos2::new(
-        (viewport.center().x - 165.0).max(viewport.left() + 8.0),
-        (viewport.center().y - 185.0).max(viewport.top() + 8.0),
+        (viewport.center().x - 172.0).max(viewport.left() + 8.0),
+        (viewport.center().y - 178.0).max(viewport.top() + 8.0),
     );
     Window::new("Custom Color")
         .id(Id::unique(("photon_color_picker_win", id_salt)))
@@ -189,7 +189,9 @@ pub fn color_picker_dialog(
         .resizable(false)
         .constrain_to(viewport.shrink(8.0))
         .default_pos(init_pos)
-        .fixed_size(Vec2::new(316.0, 352.0))
+        .min_width(344.0)
+        .max_width(344.0)
+        .auto_sized()
         .frame(frame)
         .show(ctx, |ui| {
             let wheel_side = 172.0_f32;
@@ -393,10 +395,11 @@ pub fn color_picker_dialog(
 
             // 2. Hex Code row + Quick Studio Swatches
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
                 ui.label(egui::RichText::new("Hex").color(pal.text_secondary));
                 let hex_edit = ui.add(
                     TextEdit::singleline(&mut st.hex_text)
-                        .desired_width(86.0)
+                        .desired_width(82.0)
                         .hint_text("#RRGGBB"),
                 );
                 if hex_edit.changed()
@@ -405,7 +408,7 @@ pub fn color_picker_dialog(
                     st.hsv = rgb_to_hsv(parsed);
                     *rgb = parsed;
                 }
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 for preset in [
                     [0, 0, 0],
                     [18, 20, 24],

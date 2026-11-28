@@ -186,6 +186,7 @@ impl StartupFolderMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserQuickActionId {
+    Separator,
     OpenFolder,
     Copy,
     Paste,
@@ -195,7 +196,8 @@ pub enum BrowserQuickActionId {
 }
 
 impl BrowserQuickActionId {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
+        Self::Separator,
         Self::OpenFolder,
         Self::Copy,
         Self::Paste,
@@ -206,6 +208,7 @@ impl BrowserQuickActionId {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Separator => "--- Separator ---",
             Self::OpenFolder => "Open Folder (Ctrl+O)",
             Self::Copy => "Copy (Ctrl+C)",
             Self::Paste => "Paste (Ctrl+V)",
@@ -217,7 +220,14 @@ impl BrowserQuickActionId {
 }
 
 fn default_browser_quick_order() -> Vec<BrowserQuickActionId> {
-    BrowserQuickActionId::ALL.to_vec()
+    vec![
+        BrowserQuickActionId::OpenFolder,
+        BrowserQuickActionId::Copy,
+        BrowserQuickActionId::Paste,
+        BrowserQuickActionId::Rename,
+        BrowserQuickActionId::Trash,
+        BrowserQuickActionId::Refresh,
+    ]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -239,7 +249,7 @@ impl BrowserQuickActionConfig {
     pub fn sanitized(mut self) -> Self {
         let mut dedup = Vec::with_capacity(self.active.len());
         for id in self.active.drain(..) {
-            if !dedup.contains(&id) {
+            if id == BrowserQuickActionId::Separator || !dedup.contains(&id) {
                 dedup.push(id);
             }
         }

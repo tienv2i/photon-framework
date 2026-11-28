@@ -42,6 +42,7 @@ fn io_mode_label(mode: IoModeSetting) -> &'static str {
 
 fn viewer_quick_icon(id: ViewerQuickActionId) -> Icon {
     match id {
+        ViewerQuickActionId::Separator => Icon::Separator,
         ViewerQuickActionId::OpenFile => Icon::OpenFile,
         ViewerQuickActionId::OpenFolder => Icon::FolderOpen,
         ViewerQuickActionId::Refresh => Icon::Refresh,
@@ -167,6 +168,28 @@ pub fn render_settings_dialog(
                         prefs.viewport_custom_rgb,
                         ctrl_w,
                     );
+                    semantics.push(ViewportSemanticNode {
+                        id: "settings-viewport-bg".to_owned(),
+                        role: "combobox".to_owned(),
+                        label: "Viewport Background".to_owned(),
+                        rect: dd_out.button_rect,
+                        enabled: true,
+                        selected: false,
+                        visible: true,
+                        value: Some(prefs.viewport_bg.label().to_owned()),
+                    });
+                    if let Some(cust_r) = dd_out.custom_item_rect {
+                        semantics.push(ViewportSemanticNode {
+                            id: "settings-viewport-bg-custom".to_owned(),
+                            role: "menuitem".to_owned(),
+                            label: "Custom Color".to_owned(),
+                            rect: Some(cust_r),
+                            enabled: true,
+                            selected: prefs.viewport_bg == ViewportBackground::Custom,
+                            visible: true,
+                            value: None,
+                        });
+                    }
                     if let Some(idx) = dd_out.selected_index
                         && let Some(&bg) = ViewportBackground::ALL.get(idx)
                     {
@@ -429,6 +452,7 @@ pub fn render_settings_dialog(
                     .iter()
                     .map(|&id| OrganizerItem {
                         id: match id {
+                            ViewerQuickActionId::Separator => "qa-separator",
                             ViewerQuickActionId::OpenFile => "qa-open-file",
                             ViewerQuickActionId::OpenFolder => "qa-open-folder",
                             ViewerQuickActionId::Refresh => "qa-refresh",
@@ -443,6 +467,7 @@ pub fn render_settings_dialog(
                         },
                         label: id.label(),
                         icon: Some(viewer_quick_icon(id)),
+                        repeatable: id == ViewerQuickActionId::Separator,
                     })
                     .collect();
                 let mut active_indices: Vec<usize> = config
@@ -458,7 +483,7 @@ pub fn render_settings_dialog(
                     "Active Toolbar",
                     &all_items,
                     &mut active_indices,
-                    194.0,
+                    220.0,
                 ) {
                     config.quick_actions.active = active_indices
                         .into_iter()

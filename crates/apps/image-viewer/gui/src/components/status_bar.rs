@@ -37,7 +37,7 @@ pub fn render_status_bar(
         .inner_margin(Margin::symmetric(10, 3))
         .stroke(Stroke::new(1.0, pal.border));
 
-    egui::Area::new(Id::unique("viewer_status"))
+    let area_resp = egui::Area::new(Id::unique("viewer_status"))
         .order(Order::Middle)
         .fixed_pos(zone.min)
         .constrain(false)
@@ -142,4 +142,7 @@ pub fn render_status_bar(
                 });
             });
         });
+    if ui.is_enabled() {
+        ctx.move_to_top(area_resp.response.layer_id);
+    }
 }

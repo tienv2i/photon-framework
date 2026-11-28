@@ -51,6 +51,7 @@ pub enum Icon {
     PinOff,
     FloatPanel,
     DockPanel,
+    Separator,
     ViewGrid,
     ViewList,
     ViewTable,
@@ -246,6 +247,9 @@ impl Icon {
             }
             Self::DockPanel => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/></svg>"##
+            }
+            Self::Separator => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round"><path d="M12 4v16"/></svg>"##
             }
         }
     }
@@ -1342,6 +1346,15 @@ pub fn paint_icon_painter(painter: &Painter, rect: Rect, icon: Icon, color: Colo
                 stroke,
             );
         }
+        Icon::Separator => {
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, r.top() + side * 0.16),
+                    Pos2::new(c.x, r.bottom() - side * 0.16),
+                ],
+                stroke,
+            );
+        }
     }
 }
 
@@ -1395,6 +1408,7 @@ mod tests {
             Icon::PinOff,
             Icon::FloatPanel,
             Icon::DockPanel,
+            Icon::Separator,
             Icon::ViewGrid,
             Icon::ViewList,
             Icon::ViewTable,

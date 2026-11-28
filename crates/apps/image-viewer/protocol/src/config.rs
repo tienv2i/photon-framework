@@ -460,6 +460,7 @@ impl QuickToolbarAlign {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewerQuickActionId {
+    Separator,
     #[serde(alias = "open")]
     OpenFile,
     OpenFolder,
@@ -475,7 +476,8 @@ pub enum ViewerQuickActionId {
 }
 
 impl ViewerQuickActionId {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
+        Self::Separator,
         Self::OpenFile,
         Self::OpenFolder,
         Self::Refresh,
@@ -491,6 +493,7 @@ impl ViewerQuickActionId {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Separator => "--- Separator ---",
             Self::OpenFile => "Open File (Ctrl+O)",
             Self::OpenFolder => "Open Folder (Ctrl+Shift+O)",
             Self::Refresh => "Refresh (F5)",
@@ -545,7 +548,7 @@ impl ViewerQuickActionConfig {
     pub fn sanitized(mut self) -> Self {
         let mut dedup = Vec::with_capacity(self.active.len());
         for id in self.active.drain(..) {
-            if !dedup.contains(&id) {
+            if id == ViewerQuickActionId::Separator || !dedup.contains(&id) {
                 dedup.push(id);
             }
         }

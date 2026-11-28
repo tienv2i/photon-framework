@@ -170,6 +170,7 @@ pub fn is_quick_action_visible(act: ToolbarAction, cfg: &ViewerQuickActionConfig
 
 fn quick_id_actions(id: ViewerQuickActionId) -> &'static [ToolbarAction] {
     match id {
+        ViewerQuickActionId::Separator => &[],
         ViewerQuickActionId::OpenFile => &OPEN_FILE_GROUP,
         ViewerQuickActionId::OpenFolder => &OPEN_FOLDER_GROUP,
         ViewerQuickActionId::Refresh => &REFRESH_GROUP,
@@ -206,6 +207,10 @@ fn ordered_center_groups(
     };
 
     for &id in &quick_cfg.active {
+        if id == ViewerQuickActionId::Separator {
+            flush_panels(&mut trailing_panels, &mut non_open);
+            continue;
+        }
         let vis: Vec<ToolbarAction> = quick_id_actions(id)
             .iter()
             .copied()
@@ -914,6 +919,9 @@ pub fn render_top_bar(
                 });
             });
         });
+    if !dialog_open {
+        ctx.move_to_top(area_resp.response.layer_id);
+    }
 
     if *overflow_open
         && let Some(anchor) = overflow_anchor

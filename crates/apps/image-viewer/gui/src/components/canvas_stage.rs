@@ -963,19 +963,23 @@ pub fn render_canvas_stage(
                     .map_or((false, false), |img_r| {
                         compute_edge_nav_overlap(canvas_rect, img_r, EDGE_NAV_ZONE_WIDTH)
                     });
+                let edge_top = (canvas_rect.top() + (fit_top_inset_pt - 2.0).max(0.0))
+                    .min(canvas_rect.bottom());
+                let edge_bot = (canvas_rect.bottom() - (fit_bottom_inset_pt - 2.0).max(0.0))
+                    .max(edge_top);
                 let left_zone = Rect::from_min_max(
-                    canvas_rect.left_top(),
+                    Pos2::new(canvas_rect.left(), edge_top),
                     Pos2::new(
                         (canvas_rect.left() + EDGE_NAV_ZONE_WIDTH).min(canvas_rect.right()),
-                        canvas_rect.bottom(),
+                        edge_bot,
                     ),
                 );
                 let right_zone = Rect::from_min_max(
                     Pos2::new(
                         (canvas_rect.right() - EDGE_NAV_ZONE_WIDTH).max(canvas_rect.left()),
-                        canvas_rect.top(),
+                        edge_top,
                     ),
-                    canvas_rect.right_bottom(),
+                    Pos2::new(canvas_rect.right(), edge_bot),
                 );
                 let (left_resp, left_vis) = edge_nav_button(
                     ui,
