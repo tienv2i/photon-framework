@@ -36,6 +36,7 @@ pub use fonts::{
 pub use icons::{Icon, paint_icon};
 pub use sidebar::{
     SidebarDockState, SidebarPanelOutcome, SidebarPanelSpec, sidebar_container, sidebar_panel,
+    sidebar_splitter,
 };
 pub use theme::{DesignTokens, PaletteTokens, ThemeController, ThemeMode, active_palette};
 pub use widgets::{

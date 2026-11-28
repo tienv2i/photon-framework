@@ -157,7 +157,16 @@ def main() -> None:
             assert req in nodes and nodes[req]["visible"], f"missing/hidden {req} in {list(nodes)}"
         assert nodes["viewer-toolbar"]["value"] == "overflow=0", nodes["viewer-toolbar"]
         assert "btn-overflow" not in nodes, "no overflow trigger expected at startup"
-        assert nodes["btn-refresh"]["bounds"]["x"] < nodes["btn-zoom-in"]["bounds"]["x"]
+        assert (
+            nodes["btn-open"]["bounds"]["x"]
+            < nodes["btn-refresh"]["bounds"]["x"]
+            < nodes["btn-zoom-in"]["bounds"]["x"]
+        )
+        assert (
+            nodes["btn-view-manhwa"]["bounds"]["x"]
+            < nodes["btn-filmstrip"]["bounds"]["x"]
+            < nodes["btn-color-adjust"]["bounds"]["x"]
+        )
         # Color & Inspector sit in center cluster strictly to the left of Settings
         assert nodes["btn-info"]["bounds"]["x"] < nodes["btn-appearance"]["bounds"]["x"]
 

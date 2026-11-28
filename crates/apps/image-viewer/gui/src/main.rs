@@ -23,7 +23,7 @@ use comp_egui_kit::{
     Icon, PendingDialog, PopupMenuEntry, PopupMenuItem, SidebarDockState, SidebarPanelSpec,
     ThemeController, confirm_dialog, copy_file_to_dir, delete_file_permanently, move_file_to_dir,
     move_to_trash, paint_modal_lock_scrim, poll_file_drop, popup_menu, sidebar_container,
-    sidebar_panel,
+    sidebar_panel, sidebar_splitter,
 };
 use comp_egui_viewport::{
     GenerationTextureCache, SemanticCollector, StartupWindowFitInput, TiledViewportPool,
@@ -261,7 +261,6 @@ impl ViewerEguiApp {
             self.filmstrip_view.last_visible_paths.clear();
         }
         if changed {
-            self.prefs.save_ui_state(&self.paths.ui_state_file());
             ctx.request_repaint();
         }
     }
@@ -481,7 +480,6 @@ impl ViewerEguiApp {
                 }
                 ViewerUiIntent::ToggleInspector => {
                     self.prefs.show_inspector = !self.prefs.show_inspector;
-                    self.prefs.save_ui_state(&self.paths.ui_state_file());
                 }
                 ViewerUiIntent::QuitRequested => {
                     self.thumb_coord.shutdown();
@@ -1317,11 +1315,29 @@ impl eframe::App for ViewerEguiApp {
                             Vec::with_capacity(ordered_ids.len());
                         let mut dragged_dropped: Option<(&'static str, egui::Pos2)> = None;
                         let total_vis = ordered_ids.len();
+                        let dock_avail_h = ui.available_height().max(90.0);
 
                         for (idx, &pid) in ordered_ids.iter().enumerate() {
-                            let can_up = idx > 0;
-                            let can_down = idx + 1 < total_vis;
+                            let can_up = self.sidebar_dock.can_move_step(&ordered_ids, idx, -1);
+                            let can_down = self.sidebar_dock.can_move_step(&ordered_ids, idx, 1);
+                            let is_pinned = self.sidebar_dock.is_pinned(pid);
                             let mut collapsed = self.sidebar_dock.is_collapsed(pid);
+                            let has_below = idx + 1 < total_vis;
+                            let max_height_pt = if collapsed {
+                                None
+                            } else if has_below {
+                                let rem_reserve = ((total_vis - 1 - idx) as f32) * 140.0;
+                                let default_cap = (dock_avail_h - rem_reserve).max(120.0);
+                                let raw_h =
+                                    self.sidebar_dock.split_height(pid).unwrap_or(default_cap);
+                                let nat_cap = self
+                                    .sidebar_dock
+                                    .natural_height(pid)
+                                    .map_or(raw_h, |nh| raw_h.min(nh.max(30.0)));
+                                Some(nat_cap.clamp(30.0, (dock_avail_h - 38.0).max(30.0)))
+                            } else {
+                                None
+                            };
 
                             let outcome = match pid {
                                 "inspector" => sidebar_panel(
@@ -1331,6 +1347,8 @@ impl eframe::App for ViewerEguiApp {
                                         title: "Image Inspector",
                                         icon: Some(Icon::Info),
                                         has_options: false,
+                                        pinned: is_pinned,
+                                        max_height_pt,
                                     },
                                     &mut collapsed,
                                     can_up,
@@ -1356,6 +1374,8 @@ impl eframe::App for ViewerEguiApp {
                                         title: "Color & Light",
                                         icon: Some(Icon::ColorTune),
                                         has_options: true,
+                                        pinned: is_pinned,
+                                        max_height_pt,
                                     },
                                     &mut collapsed,
                                     can_up,
@@ -1373,6 +1393,8 @@ impl eframe::App for ViewerEguiApp {
                             };
 
                             self.sidebar_dock.set_collapsed(pid, collapsed);
+                            self.sidebar_dock
+                                .record_natural_height(pid, outcome.natural_height_pt);
                             panel_rects.push((pid, outcome.response.rect));
 
                             match pid {
@@ -1415,6 +1437,10 @@ impl eframe::App for ViewerEguiApp {
                                     _ => {}
                                 }
                             }
+                            if outcome.pin_clicked {
+                                self.sidebar_dock.set_pinned(pid, !is_pinned);
+                                ctx.request_repaint();
+                            }
                             if outcome.move_delta != 0
                                 && self.sidebar_dock.move_step(
                                     pid,
@@ -1439,6 +1465,34 @@ impl eframe::App for ViewerEguiApp {
                                 && let Some(pos) = ptr_drop_pos
                             {
                                 dragged_dropped = Some((pid, pos));
+                            }
+
+                            // Resize handle ONLY between adjacent panels (lower panel covers upper).
+                            if has_below {
+                                let next_pid = ordered_ids[idx + 1];
+                                let (split_dy, reset_split) =
+                                    sidebar_splitter(ui, &format!("{pid}__{next_pid}"));
+                                if reset_split {
+                                    self.sidebar_dock.clear_split_height(pid);
+                                    ctx.request_repaint();
+                                } else if split_dy.abs() > 0.01 && !collapsed {
+                                    let base_h = self
+                                        .sidebar_dock
+                                        .split_height(pid)
+                                        .unwrap_or(outcome.response.rect.height());
+                                    let upper_nat = self
+                                        .sidebar_dock
+                                        .natural_height(pid)
+                                        .unwrap_or(outcome.natural_height_pt)
+                                        .max(30.0);
+                                    let max_allowed =
+                                        upper_nat.min((dock_avail_h - 38.0).max(30.0));
+                                    self.sidebar_dock.set_split_height(
+                                        pid,
+                                        (base_h + split_dy).clamp(30.0, max_allowed),
+                                    );
+                                    ctx.request_repaint();
+                                }
                             }
                         }
 

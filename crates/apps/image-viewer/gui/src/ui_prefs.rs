@@ -55,8 +55,9 @@ impl ViewerUiPrefs {
             custom_mono_font_path: cfg.appearance.custom_mono_font_path.clone(),
             window_width: ui_state.window_width.clamp(480, 7680),
             window_height: ui_state.window_height.clamp(360, 4320),
-            show_inspector: ui_state.show_inspector,
-            show_filmstrip: ui_state.show_filmstrip,
+            // Panel visibility is session-only; never restore closed/open panels across restarts.
+            show_inspector: false,
+            show_filmstrip: cfg.filmstrip.default_visible,
             tile_height_pt: cfg.filmstrip.tile_height_pt.clamp(64, 180),
             show_settings_dialog: false,
             settings_tab: 0,
@@ -86,8 +87,8 @@ impl ViewerUiPrefs {
         let state = ViewerUiState {
             window_width: self.window_width,
             window_height: self.window_height,
-            show_inspector: self.show_inspector,
-            show_filmstrip: self.show_filmstrip,
+            show_inspector: false,
+            show_filmstrip: false,
             last_monitor_w_pt: self.last_monitor_w_pt,
             last_monitor_h_pt: self.last_monitor_h_pt,
             last_native_ppp_milli: self.last_native_ppp_milli,

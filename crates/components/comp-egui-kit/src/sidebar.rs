@@ -1,27 +1,35 @@
-//! Shared right-side dockable Sidebar container & reorderable/collapsible Panel cards (`L2`).
+//! Shared right-side dockable Sidebar container & reorderable/collapsible/pinnable Panel cards (`L2`).
 //!
 //! Designed for reuse across Photon applications (`Viewer`, `Browser`, `Editor`) so multiple
 //! domain panels (`Inspector`, `Color & Light`, future `Layers`, `Histogram`) share one clean,
-//! scrollable dock with:
-//! - Per-panel title bar (collapse chevron, icon, title, drag/button up-down reordering)
+//! borderless dock with:
+//! - Per-panel title bar (collapse chevron, icon, title, Pin toggle, drag & `↑/↓` reordering)
 //! - Conditional `Options` button (strictly hidden when `has_options == false`)
-//! - Per-panel Close button (`✕`), hiding the sidebar automatically when 0 panels remain open.
+//! - Per-panel Close button (`✕`), hiding the sidebar automatically when 0 panels remain open
+//! - Inter-panel vertical splitter (`sidebar_splitter`) where dragging upward lets the lower
+//!   panel cover/clip the upper panel cleanly rather than allowing arbitrary solo resizing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use egui::{
-    Align, CornerRadius, Frame, Layout, Margin, Pos2, Rect, Response, RichText, ScrollArea, Sense,
-    Stroke, StrokeKind, Ui, Vec2,
+    Align, CornerRadius, CursorIcon, Frame, Layout, Margin, Pos2, Rect, Response, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
 use crate::icons::{Icon, paint_icon};
 use crate::theme::{DesignTokens, active_palette};
 
-/// Tracks panel vertical stacking order, collapsed state, and live drag-reorder state.
+pub const MIN_SIDEBAR_PANEL_HEIGHT: f32 = 30.0;
+
+/// Tracks panel vertical stacking order, collapsed state, pinned panels, live drag-reorder state,
+/// and per-panel upper split heights.
 #[derive(Debug, Clone, Default)]
 pub struct SidebarDockState {
     order: Vec<String>,
     collapsed: BTreeSet<String>,
+    pinned: BTreeSet<String>,
+    split_heights: BTreeMap<String, f32>,
+    natural_heights: BTreeMap<String, f32>,
     dragging_id: Option<String>,
 }
 
@@ -30,17 +38,37 @@ impl SidebarDockState {
         Self {
             order: default_order.iter().map(|s| (*s).to_owned()).collect(),
             collapsed: BTreeSet::new(),
+            pinned: BTreeSet::new(),
+            split_heights: BTreeMap::new(),
+            natural_heights: BTreeMap::new(),
             dragging_id: None,
         }
     }
 
-    /// Return `active_ids` sorted by current sidebar dock order, appending any unseen IDs at the end.
+    fn normalize_pin_order(&mut self) {
+        let pinned = &self.pinned;
+        let mut pinned_items = Vec::new();
+        let mut unpinned_items = Vec::new();
+        for id in self.order.drain(..) {
+            if pinned.contains(&id) {
+                pinned_items.push(id);
+            } else {
+                unpinned_items.push(id);
+            }
+        }
+        self.order.extend(pinned_items);
+        self.order.extend(unpinned_items);
+    }
+
+    /// Return `active_ids` sorted by current sidebar dock order (with pinned panels first),
+    /// appending any unseen IDs at the end.
     pub fn ordered_visible_ids<'a>(&mut self, active_ids: &[&'a str]) -> Vec<&'a str> {
         for &id in active_ids {
             if !self.order.iter().any(|existing| existing == id) {
                 self.order.push(id.to_owned());
             }
         }
+        self.normalize_pin_order();
         let mut out = Vec::with_capacity(active_ids.len());
         for existing in &self.order {
             if let Some(&id) = active_ids.iter().find(|&&cand| cand == existing) {
@@ -62,16 +90,63 @@ impl SidebarDockState {
         }
     }
 
-    /// Move `id` one visible slot up (`delta = -1`) or down (`delta = +1`) inside the sidebar.
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.pinned.contains(id)
+    }
+
+    /// Pin or unpin a panel; pinned panels always stay grouped at the top of the sidebar stack.
+    pub fn set_pinned(&mut self, id: &str, pinned: bool) {
+        if pinned {
+            self.pinned.insert(id.to_owned());
+        } else {
+            self.pinned.remove(id);
+        }
+        self.normalize_pin_order();
+    }
+
+    pub fn record_natural_height(&mut self, id: &str, natural_h: f32) {
+        if natural_h.is_finite() && natural_h > 0.0 {
+            self.natural_heights.insert(id.to_owned(), natural_h);
+        }
+    }
+
+    pub fn natural_height(&self, id: &str) -> Option<f32> {
+        self.natural_heights.get(id).copied()
+    }
+
+    pub fn split_height(&self, id: &str) -> Option<f32> {
+        self.split_heights.get(id).copied()
+    }
+
+    pub fn set_split_height(&mut self, id: &str, height_pt: f32) {
+        if height_pt.is_finite() {
+            self.split_heights
+                .insert(id.to_owned(), height_pt.max(MIN_SIDEBAR_PANEL_HEIGHT));
+        }
+    }
+
+    pub fn clear_split_height(&mut self, id: &str) {
+        self.split_heights.remove(id);
+    }
+
+    /// Resolve whether visible slot `idx` can move one step (`delta = -1` / `+1`) respecting pin groups.
+    pub fn can_move_step(&self, visible_ids: &[&str], idx: usize, delta: isize) -> bool {
+        let target = (idx as isize) + delta;
+        if target < 0 || target >= visible_ids.len() as isize {
+            return false;
+        }
+        self.is_pinned(visible_ids[idx]) == self.is_pinned(visible_ids[target as usize])
+    }
+
+    /// Move `id` one visible slot up (`delta = -1`) or down (`delta = +1`) inside its pin group.
     pub fn move_step(&mut self, id: &str, visible_ids: &[&str], delta: isize) -> bool {
         let Some(vis_pos) = visible_ids.iter().position(|&v| v == id) else {
             return false;
         };
-        let target_vis = (vis_pos as isize) + delta;
-        if target_vis < 0 || target_vis >= visible_ids.len() as isize {
+        if !self.can_move_step(visible_ids, vis_pos, delta) {
             return false;
         }
-        let neighbor_id = visible_ids[target_vis as usize];
+        let neighbor_id = visible_ids[((vis_pos as isize) + delta) as usize];
         let Some(idx_a) = self.order.iter().position(|s| s == id) else {
             return false;
         };
@@ -82,9 +157,9 @@ impl SidebarDockState {
         true
     }
 
-    /// Reorder `dragged_id` directly before or after `target_id` inside `self.order`.
+    /// Reorder `dragged_id` directly before or after `target_id` (within the same pin group).
     pub fn move_relative(&mut self, dragged_id: &str, target_id: &str, place_after: bool) -> bool {
-        if dragged_id == target_id {
+        if dragged_id == target_id || self.is_pinned(dragged_id) != self.is_pinned(target_id) {
             return false;
         }
         let Some(from_idx) = self.order.iter().position(|s| s == dragged_id) else {
@@ -117,6 +192,7 @@ impl SidebarDockState {
 pub struct SidebarPanelOutcome {
     pub response: Response,
     pub close_clicked: bool,
+    pub pin_clicked: bool,
     pub options_clicked: bool,
     pub options_anchor: Option<Pos2>,
     pub move_delta: isize,
@@ -124,6 +200,7 @@ pub struct SidebarPanelOutcome {
     pub header_drag_started: bool,
     pub header_dragging: bool,
     pub header_drag_stopped: bool,
+    pub natural_height_pt: f32,
 }
 
 /// Descriptor for a single panel inside [`sidebar_container`].
@@ -133,9 +210,17 @@ pub struct SidebarPanelSpec<'a> {
     pub title: &'a str,
     pub icon: Option<Icon>,
     pub has_options: bool,
+    pub pinned: bool,
+    pub max_height_pt: Option<f32>,
 }
 
-fn header_micro_btn(ui: &mut Ui, icon: Icon, enabled: bool, tooltip: &str) -> Response {
+fn header_micro_btn(
+    ui: &mut Ui,
+    icon: Icon,
+    active: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> Response {
     let pal = active_palette(ui.ctx());
     let sense = if enabled {
         Sense::click()
@@ -150,9 +235,14 @@ fn header_micro_btn(ui: &mut Ui, icon: Icon, enabled: bool, tooltip: &str) -> Re
         } else if enabled && resp.hovered() {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(4), pal.bg_hover);
+        } else if active {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(4), pal.bg_selected);
         }
         let fg = if !enabled {
             pal.text_muted.gamma_multiply(0.35)
+        } else if active {
+            pal.accent
         } else if resp.hovered() {
             pal.text_primary
         } else {
@@ -172,8 +262,8 @@ fn header_micro_btn(ui: &mut Ui, icon: Icon, enabled: bool, tooltip: &str) -> Re
     }
 }
 
-/// Render the outer dockable Right Sidebar panel (`top_inset_pt` / `bottom_inset_pt` leave room
-/// for overlay toolbars & status bars) containing scrollable child panels.
+/// Render the borderless, background-transparent outer Right Sidebar dock (`top_inset_pt` /
+/// `bottom_inset_pt` dynamically adjust as overlay bars show or auto-hide).
 pub fn sidebar_container(
     ui: &mut Ui,
     id_salt: &str,
@@ -201,7 +291,7 @@ pub fn sidebar_container(
             ScrollArea::vertical()
                 .id_salt(("photon_sidebar_scroll", id_salt))
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     add_panels(ui);
                 });
         });
@@ -209,10 +299,44 @@ pub fn sidebar_container(
     resp.response
 }
 
-/// Reusable collapsible/reorderable Sidebar Panel card component:
-/// - Title bar with optional icon, clickable collapse chevron, draggable header, Up/Down move
+/// Interactive horizontal splitter placed *only* between two adjacent sidebar panels so dragging
+/// upward raises the lower panel to cover/clip the upper panel cleanly.
+/// Returns `(drag_delta_y, reset_double_clicked)`.
+pub fn sidebar_splitter(ui: &mut Ui, id_salt: &str) -> (f32, bool) {
+    let pal = active_palette(ui.ctx());
+    let w = ui.available_width().max(40.0);
+    let _id = ui.make_persistent_id(("sidebar_splitter", id_salt));
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 8.0), Sense::click_and_drag());
+    let active = resp.hovered() || resp.dragged();
+    if ui.is_rect_visible(rect) {
+        let line_c = if resp.dragged() {
+            pal.accent
+        } else if active {
+            pal.border_strong
+        } else {
+            pal.border.gamma_multiply(0.55)
+        };
+        let pill_w = if active { 46.0 } else { 28.0 };
+        let pill_r = Rect::from_center_size(rect.center(), Vec2::new(pill_w, 2.5));
+        ui.painter()
+            .rect_filled(pill_r, CornerRadius::same(2), line_c);
+    }
+    let resp = resp
+        .on_hover_cursor(CursorIcon::ResizeVertical)
+        .on_hover_text("Drag to resize adjacent panels (double-click to reset)");
+    let dy = if resp.dragged() {
+        resp.drag_delta().y
+    } else {
+        0.0
+    };
+    (dy, resp.double_clicked())
+}
+
+/// Reusable collapsible/reorderable/pinnable Sidebar Panel card component:
+/// - Title bar with collapse chevron, optional icon, draggable title, Pin toggle, Up/Down move
 ///   arrows, conditional `Options` button (hidden unless `spec.has_options == true`), and `Close`.
-/// - Padded inner content area rendered whenever `!collapsed`.
+/// - When `spec.max_height_pt` clips the card shorter than its natural content height, the body
+///   scrolls internally so the lower panel cleanly covers the clipped boundary without squishing controls.
 #[allow(clippy::too_many_arguments)]
 pub fn sidebar_panel(
     ui: &mut Ui,
@@ -224,6 +348,7 @@ pub fn sidebar_panel(
 ) -> SidebarPanelOutcome {
     let pal = active_palette(ui.ctx());
     let mut close_clicked = false;
+    let mut pin_clicked = false;
     let mut options_clicked = false;
     let mut options_anchor: Option<Pos2> = None;
     let mut move_delta: isize = 0;
@@ -231,11 +356,20 @@ pub fn sidebar_panel(
     let mut header_drag_started = false;
     let mut header_dragging = false;
     let mut header_drag_stopped = false;
+    let mut natural_body_h = 0.0_f32;
+    let mut header_h = MIN_SIDEBAR_PANEL_HEIGHT;
 
     let card_frame = Frame::NONE
         .fill(pal.bg_surface)
         .corner_radius(CornerRadius::same(DesignTokens::RADIUS_MD))
-        .stroke(Stroke::new(1.0, pal.border));
+        .stroke(Stroke::new(
+            1.0,
+            if spec.pinned {
+                pal.border_strong
+            } else {
+                pal.border
+            },
+        ));
 
     let card_resp = card_frame.show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -266,15 +400,20 @@ pub fn sidebar_panel(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
 
-                    let close_btn = header_micro_btn(ui, Icon::Close, true, "Close panel");
+                    let close_btn = header_micro_btn(ui, Icon::Close, false, true, "Close panel");
                     if close_btn.clicked() {
                         close_clicked = true;
                     }
 
                     // Conditional Options button: ONLY shown when `spec.has_options == true`!
                     if spec.has_options {
-                        let opt_btn =
-                            header_micro_btn(ui, Icon::MoreHorizontal, true, "Panel options");
+                        let opt_btn = header_micro_btn(
+                            ui,
+                            Icon::MoreHorizontal,
+                            false,
+                            true,
+                            "Panel options",
+                        );
                         if opt_btn.clicked() {
                             options_clicked = true;
                             options_anchor =
@@ -282,18 +421,33 @@ pub fn sidebar_panel(
                         }
                     }
 
-                    if header_micro_btn(ui, Icon::ChevronDown, can_move_down, "Move panel down")
-                        .clicked()
+                    if header_micro_btn(
+                        ui,
+                        Icon::ChevronDown,
+                        false,
+                        can_move_down,
+                        "Move panel down",
+                    )
+                    .clicked()
                     {
                         move_delta = 1;
                     }
-                    if header_micro_btn(ui, Icon::ChevronUp, can_move_up, "Move panel up").clicked()
+                    if header_micro_btn(ui, Icon::ChevronUp, false, can_move_up, "Move panel up")
+                        .clicked()
                     {
                         move_delta = -1;
                     }
+                    let pin_tip = if spec.pinned {
+                        "Unpin panel"
+                    } else {
+                        "Pin panel to top"
+                    };
+                    if header_micro_btn(ui, Icon::Pin, spec.pinned, true, pin_tip).clicked() {
+                        pin_clicked = true;
+                    }
 
                     // Left side: Collapse chevron + Icon + Title (draggable to reorder!)
-                    let title_zone_w = (ui.available_width()).max(40.0);
+                    let title_zone_w = (ui.available_width()).max(36.0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.set_max_width(title_zone_w);
                         let toggle_ic = if *collapsed {
@@ -304,6 +458,7 @@ pub fn sidebar_panel(
                         if header_micro_btn(
                             ui,
                             toggle_ic,
+                            false,
                             true,
                             if *collapsed { "Expand" } else { "Collapse" },
                         )
@@ -330,7 +485,7 @@ pub fn sidebar_panel(
                         header_dragging = drag_lbl.dragged();
                         header_drag_stopped = drag_lbl.drag_stopped();
                         let _ = drag_lbl
-                            .on_hover_cursor(egui::CursorIcon::Grab)
+                            .on_hover_cursor(CursorIcon::Grab)
                             .on_hover_text("Drag to reorder or double-click to collapse");
                     });
                     right_edge_x = close_btn.rect.right();
@@ -339,18 +494,36 @@ pub fn sidebar_panel(
             });
         });
         header_rect = hdr_out.response.rect;
+        header_h = header_rect.height().max(MIN_SIDEBAR_PANEL_HEIGHT);
 
         if !*collapsed {
-            ui.painter().line_segment(
-                [
-                    Pos2::new(card_outer_left(header_rect), header_rect.bottom()),
-                    Pos2::new(header_rect.right(), header_rect.bottom()),
-                ],
-                Stroke::new(1.0, pal.border),
-            );
-            Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
-                add_body(ui);
-            });
+            let max_body_h = spec
+                .max_height_pt
+                .map(|max_card_h| (max_card_h - header_h - 1.0).max(0.0));
+            if max_body_h.is_none_or(|h| h > 2.0) {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(card_outer_left(header_rect), header_rect.bottom()),
+                        Pos2::new(header_rect.right(), header_rect.bottom()),
+                    ],
+                    Stroke::new(1.0, pal.border),
+                );
+                let mut scroll = ScrollArea::vertical()
+                    .id_salt(("photon_panel_body", spec.id))
+                    .auto_shrink([false, true]);
+                if let Some(mh) = max_body_h {
+                    scroll = scroll.max_height(mh);
+                }
+                let scroll_out = scroll.show(ui, |ui| {
+                    let body_resp = Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
+                        add_body(ui);
+                    });
+                    natural_body_h = body_resp.response.rect.height();
+                });
+                if natural_body_h <= 0.0 {
+                    natural_body_h = scroll_out.content_size.y;
+                }
+            }
         }
     });
 
@@ -363,9 +536,16 @@ pub fn sidebar_panel(
         );
     }
 
+    let natural_height_pt = if *collapsed {
+        header_h
+    } else {
+        header_h + natural_body_h.max(1.0) + 1.0
+    };
+
     SidebarPanelOutcome {
         response: card_resp.response,
         close_clicked,
+        pin_clicked,
         options_clicked,
         options_anchor,
         move_delta,
@@ -373,6 +553,7 @@ pub fn sidebar_panel(
         header_drag_started,
         header_dragging,
         header_drag_stopped,
+        natural_height_pt,
     }
 }
 
@@ -385,7 +566,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sidebar_dock_reorders_stepwise_and_hides_options_unless_enabled() {
+    fn sidebar_dock_pins_reorders_and_tracks_split_heights() {
         let mut dock = SidebarDockState::new(&["inspector", "color_adjust"]);
         let vis = dock.ordered_visible_ids(&["inspector", "color_adjust"]);
         assert_eq!(vis, vec!["inspector", "color_adjust"]);
@@ -395,6 +576,18 @@ mod tests {
             dock.ordered_visible_ids(&["inspector", "color_adjust"]),
             vec!["color_adjust", "inspector"]
         );
+
+        // Pinning `inspector` promotes it ahead of unpinned `color_adjust` & locks pin boundary
+        dock.set_pinned("inspector", true);
+        let after_pin = dock.ordered_visible_ids(&["inspector", "color_adjust"]);
+        assert_eq!(after_pin, vec!["inspector", "color_adjust"]);
+        assert!(!dock.can_move_step(&after_pin, 1, -1));
+        assert!(!dock.move_step("color_adjust", &after_pin, -1));
+
+        dock.set_split_height("inspector", 140.0);
+        assert_eq!(dock.split_height("inspector"), Some(140.0));
+        dock.clear_split_height("inspector");
+        assert_eq!(dock.split_height("inspector"), None);
 
         let ctx = egui::Context::default();
         crate::fonts::install_builtin_noto(&ctx);
@@ -408,15 +601,21 @@ mod tests {
                         title: "Inspector",
                         icon: Some(Icon::Info),
                         has_options: false,
+                        pinned: true,
+                        max_height_pt: Some(120.0),
                     },
                     &mut collapsed,
                     false,
-                    true,
+                    false,
                     |ui| {
                         ui.label("Metadata");
                     },
                 );
                 assert!(!r1.options_clicked && r1.options_anchor.is_none());
+
+                let (dy, reset) = sidebar_splitter(ui, "no-opt__with-opt");
+                assert_eq!(dy, 0.0);
+                assert!(!reset);
 
                 let r2 = sidebar_panel(
                     ui,
@@ -425,15 +624,18 @@ mod tests {
                         title: "Color & Light",
                         icon: Some(Icon::ColorTune),
                         has_options: true,
+                        pinned: false,
+                        max_height_pt: None,
                     },
                     &mut collapsed,
-                    true,
+                    false,
                     false,
                     |ui| {
                         ui.label("Sliders");
                     },
                 );
                 assert!(!r2.close_clicked);
+                assert!(!r2.pin_clicked);
             });
         });
         out.textures_delta.clear();

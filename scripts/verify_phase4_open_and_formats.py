@@ -359,7 +359,7 @@ def main() -> int:
 
             ui_tree = run_cli(sb_gui, "debug", "ui-tree")
             node_ids = {n["id"] for n in ui_tree["nodes"]}
-            assert "btn-open" in node_ids and "btn-open-folder" in node_ids
+            assert "btn-open" in node_ids
 
             recent_info = run_cli(sb_gui, "recent")
             assert recent_info["count"] >= 2, recent_info

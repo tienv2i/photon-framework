@@ -40,6 +40,7 @@ pub enum Icon {
     Sliders,
     Settings,
     Info,
+    Pin,
     Close,
 }
 
@@ -578,6 +579,48 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 [
                     Pos2::new(c.x, c.y - side * 0.02),
                     Pos2::new(c.x, c.y + side * 0.22),
+                ],
+                stroke,
+            );
+        }
+        Icon::Pin => {
+            let head_w = side * 0.24;
+            let bar_w = side * 0.36;
+            // Pin top cap
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - head_w, r.top() + side * 0.16),
+                    Pos2::new(c.x + head_w, r.top() + side * 0.16),
+                ],
+                stroke,
+            );
+            // Stem tapering out to horizontal flange
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - head_w * 0.65, r.top() + side * 0.16),
+                    Pos2::new(c.x - bar_w * 0.72, c.y + side * 0.08),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + head_w * 0.65, r.top() + side * 0.16),
+                    Pos2::new(c.x + bar_w * 0.72, c.y + side * 0.08),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - bar_w, c.y + side * 0.08),
+                    Pos2::new(c.x + bar_w, c.y + side * 0.08),
+                ],
+                stroke,
+            );
+            // Pin needle
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y + side * 0.08),
+                    Pos2::new(c.x, r.bottom() - side * 0.12),
                 ],
                 stroke,
             );

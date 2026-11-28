@@ -1,6 +1,6 @@
 //! App-local Viewer top toolbar with progressive 1-by-1 smart overflow collapsing,
-//! keyboard shortcut tooltips, left-aligned Open cluster, centered quick controls
-//! (`Zoom | Flip | Back/Fullscreen/Next | Rotate+Filmstrip | Single/Dual/Manhwa+Options | Color+Inspector`
+//! keyboard shortcut tooltips, left-aligned Open (`FolderOpen`), centered quick controls
+//! (`Refresh | Zoom | Flip | Back/Fullscreen/Next | Rotate | Single/Dual/Manhwa+Options | Filmstrip+Color+Inspector`
 //! followed by the inline `...` overflow button at the right end of the center strip),
 //! and only `Settings` pinned on the far right.
 //! `Prev`, `Fullscreen`, and `Next` are strictly preserved across all valid window widths.
@@ -24,7 +24,6 @@ const TOOLBAR_SEP_H: f32 = 16.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarAction {
     Open,
-    OpenFolder,
     Refresh,
     ZoomIn,
     ZoomOut,
@@ -38,21 +37,20 @@ pub enum ToolbarAction {
     RotateLeft,
     RotateRight,
     ResetRotate,
-    Filmstrip,
     ViewSingle,
     ViewDual,
     ViewManhwa,
     ReaderOptions,
+    Filmstrip,
     ColorAdjust,
     Inspector,
     Settings,
 }
 
 // Progressive 1-by-1 demotion order (`Prev`, `Fullscreen`, `Next` NEVER enter overflow!).
-const DEMOTION_ORDER: [ToolbarAction; 20] = [
+const DEMOTION_ORDER: [ToolbarAction; 19] = [
     ToolbarAction::ReaderOptions,
     ToolbarAction::Refresh,
-    ToolbarAction::OpenFolder,
     ToolbarAction::FlipV,
     ToolbarAction::FlipH,
     ToolbarAction::ResetRotate,
@@ -72,11 +70,8 @@ const DEMOTION_ORDER: [ToolbarAction; 20] = [
     ToolbarAction::Settings,
 ];
 
-const LEFT_GROUP: [ToolbarAction; 3] = [
-    ToolbarAction::Open,
-    ToolbarAction::OpenFolder,
-    ToolbarAction::Refresh,
-];
+const LEFT_GROUP: [ToolbarAction; 1] = [ToolbarAction::Open];
+const REFRESH_GROUP: [ToolbarAction; 1] = [ToolbarAction::Refresh];
 const ZOOM_GROUP: [ToolbarAction; 4] = [
     ToolbarAction::ZoomIn,
     ToolbarAction::ZoomOut,
@@ -89,11 +84,10 @@ const NAV_GROUP: [ToolbarAction; 3] = [
     ToolbarAction::Fullscreen,
     ToolbarAction::Next,
 ];
-const ROTATE_GROUP: [ToolbarAction; 4] = [
+const ROTATE_GROUP: [ToolbarAction; 3] = [
     ToolbarAction::RotateLeft,
     ToolbarAction::RotateRight,
     ToolbarAction::ResetRotate,
-    ToolbarAction::Filmstrip,
 ];
 const VIEW_MODE_GROUP: [ToolbarAction; 4] = [
     ToolbarAction::ViewSingle,
@@ -101,7 +95,11 @@ const VIEW_MODE_GROUP: [ToolbarAction; 4] = [
     ToolbarAction::ViewManhwa,
     ToolbarAction::ReaderOptions,
 ];
-const PANEL_GROUP: [ToolbarAction; 2] = [ToolbarAction::ColorAdjust, ToolbarAction::Inspector];
+const PANEL_GROUP: [ToolbarAction; 3] = [
+    ToolbarAction::Filmstrip,
+    ToolbarAction::ColorAdjust,
+    ToolbarAction::Inspector,
+];
 const RIGHT_SETTINGS_GROUP: [ToolbarAction; 1] = [ToolbarAction::Settings];
 
 fn group_width(btn_count: usize, btn_w: f32, gap: f32) -> f32 {
@@ -150,6 +148,7 @@ pub fn resolve_toolbar_overflow_count(row_width: f32) -> usize {
     for k in 0..=DEMOTION_ORDER.len() {
         let is_hidden = |act: ToolbarAction| DEMOTION_ORDER[..k].contains(&act);
         let left_cnt = LEFT_GROUP.iter().filter(|a| !is_hidden(**a)).count();
+        let rf_cnt = REFRESH_GROUP.iter().filter(|a| !is_hidden(**a)).count();
         let z_cnt = ZOOM_GROUP.iter().filter(|a| !is_hidden(**a)).count();
         let fl_cnt = FLIP_GROUP.iter().filter(|a| !is_hidden(**a)).count();
         let n_cnt = NAV_GROUP.iter().filter(|a| !is_hidden(**a)).count();
@@ -163,7 +162,7 @@ pub fn resolve_toolbar_overflow_count(row_width: f32) -> usize {
 
         let left_w = group_width(left_cnt, btn_w, gap);
         let center_w = center_cluster_width(
-            &[z_cnt, fl_cnt, n_cnt, r_cnt, vm_cnt, p_cnt],
+            &[rf_cnt, z_cnt, fl_cnt, n_cnt, r_cnt, vm_cnt, p_cnt],
             k > 0,
             btn_w,
             gap,
@@ -226,15 +225,6 @@ fn describe_action(
             semantic_id: "btn-open",
             label: "Open Images",
             shortcut: "Ctrl+O",
-            icon: Icon::ImageFile,
-            active: false,
-            enabled: !dialog_open,
-            value: None,
-        },
-        ToolbarAction::OpenFolder => ActionMeta {
-            semantic_id: "btn-open-folder",
-            label: "Open Folder",
-            shortcut: "Ctrl+Shift+O",
             icon: Icon::FolderOpen,
             active: false,
             enabled: !dialog_open,
@@ -467,7 +457,6 @@ fn emit_intent(
     };
     match act {
         ToolbarAction::Open => intents.push(ViewerUiIntent::OpenDialogRequested),
-        ToolbarAction::OpenFolder => intents.push(ViewerUiIntent::OpenFolderDialogRequested),
         ToolbarAction::Refresh => intents.push(ViewerUiIntent::RefreshRequested),
         ToolbarAction::ZoomIn => intents.push(ViewerUiIntent::Domain(make_zoom(1.25))),
         ToolbarAction::ZoomOut => intents.push(ViewerUiIntent::Domain(make_zoom(0.8))),
@@ -685,7 +674,12 @@ pub fn render_top_bar(
                         });
                     }
 
-                    // 3. Center Quick Controls + inline Overflow (...) at the right end of the center bar
+                    // 3. Center Quick Controls (`Refresh | Zoom | Flip | Nav | Rotate | View | Panels` + inline `...`)
+                    let vis_rf: Vec<ToolbarAction> = REFRESH_GROUP
+                        .iter()
+                        .copied()
+                        .filter(|a| !is_hidden(*a))
+                        .collect();
                     let vis_z: Vec<ToolbarAction> = ZOOM_GROUP
                         .iter()
                         .copied()
@@ -716,6 +710,7 @@ pub fn render_top_bar(
                     let has_overflow = !hidden_actions.is_empty();
                     let center_w = center_cluster_width(
                         &[
+                            vis_rf.len(),
                             vis_z.len(),
                             vis_fl.len(),
                             vis_n.len(),
@@ -742,6 +737,7 @@ pub fn render_top_bar(
                         ui.scope_builder(UiBuilder::new().max_rect(center_rect), |ui| {
                             ui.horizontal_centered(|ui| {
                                 let groups = [
+                                    vis_rf.as_slice(),
                                     vis_z.as_slice(),
                                     vis_fl.as_slice(),
                                     vis_n.as_slice(),
