@@ -114,6 +114,10 @@ struct Cli {
     #[arg(long)]
     quiet_stderr: bool,
 
+    /// Reveal and select a specific file in its parent folder.
+    #[arg(long)]
+    reveal: Option<PathBuf>,
+
     /// Optional initial folder or image file to open.
     target: Option<String>,
 }
@@ -157,6 +161,8 @@ struct BrowserEguiApp {
     expanded_folders: BTreeSet<String>,
     folder_children: HashMap<String, Vec<(String, String)>>,
     last_listing_epoch: u64,
+    last_reveal_seq: u64,
+    pending_reveal_path: Option<String>,
     last_root_folder: Option<String>,
     last_show_hidden: bool,
     last_window_width: u16,
@@ -334,6 +340,13 @@ impl BrowserEguiApp {
                 self.sync_explorer_tree(state, false);
             }
         }
+        if state.reveal_seq != self.last_reveal_seq {
+            self.last_reveal_seq = state.reveal_seq;
+            if let Some(sel) = state.selection.first() {
+                self.pending_reveal_path = Some(sel.clone());
+                self.selection_anchor = Some(sel.clone());
+            }
+        }
     }
 
     fn load_subfolders_for(&mut self, dir: &str, show_hidden: bool) {
@@ -436,6 +449,8 @@ impl BrowserEguiApp {
                 intents.push(BrowserUiIntent::OpenFolderDialogRequested);
             } else if cmd && i.key_pressed(Key::F) {
                 intents.push(BrowserUiIntent::ToggleFilterBar);
+            } else if cmd && i.key_pressed(Key::G) && !state.selection.is_empty() {
+                intents.push(BrowserUiIntent::LocateSelectedRequested);
             } else if cmd && i.key_pressed(Key::L) {
                 intents.push(BrowserUiIntent::TogglePathEdit(true));
             } else if cmd && i.key_pressed(Key::H) {
@@ -578,6 +593,9 @@ impl BrowserEguiApp {
                 BrowserUiIntent::ClearOrCloseFilter => {
                     if !self.filter_query.is_empty() {
                         self.filter_query.clear();
+                        if let Some(sel) = state.selection.first() {
+                            self.pending_reveal_path = Some(sel.clone());
+                        }
                     } else {
                         self.filter_bar_open = false;
                     }
@@ -797,6 +815,11 @@ impl BrowserEguiApp {
                 BrowserUiIntent::SelectAllRequested => {
                     let all: Vec<String> = filtered.iter().map(|e| e.path.clone()).collect();
                     self.dispatch_cmd(BrowserCommand::Select { paths: all });
+                }
+                BrowserUiIntent::LocateSelectedRequested => {
+                    if let Some(sel) = state.selection.first() {
+                        self.pending_reveal_path = Some(sel.clone());
+                    }
                 }
                 BrowserUiIntent::QuitRequested => {
                     let _ = self.quit_tx.send(true);
@@ -1096,12 +1119,27 @@ impl eframe::App for BrowserEguiApp {
             *g = diag_snapshot.clone();
         }
 
-        let (filtered, regex_err) = filter_entries(
+        let (mut filtered, mut regex_err) = filter_entries(
             &state,
             &self.filter_query,
             self.filter_case_sensitive,
             self.filter_regex,
         );
+        if let Some(rev) = &self.pending_reveal_path
+            && !self.filter_query.is_empty()
+            && state.entries.iter().any(|e| &e.path == rev)
+            && !filtered.iter().any(|e| &e.path == rev)
+        {
+            self.filter_query.clear();
+            let (f2, r2) = filter_entries(
+                &state,
+                &self.filter_query,
+                self.filter_case_sensitive,
+                self.filter_regex,
+            );
+            filtered = f2;
+            regex_err = r2;
+        }
 
         let content_rect = ctx.content_rect();
         let mut semantics = SemanticCollector::new();
@@ -1269,6 +1307,7 @@ impl eframe::App for BrowserEguiApp {
                             &state,
                             &filtered,
                             regex_err,
+                            self.pending_reveal_path.as_deref(),
                             |path, req_px| {
                                 let bucket = comp_image::quantize_thumbnail_bucket(req_px);
                                 if let Some((h, dims)) = self.thumb_pool.get(path, bucket) {
@@ -1306,6 +1345,11 @@ impl eframe::App for BrowserEguiApp {
                         );
                         visible_indices = vis;
                         intents.append(&mut view_intents);
+                        if let Some(rev) = &self.pending_reveal_path
+                            && filtered.iter().any(|e| &e.path == rev)
+                        {
+                            self.pending_reveal_path = None;
+                        }
 
                         if !stage_demands.is_empty() {
                             let min_w = comp_dir_scan::browser::thumb_card_min_width(
@@ -1813,6 +1857,7 @@ impl eframe::App for BrowserEguiApp {
                         ("Ctrl+O", "Open Folder"),
                         ("Ctrl+L", "Edit Path Bar"),
                         ("Ctrl+F", "Filter Bar (Substring / Regex)"),
+                        ("Ctrl+G", "Locate Selected Item"),
                         ("Ctrl+H", "Toggle Hidden Files"),
                         ("F5", "Refresh Directory"),
                         ("F2", "Rename Selected Item"),
@@ -1938,7 +1983,13 @@ fn main() -> ExitCode {
     };
     let rt_handle = rt.handle().clone();
 
-    let decoded_target = cli.target.as_deref().map(|raw| {
+    let reveal_requested = cli.reveal.is_some();
+    let raw_target = cli
+        .reveal
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| cli.target.clone());
+    let decoded_target = raw_target.as_deref().map(|raw| {
         decode_uri_or_path(raw)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| raw.to_owned())
@@ -1953,6 +2004,7 @@ fn main() -> ExitCode {
                 cli.profile.as_deref(),
                 cli.sandbox_dir.clone(),
                 decoded_target.as_deref(),
+                reveal_requested,
             ),
             Ok(true)
         )
@@ -2022,6 +2074,7 @@ fn main() -> ExitCode {
             mode: "gui".to_owned(),
             config_path: cli.config.clone(),
             initial_target: decoded_target,
+            initial_reveal: reveal_requested,
             with_stderr_log: !cli.quiet_stderr,
             io_mode_override: cli.io_mode.map(Into::into),
             thumb_diag: thumb_diag_slot.clone(),
@@ -2187,6 +2240,8 @@ fn main() -> ExitCode {
                 expanded_folders: BTreeSet::new(),
                 folder_children: HashMap::new(),
                 last_listing_epoch: 0,
+                last_reveal_seq: 0,
+                pending_reveal_path: None,
                 last_root_folder: None,
                 last_show_hidden: false,
                 last_window_width: init_win_w,

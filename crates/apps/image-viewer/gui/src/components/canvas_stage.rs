@@ -13,9 +13,10 @@ use comp_egui_viewport::{
     EDGE_NAV_ZONE_WIDTH, GenerationTextureCache, ManhwaFitKind, OVERVIEW_TEXTURE_OPTIONS,
     PaddedTileUpload, SemanticCollector, TiledPaintCtx, TiledViewportPool, VIEWPORT_TILE_SIZE_PX,
     ViewportSemanticNode, compute_dual_page_rects, compute_edge_nav_overlap,
-    compute_manhwa_strip_layout, compute_safe_fit_rect, compute_viewport_transform_dpi,
-    manhwa_index_at_y, paint_image_in_canvas_with_bg_fit_rect, paint_transformed_texture_rect,
-    rotated_visual_size, rotation_deg_to_quarters,
+    compute_manhwa_strip_layout, compute_safe_fit_rect, compute_scroll_zoom_factor,
+    compute_viewport_transform_dpi, manhwa_index_at_y, paint_image_in_canvas_with_bg_fit_rect,
+    paint_transformed_texture_rect, raw_wheel_scroll_y, rotated_visual_size,
+    rotation_deg_to_quarters,
 };
 use comp_image::{ColorAdjustLut, extract_padded_tile_rgba8};
 use egui::{
@@ -119,6 +120,7 @@ pub struct CanvasStageCtx<'a> {
     pub block_canvas_pointer: bool,
     pub fit_top_inset_pt: f32,
     pub fit_bottom_inset_pt: f32,
+    pub edge_nav_max_bottom_y: Option<f32>,
     pub prev_effective_pixel_scale: f32,
     pub prev_rendered_generation: u64,
     pub color_lut: Option<&'a ColorAdjustLut>,
@@ -156,6 +158,7 @@ pub fn render_canvas_stage(
         block_canvas_pointer,
         fit_top_inset_pt,
         fit_bottom_inset_pt,
+        edge_nav_max_bottom_y,
         prev_effective_pixel_scale,
         prev_rendered_generation,
         color_lut,
@@ -211,10 +214,15 @@ pub fn render_canvas_stage(
                 }
 
                 if !block_canvas_pointer && resp.hovered() {
-                    let (ctrl_held, scroll_y) =
-                        ctx.input(|i| (i.modifiers.ctrl || i.modifiers.mac_cmd, i.smooth_scroll_delta.y));
-                    if ctrl_held && scroll_y.abs() > 0.5 {
-                        let factor = if scroll_y > 0.0 { 1.1 } else { 1.0 / 1.1 };
+                    let (ctrl_held, raw_scroll_y, pinch_delta) = ctx.input(|i| {
+                        (
+                            i.modifiers.ctrl || i.modifiers.mac_cmd,
+                            raw_wheel_scroll_y(i),
+                            i.zoom_delta(),
+                        )
+                    });
+                    let wheel_y = if ctrl_held { raw_scroll_y } else { 0.0 };
+                    if let Some(factor) = compute_scroll_zoom_factor(wheel_y, pinch_delta) {
                         intents.push(ViewerUiIntent::Domain(ViewerCommand::ZoomBy { factor }));
                     }
                 }
@@ -449,9 +457,9 @@ pub fn render_canvas_stage(
             }
 
             if !block_canvas_pointer && resp.hovered() {
-                let scroll_y = ctx.input(|i| i.smooth_scroll_delta.y);
-                if scroll_y.abs() > 0.5 {
-                    let factor = if scroll_y > 0.0 { 1.1 } else { 1.0 / 1.1 };
+                let (raw_scroll_y, pinch_delta) =
+                    ctx.input(|i| (raw_wheel_scroll_y(i), i.zoom_delta()));
+                if let Some(factor) = compute_scroll_zoom_factor(raw_scroll_y, pinch_delta) {
                     let cmd = if state.fit_to_window {
                         let base = prev_effective_pixel_scale.max(0.01);
                         ViewerCommand::SetZoom {
@@ -955,23 +963,11 @@ pub fn render_canvas_stage(
                     .map_or((false, false), |img_r| {
                         compute_edge_nav_overlap(canvas_rect, img_r, EDGE_NAV_ZONE_WIDTH)
                     });
-                let edge_top = (canvas_rect.top() + (fit_top_inset_pt - 2.0).max(0.0))
-                    .min(canvas_rect.bottom());
-                let edge_bot = (canvas_rect.bottom() - (fit_bottom_inset_pt - 2.0).max(0.0))
-                    .max(edge_top);
-                let left_zone = Rect::from_min_max(
-                    Pos2::new(canvas_rect.left(), edge_top),
-                    Pos2::new(
-                        (canvas_rect.left() + EDGE_NAV_ZONE_WIDTH).min(canvas_rect.right()),
-                        edge_bot,
-                    ),
-                );
-                let right_zone = Rect::from_min_max(
-                    Pos2::new(
-                        (canvas_rect.right() - EDGE_NAV_ZONE_WIDTH).max(canvas_rect.left()),
-                        edge_top,
-                    ),
-                    Pos2::new(canvas_rect.right(), edge_bot),
+                let (left_zone, right_zone) = compute_edge_nav_zones(
+                    canvas_rect,
+                    fit_top_inset_pt,
+                    fit_bottom_inset_pt,
+                    edge_nav_max_bottom_y,
                 );
                 let (left_resp, left_vis) = edge_nav_button(
                     ui,
@@ -1045,5 +1041,59 @@ pub fn render_canvas_stage(
         active_image_rect,
         effective_pixel_scale: effective_pixel_scale_out,
         diagnostics,
+    }
+}
+
+/// Computes the `(left_zone, right_zone)` rectangles for the large Back/Next edge navigation
+/// buttons, clamping their bottom edge so they never intrude into an overlay or docked Filmstrip.
+pub fn compute_edge_nav_zones(
+    canvas_rect: Rect,
+    fit_top_inset_pt: f32,
+    fit_bottom_inset_pt: f32,
+    edge_nav_max_bottom_y: Option<f32>,
+) -> (Rect, Rect) {
+    let edge_top =
+        (canvas_rect.top() + (fit_top_inset_pt - 2.0).max(0.0)).min(canvas_rect.bottom());
+    let mut edge_bot = (canvas_rect.bottom() - (fit_bottom_inset_pt - 2.0).max(0.0)).max(edge_top);
+    if let Some(limit_y) = edge_nav_max_bottom_y {
+        edge_bot = edge_bot.min(limit_y).max(edge_top);
+    }
+    let left_zone = Rect::from_min_max(
+        Pos2::new(canvas_rect.left(), edge_top),
+        Pos2::new(
+            (canvas_rect.left() + EDGE_NAV_ZONE_WIDTH).min(canvas_rect.right()),
+            edge_bot,
+        ),
+    );
+    let right_zone = Rect::from_min_max(
+        Pos2::new(
+            (canvas_rect.right() - EDGE_NAV_ZONE_WIDTH).max(canvas_rect.left()),
+            edge_top,
+        ),
+        Pos2::new(canvas_rect.right(), edge_bot),
+    );
+    (left_zone, right_zone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_nav_zones_never_overlap_overlay_or_docked_filmstrip() {
+        // Overlay mode: canvas spans full screen height, overlay filmstrip sits above status bar
+        let full_canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        let overlay_filmstrip = Rect::from_min_max(Pos2::new(0.0, 680.0), Pos2::new(1280.0, 774.0));
+        let (left_ov, right_ov) =
+            compute_edge_nav_zones(full_canvas, 38.0, 26.0, Some(overlay_filmstrip.top()));
+        assert!(left_ov.bottom() <= overlay_filmstrip.top());
+        assert!(right_ov.bottom() <= overlay_filmstrip.top());
+        assert!((left_ov.bottom() - 680.0).abs() < 1e-3);
+
+        // Docked mode: CentralPanel's canvas_rect already ends at filmstrip top
+        let docked_canvas = Rect::from_min_max(Pos2::ZERO, Pos2::new(1280.0, 680.0));
+        let (left_dk, right_dk) = compute_edge_nav_zones(docked_canvas, 38.0, 2.0, None);
+        assert!(left_dk.bottom() <= overlay_filmstrip.top());
+        assert!(right_dk.bottom() <= overlay_filmstrip.top());
     }
 }

@@ -30,6 +30,7 @@ use thiserror::Error;
 
 pub use color_adjust::{ColorAdjustLut, ColorAdjustParams};
 pub use container::enumerate_container_entries;
+pub use extended::{PsdLayerData, PsdStackData, decode_psd_stack, decode_psd_stack_bytes};
 pub use orientation::{
     apply_exif_orientation, apply_exif_orientation_rgba, oriented_dimensions,
     parse_exif_orientation_bytes, probe_file_orientation, rotate_rgba8_quarters, transform_rgba8,
@@ -1196,6 +1197,164 @@ pub fn decode_png_bytes(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ImageCodecE
     Ok((w, h, img.into_raw()))
 }
 
+/// Probe `(width, height)` from in-memory PNG bytes without decoding pixel payloads.
+pub fn probe_png_bytes_dimensions(bytes: &[u8]) -> Result<(u32, u32), ImageCodecError> {
+    let decoder = png::Decoder::new(Cursor::new(bytes));
+    let reader = decoder
+        .read_info()
+        .map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
+    let info = reader.info();
+    Ok((info.width, info.height))
+}
+
+/// Stream-encode a large RGBA8 image to PNG bytes in bounded row strips (`O(width * strip_rows)` RAM).
+pub fn encode_png_rgba8_by_strips(
+    width: u32,
+    height: u32,
+    strip_rows: u32,
+    mut fill_strip: impl FnMut(u32, u32, &mut [u8]),
+) -> Result<Vec<u8>, ImageCodecError> {
+    use std::io::Write;
+
+    if width == 0 || height == 0 {
+        return Err(ImageCodecError::EncodeFailed(
+            "cannot encode zero-sized PNG".to_owned(),
+        ));
+    }
+    let strip_h = strip_rows.max(1).min(height);
+    let strip_bytes = (width as usize)
+        .checked_mul(strip_h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| ImageCodecError::EncodeFailed("PNG strip dimensions overflow".to_owned()))?;
+    let mut strip_buf = vec![0u8; strip_bytes];
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+        let mut stream = writer
+            .stream_writer()
+            .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+        let mut y = 0u32;
+        while y < height {
+            let rows = strip_h.min(height - y);
+            let used = (width as usize) * (rows as usize) * 4;
+            let slice = &mut strip_buf[..used];
+            slice.fill(0);
+            fill_strip(y, rows, slice);
+            stream
+                .write_all(slice)
+                .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+            y += rows;
+        }
+        stream
+            .finish()
+            .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+        writer
+            .finish()
+            .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+    }
+    Ok(out)
+}
+
+/// Encode straight RGBA8 pixels to common raster export formats (`png`, `jpg`/`jpeg`/`jpe`/`jfif`,
+/// `webp`, `tif`/`tiff`, `bmp`, `tga`, `qoi`, `ico`, `gif`).
+pub fn encode_image_rgba8(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    ext_or_format: &str,
+    jpeg_quality: u8,
+) -> Result<Vec<u8>, ImageCodecError> {
+    if width == 0 || height == 0 {
+        return Err(ImageCodecError::EncodeFailed(
+            "cannot encode zero-sized image".to_owned(),
+        ));
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| ImageCodecError::EncodeFailed("image dimensions overflow".to_owned()))?;
+    if rgba.len() != expected {
+        return Err(ImageCodecError::EncodeFailed(format!(
+            "expected {expected} RGBA8 bytes for {width}x{height}, got {}",
+            rgba.len()
+        )));
+    }
+
+    let fmt = ext_or_format
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    let mut out = Vec::new();
+    match fmt.as_str() {
+        "png" => return encode_png_rgba8(width, height, rgba),
+        "jpg" | "jpeg" | "jpe" | "jfif" => {
+            let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+            for px in rgba.as_chunks::<4>().0 {
+                let a = u32::from(px[3]);
+                let inv = 255 - a;
+                rgb.push(((u32::from(px[0]) * a + 255 * inv) / 255) as u8);
+                rgb.push(((u32::from(px[1]) * a + 255 * inv) / 255) as u8);
+                rgb.push(((u32::from(px[2]) * a + 255 * inv) / 255) as u8);
+            }
+            return encode_jpeg_rgb8(width, height, &rgb, jpeg_quality.clamp(10, 100));
+        }
+        "webp" => {
+            image::codecs::webp::WebPEncoder::new_lossless(&mut out)
+                .write_image(rgba, width, height, ColorType::Rgba8.into())
+                .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+        }
+        "tif" | "tiff" => {
+            image::codecs::tiff::TiffEncoder::new(Cursor::new(&mut out))
+                .write_image(rgba, width, height, ColorType::Rgba8.into())
+                .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+        }
+        "bmp" => {
+            image::codecs::bmp::BmpEncoder::new(&mut out)
+                .write_image(rgba, width, height, ColorType::Rgba8.into())
+                .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+        }
+        "tga" => {
+            image::codecs::tga::TgaEncoder::new(&mut out)
+                .write_image(rgba, width, height, ColorType::Rgba8.into())
+                .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+        }
+        "qoi" => {
+            image::codecs::qoi::QoiEncoder::new(&mut out)
+                .write_image(rgba, width, height, ColorType::Rgba8.into())
+                .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+        }
+        "ico" => {
+            let img = RgbaImage::from_raw(width, height, rgba.to_vec())
+                .ok_or_else(|| ImageCodecError::EncodeFailed("ICO RGBA mismatch".to_owned()))?;
+            let prepared = if width > 256 || height > 256 {
+                image::DynamicImage::ImageRgba8(img)
+                    .thumbnail(256, 256)
+                    .to_rgba8()
+            } else {
+                img
+            };
+            let (iw, ih) = prepared.dimensions();
+            image::codecs::ico::IcoEncoder::new(Cursor::new(&mut out))
+                .write_image(prepared.as_raw(), iw, ih, ColorType::Rgba8.into())
+                .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+        }
+        "gif" => {
+            let img = RgbaImage::from_raw(width, height, rgba.to_vec())
+                .ok_or_else(|| ImageCodecError::EncodeFailed("GIF RGBA mismatch".to_owned()))?;
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Gif)
+                .map_err(|e| ImageCodecError::EncodeFailed(e.to_string()))?;
+        }
+        _ => return Err(ImageCodecError::UnsupportedFormat(fmt)),
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1284,5 +1443,292 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn encode_image_rgba8_formats_and_strip_png_roundtrip() {
+        // 1. Multi-format encoding + decode verification
+        let w = 16u32;
+        let h = 12u32;
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                rgba.extend_from_slice(&[(x * 16) as u8, (y * 20) as u8, 120, 255]);
+            }
+        }
+        for (ext, expected_fmt) in [
+            ("png", ImageFormat::Png),
+            ("jpg", ImageFormat::Jpeg),
+            ("jpeg", ImageFormat::Jpeg),
+            ("webp", ImageFormat::WebP),
+            ("tif", ImageFormat::Tiff),
+            ("tiff", ImageFormat::Tiff),
+            ("bmp", ImageFormat::Bmp),
+            ("tga", ImageFormat::Tga),
+            ("qoi", ImageFormat::Qoi),
+            ("ico", ImageFormat::Ico),
+            ("gif", ImageFormat::Gif),
+        ] {
+            let encoded = encode_image_rgba8(&rgba, w, h, ext, 90)
+                .unwrap_or_else(|e| panic!("encode {ext} failed: {e}"));
+            let decoded = ImageReader::with_format(Cursor::new(&encoded), expected_fmt)
+                .decode()
+                .unwrap_or_else(|e| panic!("decode {ext} failed: {e}"))
+                .to_rgba8();
+            assert_eq!(
+                decoded.dimensions(),
+                (w, h),
+                "dimensions mismatch for {ext}"
+            );
+        }
+
+        // 2. JPEG composites transparent pixels over white [255, 255, 255]
+        let transparent_px = [0u8, 0, 0, 0].repeat(4 * 4);
+        let jpg_bytes = encode_image_rgba8(&transparent_px, 4, 4, ".JPG", 95).unwrap();
+        let jpg_dec = ImageReader::with_format(Cursor::new(&jpg_bytes), ImageFormat::Jpeg)
+            .decode()
+            .unwrap()
+            .to_rgba8();
+        for px in jpg_dec.pixels() {
+            assert!(
+                px[0] >= 250 && px[1] >= 250 && px[2] >= 250,
+                "expected white JPEG composite, got {px:?}"
+            );
+        }
+
+        // 3. ICO downscales > 256 px to <= 256 via thumbnail
+        let large_rgba = [40u8, 120, 220, 255].repeat(300 * 200);
+        let ico_bytes = encode_image_rgba8(&large_rgba, 300, 200, "ico", 90).unwrap();
+        let ico_dec = ImageReader::with_format(Cursor::new(&ico_bytes), ImageFormat::Ico)
+            .decode()
+            .unwrap();
+        assert!(ico_dec.width() <= 256 && ico_dec.height() <= 256);
+        assert_eq!(ico_dec.width(), 256);
+
+        // 4. Error paths
+        assert_eq!(
+            encode_image_rgba8(&rgba, 0, 12, "png", 90)
+                .unwrap_err()
+                .code(),
+            "encode_failed"
+        );
+        assert_eq!(
+            encode_image_rgba8(&[0u8; 4], w, h, "png", 90)
+                .unwrap_err()
+                .code(),
+            "encode_failed"
+        );
+        assert_eq!(
+            encode_image_rgba8(&rgba, w, h, "avif", 90)
+                .unwrap_err()
+                .code(),
+            "unsupported_format"
+        );
+
+        // 5. Strip PNG encoder + dimension prober
+        let strip_png = encode_png_rgba8_by_strips(32, 20, 7, |y0, rows, buf| {
+            for r in 0..rows {
+                let y = y0 + r;
+                for x in 0..32u32 {
+                    let off = ((r * 32 + x) * 4) as usize;
+                    buf[off..off + 4].copy_from_slice(&[(x * 7) as u8, (y * 11) as u8, 200, 255]);
+                }
+            }
+        })
+        .unwrap();
+        assert_eq!(probe_png_bytes_dimensions(&strip_png).unwrap(), (32, 20));
+        let (pw, ph, dec_px) = decode_png_bytes(&strip_png).unwrap();
+        assert_eq!((pw, ph), (32, 20));
+        assert_eq!(
+            &dec_px[((13 * 32 + 5) * 4)..((13 * 32 + 5) * 4 + 4)],
+            &[35, 143, 200, 255]
+        );
+    }
+
+    #[cfg(feature = "extended-formats")]
+    #[test]
+    fn decode_psd_stack_bytes_handles_flattened_multilayer_and_inverted_bounds() {
+        fn push_be16(out: &mut Vec<u8>, v: u16) {
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+        fn push_be32(out: &mut Vec<u8>, v: u32) {
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+        fn push_ibe32(out: &mut Vec<u8>, v: i32) {
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+
+        // Helper to build a synthetic uncompressed 8BPS RGBA PSD
+        struct SpecLayer<'a> {
+            top: i32,
+            left: i32,
+            bottom: i32,
+            right: i32,
+            blend: &'a [u8; 4],
+            opacity: u8,
+            clipping: u8,
+            flags: u8,
+            name: &'a str,
+            rgba: [u8; 4],
+        }
+
+        fn build_psd(w: u32, h: u32, layers: &[SpecLayer<'_>], composite_px: [u8; 4]) -> Vec<u8> {
+            let mut out = Vec::new();
+            // Header (26 bytes)
+            out.extend_from_slice(b"8BPS");
+            push_be16(&mut out, 1);
+            out.extend_from_slice(&[0u8; 6]);
+            push_be16(&mut out, 4); // RGBA
+            push_be32(&mut out, h);
+            push_be32(&mut out, w);
+            push_be16(&mut out, 8);
+            push_be16(&mut out, 3); // RGB
+
+            // Color mode data + Image resources (empty)
+            push_be32(&mut out, 0);
+            push_be32(&mut out, 0);
+
+            // Layer & Mask Information section
+            if layers.is_empty() {
+                push_be32(&mut out, 0);
+            } else {
+                let mut layer_info = Vec::new();
+                layer_info.extend_from_slice(&(layers.len() as i16).to_be_bytes());
+
+                let mut channel_blobs = Vec::new();
+                for l in layers {
+                    push_ibe32(&mut layer_info, l.top);
+                    push_ibe32(&mut layer_info, l.left);
+                    push_ibe32(&mut layer_info, l.bottom);
+                    push_ibe32(&mut layer_info, l.right);
+
+                    let lw = (l.right - l.left).max(0) as usize;
+                    let lh = (l.bottom - l.top).max(0) as usize;
+                    let plane_len = lw * lh;
+                    let ch_len = (2 + plane_len) as u32;
+
+                    push_be16(&mut layer_info, 4);
+                    for (cid, val) in [
+                        (-1i16, l.rgba[3]),
+                        (0, l.rgba[0]),
+                        (1, l.rgba[1]),
+                        (2, l.rgba[2]),
+                    ] {
+                        layer_info.extend_from_slice(&cid.to_be_bytes());
+                        push_be32(&mut layer_info, ch_len);
+                        push_be16(&mut channel_blobs, 0); // raw compression
+                        channel_blobs.resize(channel_blobs.len() + plane_len, val);
+                    }
+
+                    layer_info.extend_from_slice(b"8BIM");
+                    layer_info.extend_from_slice(l.blend);
+                    layer_info.push(l.opacity);
+                    layer_info.push(l.clipping);
+                    layer_info.push(l.flags);
+                    layer_info.push(0);
+
+                    // Extra data: mask(4)=0, blending(4)=0, pascal name (padded to 4)
+                    let name_bytes = l.name.as_bytes();
+                    let pad = (4 - ((name_bytes.len() + 1) % 4)) % 4;
+                    let extra_len = 4 + 4 + 1 + name_bytes.len() + pad;
+                    push_be32(&mut layer_info, extra_len as u32);
+                    push_be32(&mut layer_info, 0);
+                    push_be32(&mut layer_info, 0);
+                    layer_info.push(name_bytes.len() as u8);
+                    layer_info.extend_from_slice(name_bytes);
+                    layer_info.resize(layer_info.len() + pad, 0);
+                }
+                layer_info.extend_from_slice(&channel_blobs);
+
+                let mut section = Vec::new();
+                push_be32(&mut section, layer_info.len() as u32);
+                section.extend_from_slice(&layer_info);
+                push_be32(&mut section, 0); // global layer mask info
+
+                push_be32(&mut out, section.len() as u32);
+                out.extend_from_slice(&section);
+            }
+
+            // Image Data Section (merged composite, planar R, G, B, A)
+            push_be16(&mut out, 0);
+            let px_count = (w * h) as usize;
+            for c in [
+                composite_px[0],
+                composite_px[1],
+                composite_px[2],
+                composite_px[3],
+            ] {
+                out.resize(out.len() + px_count, c);
+            }
+            out
+        }
+
+        // Case 1: Flattened PSD (0 layers -> fallback to doc.rgba())
+        let flat = build_psd(4, 3, &[], [10, 20, 30, 255]);
+        let flat_stack = decode_psd_stack_bytes(&flat, &DecodeLimits::default()).unwrap();
+        assert_eq!((flat_stack.width, flat_stack.height), (4, 3));
+        assert_eq!(flat_stack.layers.len(), 1);
+        assert_eq!(flat_stack.layers[0].name, "Layer 1");
+        assert_eq!(&flat_stack.layers[0].rgba[0..4], &[10, 20, 30, 255]);
+
+        // Case 2: Multi-layer + blank name fallback + inverted rect skipped cleanly
+        // Note: PSD binary stores layer records top-to-bottom (`psd` reverses them to bottom-to-top).
+        let multi = build_psd(
+            4,
+            4,
+            &[
+                SpecLayer {
+                    top: 0,
+                    left: 0,
+                    bottom: 4,
+                    right: 4,
+                    blend: b"mul ",
+                    opacity: 128,
+                    clipping: 1,
+                    flags: 0x00, // hidden
+                    name: "Shade",
+                    rgba: [40, 80, 160, 255],
+                },
+                SpecLayer {
+                    top: 3,
+                    left: 0,
+                    bottom: 1, // inverted: bottom < top -> skipped without panic
+                    right: 4,
+                    blend: b"norm",
+                    opacity: 255,
+                    clipping: 0,
+                    flags: 0x02,
+                    name: "Inverted",
+                    rgba: [0, 0, 0, 0],
+                },
+                SpecLayer {
+                    top: 0,
+                    left: 0,
+                    bottom: 4,
+                    right: 4,
+                    blend: b"norm",
+                    opacity: 255,
+                    clipping: 0,
+                    flags: 0x02, // visible in psd 0.3.5
+                    name: "",
+                    rgba: [200, 10, 20, 255],
+                },
+            ],
+            [0, 0, 0, 255],
+        );
+        let stack = decode_psd_stack_bytes(&multi, &DecodeLimits::default()).unwrap();
+        assert_eq!(stack.layers.len(), 2);
+        assert_eq!(stack.layers[0].name, "Layer 1");
+        assert!(stack.layers[0].visible);
+        assert!(!stack.layers[0].clipped_to_below);
+        assert_eq!(stack.layers[0].blend_mode, "normal");
+        assert_eq!(&stack.layers[0].rgba[0..4], &[200, 10, 20, 255]);
+
+        assert_eq!(stack.layers[1].name, "Shade");
+        assert!(!stack.layers[1].visible);
+        assert!(stack.layers[1].clipped_to_below);
+        assert_eq!(stack.layers[1].blend_mode, "multiply");
+        assert!((stack.layers[1].opacity - (128.0 / 255.0)).abs() < 1e-4);
+        assert_eq!(&stack.layers[1].rgba[0..4], &[40, 80, 160, 255]);
     }
 }

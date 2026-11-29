@@ -1,6 +1,6 @@
-# Kiến trúc Photon Framework Workspace (`0.1.5-dev`)
+# Kiến trúc Photon Framework Workspace (`0.1.6-dev`)
 
-> **Ghi chú giai đoạn**: Dự án đã hoàn thành **Phase 1 → Phase 8**: bổ sung hỗ trợ container **`.cbz` / `.zip` / `.pdf`** dùng chung qua `comp-open::VirtualEntryRef` & `comp-image::container`, mở rộng **Tier-3 `StreamedOverview`** cho ảnh lớn ngoài PNG (`TIFF`, `JPEG` qua lazy `libturbojpeg.so.0`, `QOI`, `BMP`, `TGA` RLE/raw, `PNM`, `Farbfeld`, `SVG/SVGZ`, `PNG` 8/16-bit), chuẩn hóa cơ chế popover toggle / **`Appearance & Settings`** (trailing checkmark + stay-open), resize **Floating Panel** đa cạnh/góc vượt >50% khung và **Quick Actions tách lẻ từng nút** bỏ khóa cứng + ghim ưu tiên hiển thị. Ứng dụng `image-editor` nằm trong lộ trình tiếp theo.
+> **Ghi chú giai đoạn**: Dự án đã hoàn thành **Phase 1 → Phase 9 (`0.1.6-dev`)**: ngoài nền tảng **L1 (`fw-*`)**, **L2 (`comp-*`)**, **`image-viewer`** và **`image-browser`**, đã hoàn thiện toàn bộ **`photon-image-editor` (9A–9E)** với kiến trúc tile thưa Copy-on-Write (`256×256` CPU tiles), `CpuCompositeCache`, `CompositorWorker` nền tách UI thread, GPU `TiledViewportPool` (`512×512`), OpenRaster `.ora` round-trip, `.psd` layer-stack import, Export nguyên tử `.tmp`/`.bak` chống silent flatten, chuẩn hóa **Scroll Zoom độc lập FPS** dùng chung qua `comp-egui-viewport::compute_scroll_zoom_factor`, và tách vùng **Edge Nav** khỏi Overlay Filmstrip trên Image Viewer.
 
 ## 1. Mô hình Ba Tầng & Ranh giới Crate
 
@@ -34,6 +34,11 @@ Các thư viện chức năng chọn lọc để tái sử dụng giữa Viewer,
   - `src/components/{top_bar,canvas_stage,filmstrip,inspector_panel,appearance_popover,status_bar}.rs`
   - `src/thumbnail_coordinator.rs`: Khởi tạo lười (0 tác vụ khi Filmstrip OFF), khử trùng lặp, ưu tiên ô gần tâm vùng nhìn, hàng đợi tối đa `64`, RAM LRU `32 MiB`, Negative Error Cache `15s` TTL và huỷ hợp tác tức thì qua `visibility_epoch` / `collection_epoch`.
   - `src/thumbnail_textures.rs`: GPU `TextureHandle` LRU `32 MiB` độc lập với ảnh chính, giới hạn tối đa `3` texture uploads/frame và giải phóng tức thì toàn bộ VRAM thumbnail khi ẩn Filmstrip.
+
+- **`editor-protocol` / `editor-core` / `editor-host` / `editor-headless` / `editor-cli` / `editor-gui` (`crates/apps/image-editor/*`)**:
+  - **Core Document & Sparse CoW Tiles (`editor-core`)**: Quản lý đa tài liệu (`SharedDocumentStore` dùng `Arc<RwLock<...>>` — `0` pixel payload qua IPC/watch/journal). Mỗi Raster layer lưu `TiledSurface` (`256×256` RGBA8 tiles) và `TiledMask` (`256×256` alpha tiles) dạng thưa: layer trống trên canvas `16384×16384` cấp phát **`0` tiles / `0 B`**; `DuplicateLayer` nhân bản con trỏ `Arc` (`0` byte pixel sao chép, tách tile đơn lẻ khi ghi). Hỗ trợ 7 chế độ hòa trộn W3C Straight-RGBA8 (`Normal`, `Multiply`, `Screen`, `Overlay`, `Darken`, `Lighten`, `Difference`), liên kết/ngắt liên kết mask, clipping chains và lịch sử `HistoryOp` + gộp thao tác kéo liên tục (`gesture_id`).
+  - **Incremental Compositor & GPU Stage (`editor-core::compositor`, `editor-gui::{compositor_worker,canvas_stage}`)**: `CompositorWorker` sở hữu `CpuCompositeCache` ngoài luồng UI, chỉ tái tổng hợp các tile bẩn, hủy ngay tác vụ cũ (`cancelled_jobs`) khi đổi document/revision/generation, và chỉ đánh thức repaint khi có kết quả hoàn tất (`0` idle GPU uploads). `TiledViewportPool` trình chiếu qua `512×512` (`510 + 1 px` guard border chống nứt đường ghép tại zoom lẻ, `Linear` `< 4.0×` và `Nearest` `>= 4.0×`), không bao giờ cộng dồn alpha giữa overview và tile chi tiết.
+  - **Persistence & Safe Export (`editor-core::io`, `comp-image::extended`)**: Đọc/ghi OpenRaster `.ora` (`mimetype` Stored đầu tiên, `stack.xml` + lồng `<stack>`, `data/layer_*.png` crop thưa + `1×1` cho layer trống, `mergedimage.png` stream theo dải, `Thumbnails/thumbnail.png <= 256×256`, kèm metadata `photon:*` bảo toàn mask/clipping), nhập layer stack `.psd` (`decode_psd_stack` bọc `catch_unwind`), từ chối silent flatten khi lưu định dạng phẳng (`flatten_confirmation_required`), chặn ghi đè tệp nguồn (`cannot_overwrite_source`), và ghi nguyên tử `.tmp` + sao lưu `.bak` qua `fw-storage`.
 
 ---
 

@@ -1,6 +1,6 @@
 # Đặc tả CLI, Per-App Config & MCP Contract (`CLI.md`)
 
-> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho cả Image Viewer (`photon-image-viewer*`) và Image Browser (`photon-image-browser*`) ở phiên bản **`0.1.4-dev`**. Khi cài kênh Dev qua `just install-dev viewer` / `just install-dev browser`, các lệnh tương ứng mang hậu tố `-dev` và mặc định `profile = dev` với tệp cấu hình riêng từng app.
+> **Ghi chú giai đoạn**: Cú pháp dưới đây áp dụng cho cả Image Viewer (`photon-image-viewer*`), Image Browser (`photon-image-browser*`) và Image Editor (`photon-image-editor*`) ở phiên bản **`0.1.6-dev`**. Khi cài kênh Dev qua `just install-dev <viewer|browser|editor>`, các lệnh tương ứng mang hậu tố `-dev` và mặc định `profile = dev` với tệp cấu hình riêng từng app.
 
 ## 1. Khởi chạy Instance (`GUI` & `Headless`)
 
@@ -130,4 +130,61 @@ photon-image-browserctl debug action --target-id btn-settings --action click
 photon-image-browserctl debug screenshot --output shot.png
 photon-image-browserctl mcp     # MCP 2024-11-05 tools: browser_status, browser_query, browser_dispatch, browser_screenshot, browser_ui_tree
 photon-image-browserctl quit
+```
+
+---
+
+## 5. CLI & MCP cho `photon-image-editorctl`
+
+```bash
+# Khởi chạy Editor GUI hoặc Headless
+photon-image-editor /path/to/project.ora
+photon-image-editor-headless --profile sandbox --sandbox-dir /tmp/sb --instance hl /path/to/image.png
+
+# Quản lý cấu hình độc lập (~/.config/photon-image-editor[-dev]/config.json) & chẩn đoán
+photon-image-editorctl status
+photon-image-editorctl diagnostics
+photon-image-editorctl config path | show | init | validate
+photon-image-editorctl query state | normalized-state | schema | config | diagnostics | supported-formats
+
+# Tài liệu, mở/nhập/lưu/xuất an toàn
+photon-image-editorctl new-doc --title "Canvas" --width 1920 --height 1080
+photon-image-editorctl open /path/to/layered.psd
+photon-image-editorctl import-layer /path/to/overlay.png
+photon-image-editorctl save --path /path/to/project.ora
+photon-image-editorctl export /path/to/delivery.png --confirm-flatten --quality 92
+photon-image-editorctl close-doc 1
+photon-image-editorctl select-doc 2
+
+# Thao tác Layer, Mask, Clipping & History
+photon-image-editorctl add-layer --name "Ink"
+photon-image-editorctl duplicate-layer 2
+photon-image-editorctl rename-layer 2 "Renamed"
+photon-image-editorctl reorder-layer 2 0
+photon-image-editorctl select-layers 1 2 --active 2
+photon-image-editorctl move-layer 2 24 -12 --gesture-id mv-1
+photon-image-editorctl set-opacity 2 0.75 --gesture-id op-1
+photon-image-editorctl set-blend-mode 2 multiply   # normal|multiply|screen|overlay|darken|lighten|difference
+photon-image-editorctl set-visibility 2 true
+photon-image-editorctl set-locked 2 false
+photon-image-editorctl set-alpha-lock 2 false
+photon-image-editorctl add-mask 2
+photon-image-editorctl set-mask-enabled 2 true
+photon-image-editorctl remove-mask 2
+photon-image-editorctl set-clipped 2 true
+photon-image-editorctl set-tool move               # move|hand|zoom
+photon-image-editorctl undo
+photon-image-editorctl redo
+photon-image-editorctl jump-history 1
+
+# Debug UI, Automation, Journal Replay & MCP 2024-11-05
+photon-image-editorctl debug ui-tree
+photon-image-editorctl debug ui-action --target editor-canvas-stage --action zoom_by:1.33
+photon-image-editorctl debug ui-action --target editor-canvas-stage --action pan:110,-65
+photon-image-editorctl debug screenshot --output shot.png
+photon-image-editorctl journal export --output session.jsonl
+photon-image-editorctl journal replay --input session.jsonl --stop-on-error
+photon-image-editorctl run-scenario scenarios/editor.json
+photon-image-editorctl mcp     # MCP 2024-11-05 tools: editor_status, editor_query, editor_dispatch, editor_screenshot, editor_ui_tree, editor_diagnostics
+photon-image-editorctl shutdown
 ```

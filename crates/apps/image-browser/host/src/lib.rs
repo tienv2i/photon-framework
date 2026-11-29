@@ -107,12 +107,19 @@ pub fn resolve_thumb_cache_dir(paths: &AppPaths) -> PathBuf {
 
 fn record_recent_for_command(recent_path: &Path, cmd: &BrowserCommand) {
     let raw_target = match cmd {
-        BrowserCommand::OpenFolder { path } | BrowserCommand::Navigate { path } => path.as_str(),
+        BrowserCommand::OpenFolder { path }
+        | BrowserCommand::Navigate { path }
+        | BrowserCommand::RevealFile { path } => path.as_str(),
         _ => return,
     };
     if let Some(decoded) = decode_uri_or_path(raw_target) {
+        let recorded = if decoded.is_file() {
+            decoded.parent().unwrap_or(&decoded).to_path_buf()
+        } else {
+            decoded
+        };
         let mut recent = RecentItemsFile::load(recent_path);
-        recent.record_opened(&decoded.to_string_lossy(), DEFAULT_MAX_RECENT_ITEMS);
+        recent.record_opened(&recorded.to_string_lossy(), DEFAULT_MAX_RECENT_ITEMS);
         let _ = recent.save(recent_path);
     }
 }
@@ -151,6 +158,7 @@ pub fn try_forward_open_to_default_instance(
     profile: Option<&str>,
     sandbox_dir: Option<PathBuf>,
     target: Option<&str>,
+    reveal: bool,
 ) -> Result<bool, String> {
     let (_, default_paths) = resolve_browser_identity(profile, sandbox_dir, Some("default"))?;
     let sock = default_paths.socket_path;
@@ -158,13 +166,16 @@ pub fn try_forward_open_to_default_instance(
         return Ok(false);
     }
     if let Some(path) = target {
-        let env = Envelope::new(
-            "reuse-open-folder",
-            ClientKind::Cli,
+        let cmd = if reveal || Path::new(path).is_file() {
+            BrowserCommand::RevealFile {
+                path: path.to_owned(),
+            }
+        } else {
             BrowserCommand::OpenFolder {
                 path: path.to_owned(),
-            },
-        );
+            }
+        };
+        let env = Envelope::new("reuse-open-folder", ClientKind::Cli, cmd);
         let req: IpcRequest<BrowserCommand, BrowserQuery> = IpcRequest::Dispatch { envelope: env };
         let resp: Result<IpcResponse<BrowserEvent>, String> =
             rt_handle.block_on(send_once_timeout(
@@ -189,6 +200,7 @@ pub struct HostLaunchConfig {
     pub mode: String,
     pub config_path: Option<PathBuf>,
     pub initial_target: Option<String>,
+    pub initial_reveal: bool,
     pub with_stderr_log: bool,
     pub io_mode_override: Option<IoModeSetting>,
     pub thumb_diag: ThumbDiagnosticsSlot,
@@ -205,6 +217,7 @@ impl Default for HostLaunchConfig {
             mode: "headless".to_owned(),
             config_path: None,
             initial_target: None,
+            initial_reveal: false,
             with_stderr_log: false,
             io_mode_override: None,
             thumb_diag: Arc::new(std::sync::Mutex::new(ThumbDiagnostics::default())),
@@ -331,11 +344,12 @@ impl StartedBrowserHost {
         });
 
         if let Some(target) = initial_dir {
-            let env = Envelope::new(
-                "boot-open-folder",
-                ClientKind::Cli,
-                BrowserCommand::OpenFolder { path: target },
-            );
+            let cmd = if cfg.initial_reveal || Path::new(&target).is_file() {
+                BrowserCommand::RevealFile { path: target }
+            } else {
+                BrowserCommand::OpenFolder { path: target }
+            };
+            let env = Envelope::new("boot-open-folder", ClientKind::Cli, cmd);
             let core_boot = core.clone();
             let journal_boot = journal.clone();
             let recent_boot = paths.recent_items_file();

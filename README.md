@@ -1,13 +1,13 @@
-# Photon Framework Workspace (`0.1.5-dev`)
+# Photon Framework Workspace (`0.1.6-dev`)
 
-> **Trạng thái hiện tại (Phase 8 Completed — `.cbz`/`.zip`/`.pdf` Containers, Non-PNG Large-Image Streaming, Popover/Floating Panel Mechanics & Ungrouped Priority Quick Actions)**: Nền tảng đa ứng dụng Photon gồm **L1 (`fw-*`, `8` crates)**, **L2 (`comp-image`, `comp-dir-scan`, `comp-open`, `comp-egui-viewport`, `comp-egui-kit`, `5` crates)** và hai ứng dụng độc lập **`photon-image-viewer`** (`0.1.5-dev`: mở trực tiếp **`.cbz`/`.zip`/`.pdf`** bằng `VirtualEntryRef` chuẩn Filmstrip/Dual/Manhwa/Color & Light, **streaming `O(width)` / scale-on-decode cho ảnh lớn ngoài PNG** (`TIFF`, `JPEG` via lazy `libturbojpeg.so.0`, `QOI`, `BMP`, `TGA` RLE/raw, `PNM`, `Farbfeld`, `SVG/SVGZ`, `PNG` 8/16-bit), **Floating Panel** kéo mọi cạnh/góc vượt >50% khung, popover **`Appearance & Settings`** mở/đóng 2 nhịp + stay-open toggle + trailing checkmark, cùng **Quick Actions tách lẻ từng nút** bỏ khóa cứng + nút **`Pin` ưu tiên giữ hiển thị** trước khi tự ẩn vào `...`) cùng **`photon-image-browser`** (`Grid | List | Details` ảo hóa `O(visible)` với disk cache QOI `.phth`, Quick Access / Explorer `/`, Review/Info, Viewer handoff; phần Batch & Plugin thuộc lộ trình sau).
+> **Trạng thái hiện tại (Phase 9 Completed — Photon Image Editor `9A–9E` & Scroll/Filmstrip Bugfixes)**: Nền tảng đa ứng dụng Photon gồm **L1 (`fw-*`, `8` crates)**, **L2 (`comp-*`, `5` crates)** và đầy đủ 3 ứng dụng độc lập: **`photon-image-viewer`** (mở trực tiếp `.cbz`/`.zip`/`.pdf`, Tier-3 streaming cho ảnh lớn ngoài PNG, Filmstrip `O(visible)`, Manga Dual / Manhwa Vertical, Color & Light, sửa overlap Filmstrip/Edge-Nav), **`photon-image-browser`** (`Grid | List | Details` ảo hóa `O(visible)` với disk cache QOI `.phth`, Quick Access / Explorer `/`, Review/Info, Viewer handoff), và **`photon-image-editor`** (`0.1.6-dev`: engine `256×256` sparse Copy-on-Write tiles, 7 W3C blend modes, mask/clipping, Undo/Redo tile-delta + gesture coalescing, OpenRaster `.ora` round-trip, `.psd` layer-stack import, Export an toàn không silent flatten + atomic `.tmp`/`.bak`, `512×512` `CompositorWorker` + `TiledViewportPool`, chuẩn hóa scroll zoom độc lập FPS dùng chung).
 
 ## Kiến trúc 3 tầng
 
 Một Git repository và một Cargo workspace duy nhất với ranh giới phụ thuộc được kiểm tra tự động bằng `scripts/check_deps.py`:
 
 ```text
-Photon Workspace (0.1.5-dev — 25 crates)
+Photon Workspace (0.1.6-dev — 31 crates)
 ├── L3 Applications (crates/apps/*) — Độc lập từng app (build, install, install-dev & config.json riêng)
 │   ├── image-viewer/
 │   │   ├── protocol          [Commands, Queries, ViewerConfig (Ungrouped Quick Actions + pinned priority, ViewportBackground, DecodeBudget/GPU Tile/WindowConfig)]
@@ -21,7 +21,12 @@ Photon Workspace (0.1.5-dev — 25 crates)
 │   │   ├── host / headless   [bin: photon-image-browser-headless — IPC server, LaunchLock, journal replay, xdg_activation_v1]
 │   │   ├── cli               [bin: photon-image-browserctl — CLI navigation/ops/config/thumb-diagnostics & MCP 2024-11-05]
 │   │   └── gui               [bin: photon-image-browser — MenuBar + QuickActions, Unified Address+Browser Canvas, Virtualized Grid/List/Details]
-│   └── image-editor/         [Roadmap — chưa tạo crate]
+│   └── image-editor/
+│       ├── protocol          [EditorCommand/Query/State/EditorConfig (~/.config/photon-image-editor[-dev]/config.json)]
+│       ├── core              [Sparse CoW 256×256 TiledSurface/TiledMask, 7 W3C blend modes, Clipping, CpuCompositeCache, .ora/.psd/atomic Export — 0% GUI]
+│       ├── host / headless   [bin: photon-image-editor-headless — IPC server, LaunchLock, recent.json, journal replay — 0% GUI]
+│       ├── cli               [bin: photon-image-editorctl — CLI document/layer/mask/history/export/journal/diagnostics & MCP 2024-11-05]
+│       └── gui               [bin: photon-image-editor — eframe glow + CompositorWorker + TiledViewportPool, Layers/History panels, Save/Export flatten modal]
 │
 ├── L2 Shared Components (crates/components/*) — Thư viện chức năng tùy chọn, KHÔNG bọc lại egui, 0% L1/L3
 │   ├── comp-image            [Non-GUI: 24+ codec + CBZ/ZIP/PDF (`pdfinfo`/`pdftoppm`), lazy `libheif.so.1` + `libturbojpeg.so.0`, EXIF 1..=8, thumbnails, LOD MipPyramid, streaming overview]
@@ -61,16 +66,19 @@ just apps
 # 2. Build riêng từng app / từng vai trò (mặc định bản dev nhanh; chỉ dùng build-release khi có yêu cầu)
 just build viewer --with-headless
 just build browser --with-headless
+just build editor --with-headless
 just build-release viewer --with-headless   # Tuỳ chọn phát hành / benchmark --release
 
-# 3. Cài đặt bản Prod hoặc bản Dev chạy song song vào ~/.local (không cần sudo, đủ 44 MIME ảnh)
+# 3. Cài đặt bản Prod hoặc bản Dev chạy song song vào ~/.local (không cần sudo)
 just install-user viewer
 just install-dev viewer        # ~2s incremental (tạo photon-image-viewer-dev + .Dev.desktop)
 just install-dev browser       # Cài song song photon-image-browser-dev + .Dev.desktop
+just install-dev editor        # Cài song song photon-image-editor-dev + .Dev.desktop
 just relink-dev viewer         # ~110 ms cập nhật wrapper/.desktop không build lại
 
-# 4. Chạy trọn bộ kiểm tra kiến trúc, clippy, unit/integration tests, E2E Viewer & Browser trên bản dev
+# 4. Chạy trọn bộ kiểm tra kiến trúc, clippy, unit/integration tests, E2E Viewer/Browser/Editor trên bản dev
 just check
+python3 scripts/verify_phase9_editor.py
 python3 scripts/verify_phase8_containers_and_streaming.py
 python3 scripts/verify_phase7_browser.py
 python3 scripts/verify_phase6_ux_reader_modes.py
@@ -93,4 +101,4 @@ python3 scripts/archive_walkthrough.py
 
 ## Giấy phép
 
-Phát hành theo giấy phép [MIT License](LICENSE) — Copyright (c) 2026 `tienv2i`.
+Phát hành theo giấy phép [Apache License 2.0](LICENSE) — Copyright (c) 2026 `tienv2i`. Mọi bản phân phối lại hoặc sản phẩm phái sinh cần giữ nguyên thông tin ghi công tác giả theo tệp [NOTICE](NOTICE).

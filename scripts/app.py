@@ -105,7 +105,11 @@ VIEWER_MIME_LIST: tuple[str, ...] = (
     "image/x-dcraw",
 )
 VIEWER_MIMES = ";".join(VIEWER_MIME_LIST) + ";"
-EDITOR_MIMES = "image/png;image/jpeg;image/webp;image/tiff;image/avif;image/heic;image/heif;"
+EDITOR_MIMES = (
+    "image/openraster;image/png;image/jpeg;image/webp;image/tiff;"
+    "image/avif;image/heic;image/heif;image/bmp;image/gif;image/qoi;"
+    "image/x-tga;image/vnd.microsoft.icon;image/vnd.adobe.photoshop;"
+)
 
 APP_SPECS: dict[str, AppSpec] = {
     "viewer": AppSpec(

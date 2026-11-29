@@ -1020,28 +1020,41 @@ fn render_info_body(
         }
         key_value_row(ui, "Path", &sel.path);
 
-        if sel.is_dir {
-            ui.add_space(6.0);
-            let is_fav = state.favorites.iter().any(|f| f == &sel.path);
-            let lbl = if is_fav {
-                "Unpin Quick Access"
-            } else {
-                "Pin to Quick Access"
-            };
-            let ic = if is_fav { Icon::PinOff } else { Icon::Star };
-            if button(ui, lbl, Some(ic), ButtonVariant::Secondary, true).clicked() {
-                let cmd = if is_fav {
-                    BrowserCommand::RemoveFavorite {
-                        path: sel.path.clone(),
-                    }
-                } else {
-                    BrowserCommand::AddFavorite {
-                        path: sel.path.clone(),
-                    }
-                };
-                intents.push(BrowserUiIntent::Domain(cmd));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let loc_btn = button(
+                ui,
+                "Locate in View",
+                Some(Icon::Search),
+                ButtonVariant::Secondary,
+                true,
+            )
+            .on_hover_text("Scroll to the selected item in the current folder (Ctrl+G)");
+            if loc_btn.clicked() {
+                intents.push(BrowserUiIntent::LocateSelectedRequested);
             }
-        }
+            if sel.is_dir {
+                let is_fav = state.favorites.iter().any(|f| f == &sel.path);
+                let lbl = if is_fav {
+                    "Unpin Quick Access"
+                } else {
+                    "Pin to Quick Access"
+                };
+                let ic = if is_fav { Icon::PinOff } else { Icon::Star };
+                if button(ui, lbl, Some(ic), ButtonVariant::Secondary, true).clicked() {
+                    let cmd = if is_fav {
+                        BrowserCommand::RemoveFavorite {
+                            path: sel.path.clone(),
+                        }
+                    } else {
+                        BrowserCommand::AddFavorite {
+                            path: sel.path.clone(),
+                        }
+                    };
+                    intents.push(BrowserUiIntent::Domain(cmd));
+                }
+            }
+        });
     } else {
         ui.label(egui::RichText::new("No selection").color(pal.text_muted));
     }

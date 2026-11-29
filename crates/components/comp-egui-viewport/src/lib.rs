@@ -11,7 +11,8 @@ pub mod thumb_pool;
 pub mod tiled;
 
 use egui::{
-    Color32, ColorImage, Context, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions, Vec2,
+    Color32, ColorImage, Context, Event, InputState, MouseWheelUnit, Pos2, Rect, TextureFilter,
+    TextureHandle, TextureOptions, TouchPhase, Vec2,
 };
 
 pub use reader::{
@@ -20,9 +21,10 @@ pub use reader::{
 };
 pub use thumb_pool::{DEFAULT_THUMB_UPLOADS_PER_FRAME, ThumbTextureKey, ThumbnailTexturePool};
 pub use tiled::{
-    MAX_TILE_UPLOADS_PER_FRAME, OVERVIEW_TEXTURE_OPTIONS, PaddedTileUpload, TILE_TEXTURE_OPTIONS,
-    TiledPaintCtx, TiledRenderReport, TiledViewportPool, VIEWPORT_TILE_CONTENT_PX,
-    VIEWPORT_TILE_SIZE_PX,
+    MAX_TILE_UPLOADS_PER_FRAME, MutableTiledPaintCtx, MutableTiledRenderReport,
+    OVERVIEW_TEXTURE_OPTIONS, PaddedTileUpload, TILE_TEXTURE_OPTIONS, TILE_TEXTURE_OPTIONS_NEAREST,
+    TileKey, TiledPaintCtx, TiledRenderReport, TiledViewportPool, VIEWPORT_TILE_CONTENT_PX,
+    VIEWPORT_TILE_GUARD_PX, VIEWPORT_TILE_SIZE_PX, tile_texture_options_for_scale,
 };
 
 /// Inputs for calculating a DPI-aware initial window size that fits both an image
@@ -131,12 +133,85 @@ pub fn compute_edge_nav_overlap(canvas_rect: Rect, image_rect: Rect, zone_w: f32
     (left_overlaps, right_overlaps)
 }
 
+/// Extracts the raw (unsmoothed, zero-decay) vertical wheel delta in logical points from
+/// `egui::InputState::events` for the current frame.
+pub fn raw_wheel_scroll_y(input: &InputState) -> f32 {
+    let mut sum = 0.0_f32;
+    for ev in &input.events {
+        if let Event::MouseWheel {
+            unit, delta, phase, ..
+        } = ev
+        {
+            if matches!(phase, TouchPhase::End | TouchPhase::Cancel) {
+                continue;
+            }
+            let dy = match unit {
+                MouseWheelUnit::Point => delta.y,
+                MouseWheelUnit::Line => delta.y * 50.0,
+                MouseWheelUnit::Page => delta.y * 200.0,
+            };
+            if dy.is_finite() {
+                sum += dy;
+            }
+        }
+    }
+    sum
+}
+
+/// Compute an FPS-independent multiplicative zoom factor from raw scroll wheel delta
+/// (from [`raw_wheel_scroll_y`], zero on decay frames) and touchpad/gesture `pinch_zoom_delta`.
+///
+/// Using a logarithmic exponent on `raw_scroll_y` guarantees that one discrete mouse wheel
+/// notch (`~50 pt`) and `N` finer touchpad events summing to the same delta produce the
+/// exact same cumulative zoom factor regardless of frame rate.
+pub fn compute_scroll_zoom_factor(raw_scroll_y: f32, pinch_zoom_delta: f32) -> Option<f32> {
+    const PX_PER_STEP: f32 = 50.0;
+    const BASE_STEP: f32 = 1.12;
+    const MAX_STEP: f32 = 4.0;
+
+    let mut factor = 1.0_f32;
+    let has_pinch_or_ctrl_zoom =
+        pinch_zoom_delta.is_finite() && (pinch_zoom_delta - 1.0).abs() > 1e-3;
+    if has_pinch_or_ctrl_zoom {
+        factor *= pinch_zoom_delta.clamp(0.25, 4.0);
+    } else if raw_scroll_y.is_finite() && raw_scroll_y.abs() > 0.01 {
+        let step = (raw_scroll_y / PX_PER_STEP).clamp(-MAX_STEP, MAX_STEP);
+        factor *= BASE_STEP.powf(step);
+    }
+    if (factor - 1.0).abs() > 1e-4 {
+        Some(factor)
+    } else {
+        None
+    }
+}
+
 /// Computed placement of an image inside an `egui` canvas rect.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportTransform {
     pub fit_scale: f32,
     pub effective_scale: f32,
     pub image_rect: Rect,
+}
+
+impl ViewportTransform {
+    /// Convert a screen-space logical `egui` point into unclamped image-pixel coordinates.
+    #[inline]
+    pub fn screen_to_image_px(&self, screen_pos: Pos2) -> Vec2 {
+        let scale = self.effective_scale.max(1e-6);
+        Vec2::new(
+            (screen_pos.x - self.image_rect.left()) / scale,
+            (screen_pos.y - self.image_rect.top()) / scale,
+        )
+    }
+
+    /// Convert unclamped image-pixel coordinates into screen-space logical `egui` coordinates.
+    #[inline]
+    pub fn image_to_screen_pos(&self, image_px: Vec2) -> Pos2 {
+        Pos2::new(
+            self.image_rect.left() + image_px.x * self.effective_scale,
+            self.image_rect.top() + image_px.y * self.effective_scale,
+        )
+    }
 }
 
 /// Compute fit scale, effective scale (`fit_scale * zoom` when `fit_to_window` else `zoom / ppp`),
@@ -690,5 +765,62 @@ mod tests {
             1.25,
         );
         assert!((actual_100.image_rect.width() - 160.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn viewport_transform_round_trips_coordinates_across_dpi_scales() {
+        let canvas = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(1000.0, 700.0));
+        for &ppp in &[1.0_f32, 1.25, 1.5, 2.0] {
+            for &zoom in &[0.25_f32, 1.0, 4.5] {
+                let tf = compute_viewport_transform_dpi(
+                    canvas,
+                    [1920, 1080],
+                    zoom,
+                    [35.0, -18.5],
+                    false,
+                    ppp,
+                );
+                for &pt in &[
+                    Vec2::new(0.0, 0.0),
+                    Vec2::new(960.0, 540.0),
+                    Vec2::new(1920.0, 1080.0),
+                    Vec2::new(-42.5, 1234.25),
+                ] {
+                    let screen = tf.image_to_screen_pos(pt);
+                    let back = tf.screen_to_image_px(screen);
+                    assert!(
+                        (back.x - pt.x).abs() < 1e-3 && (back.y - pt.y).abs() < 1e-3,
+                        "roundtrip failed at ppp={ppp}, zoom={zoom}: {pt:?} -> {screen:?} -> {back:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scroll_zoom_factor_is_fps_and_event_granularity_invariant() {
+        assert_eq!(compute_scroll_zoom_factor(0.0, 1.0), None);
+        assert_eq!(compute_scroll_zoom_factor(0.001, 1.0), None);
+
+        let single = compute_scroll_zoom_factor(50.0, 1.0).expect("discrete notch");
+        assert!((single - 1.12).abs() < 1e-5);
+
+        // Simulate 10 high-FPS touchpad micro-events summing to the exact same 50.0 delta
+        let mut combined_10 = 1.0_f32;
+        for _ in 0..10 {
+            combined_10 *= compute_scroll_zoom_factor(5.0, 1.0).expect("sub-step");
+        }
+        assert!(
+            (combined_10 - single).abs() < 1e-5,
+            "10-step cumulative {combined_10} != single {single}"
+        );
+
+        // Opposite direction cancels back to 1.0
+        let down = compute_scroll_zoom_factor(-50.0, 1.0).expect("zoom out");
+        assert!((single * down - 1.0).abs() < 1e-5);
+
+        // Pinch-to-zoom works independently of wheel scroll
+        let pinch = compute_scroll_zoom_factor(0.0, 1.25).expect("pinch");
+        assert!((pinch - 1.25).abs() < 1e-5);
     }
 }

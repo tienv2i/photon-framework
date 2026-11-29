@@ -149,17 +149,24 @@ def main() -> int:
         "browser-core",
         "browser-host",
         "browser-headless",
+        "editor-protocol",
+        "editor-core",
+        "editor-host",
+        "editor-headless",
     ):
         if non_gui_app_pkg in l3_pkgs:
             closure = cargo_tree_packages(non_gui_app_pkg, "normal,build") - {non_gui_app_pkg}
-            bad_gui = closure & (FORBIDDEN_GUI_CRATES | {"comp-egui-viewport", "viewer-gui", "browser-gui"})
+            bad_gui = closure & (
+                FORBIDDEN_GUI_CRATES
+                | {"comp-egui-viewport", "viewer-gui", "browser-gui", "editor-gui"}
+            )
             if bad_gui:
                 errors.append(
                     f"[L3 non-GUI] {non_gui_app_pkg} pulls GUI crates: {sorted(bad_gui)}"
                 )
 
     # 5. L3 lightweight CLIs must have ZERO GUI, ZERO image decoder, ZERO AppCore runtime
-    for cli_pkg in ("viewer-cli", "browser-cli"):
+    for cli_pkg in ("viewer-cli", "browser-cli", "editor-cli"):
         if cli_pkg in l3_pkgs:
             cli_closure = cargo_tree_packages(cli_pkg, "normal,build") - {cli_pkg}
             bad_cli = cli_closure & (
@@ -173,6 +180,9 @@ def main() -> int:
                     "browser-core",
                     "browser-host",
                     "browser-gui",
+                    "editor-core",
+                    "editor-host",
+                    "editor-gui",
                     "comp-egui-viewport",
                 }
             )
@@ -180,13 +190,6 @@ def main() -> int:
                 errors.append(
                     f"[L3 CLI] {cli_pkg} pulls forbidden GUI/decoder/actor deps: {sorted(bad_cli)}"
                 )
-
-    # 6. Ensure no empty/premature Editor crates exist yet
-    premature = [
-        name for name in (l1_pkgs + l2_pkgs + l3_pkgs) if "editor" in name
-    ]
-    if premature:
-        errors.append(f"[Scope] Premature roadmap crates found: {premature}")
 
     print("=== Dependency Gate Summary ===")
     print(f"L1 framework crates ({len(l1_pkgs)}): {', '.join(l1_pkgs)}")

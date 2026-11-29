@@ -562,7 +562,9 @@ struct FloatingResizeAction {
     left: bool,
     right: bool,
     bottom: bool,
-    delta: Vec2,
+    drag_started: bool,
+    dragging: bool,
+    total_delta: Vec2,
     reset: bool,
 }
 
@@ -735,11 +737,17 @@ fn handle_floating_resize_zones(
         } else {
             resp
         };
+        if resp.drag_started() {
+            action.drag_started = true;
+        }
         if resp.dragged() {
+            action.dragging = true;
             action.left |= z.left;
             action.right |= z.right;
             action.bottom |= z.bottom;
-            action.delta += resp.drag_delta();
+            if let Some(tot) = resp.total_drag_delta() {
+                action.total_delta = tot;
+            }
         }
         if resp.double_clicked() {
             action.reset = true;
@@ -822,12 +830,21 @@ pub fn floating_panel(
     }
 
     let area_id = egui::Id::unique(("photon_floating_panel", spec.id));
+    let reset_pass_id = area_id.with("reset_sizing_pass");
+    let force_sizing_pass = ctx.data_mut(|d| {
+        let v = d.get_temp::<bool>(reset_pass_id).unwrap_or(false);
+        if v {
+            d.remove::<bool>(reset_pass_id);
+        }
+        v
+    });
     let mut card_outcome: Option<SidebarPanelOutcome> = None;
     let mut resize_action = FloatingResizeAction::default();
     let area_resp = egui::Area::new(area_id)
         .order(egui::Order::Middle)
         .fixed_pos(pos)
         .default_size(Vec2::new(w, est_h))
+        .sizing_pass(force_sizing_pass)
         .constrain_to(constrain)
         .show(ctx, |ui| {
             ui.set_width(w);
@@ -857,46 +874,68 @@ pub fn floating_panel(
         ctx.move_to_top(area_resp.response.layer_id);
     }
 
+    let resize_anchor_id = area_id.with("resize_start_rect");
     if resize_action.reset {
+        ctx.data_mut(|d| {
+            d.remove::<[f32; 4]>(resize_anchor_id);
+            d.insert_temp(reset_pass_id, true);
+        });
         w = placement.default_width.clamp(min_w, max_w);
         manual_h = None;
         pos = clamp_pos(pos.x, pos.y, w, max_h.min(280.0));
         ctx.request_repaint();
-    } else if (resize_action.left || resize_action.right || resize_action.bottom)
-        && resize_action.delta.length_sq() > 0.0
+    } else if resize_action.dragging
+        && (resize_action.left || resize_action.right || resize_action.bottom)
     {
-        let d = resize_action.delta;
-        if resize_action.left {
-            let anchor_right = pos.x + w;
-            let min_left = (anchor_right - max_w).max(constrain.left());
-            let max_left = (anchor_right - min_w).max(min_left);
-            let next_x = (pos.x + d.x).clamp(min_left, max_left);
-            pos.x = next_x;
-            w = (anchor_right - next_x).clamp(min_w, max_w);
-        } else if resize_action.right {
-            let max_right_w = (constrain.right() - pos.x).max(min_w).min(max_w);
-            w = (w + d.x).clamp(min_w, max_right_w);
+        let base_h = manual_h.unwrap_or_else(|| card_rect.height().max(min_h));
+        let start_rect = if resize_action.drag_started {
+            let sr = [pos.x, pos.y, w, base_h];
+            ctx.data_mut(|d| d.insert_temp(resize_anchor_id, sr));
+            sr
+        } else {
+            ctx.data(|d| d.get_temp::<[f32; 4]>(resize_anchor_id))
+                .unwrap_or_else(|| {
+                    let sr = [pos.x, pos.y, w, base_h];
+                    ctx.data_mut(|d| d.insert_temp(resize_anchor_id, sr));
+                    sr
+                })
+        };
+        let d = resize_action.total_delta;
+        if d.length_sq() > 0.0 {
+            if resize_action.left {
+                let anchor_right = start_rect[0] + start_rect[2];
+                let min_left = (anchor_right - max_w).max(constrain.left());
+                let max_left = (anchor_right - min_w).max(min_left);
+                let next_x = (start_rect[0] + d.x).clamp(min_left, max_left);
+                pos.x = next_x;
+                w = (anchor_right - next_x).clamp(min_w, max_w);
+            } else if resize_action.right {
+                let max_right_w = (constrain.right() - start_rect[0]).max(min_w).min(max_w);
+                w = (start_rect[2] + d.x).clamp(min_w, max_right_w);
+            }
+            if resize_action.bottom {
+                let max_bot_h = (constrain.bottom() - start_rect[1]).max(min_h).min(max_h);
+                let next_h = (start_rect[3] + d.y).clamp(min_h, max_bot_h);
+                manual_h = Some(next_h);
+            }
+            let target_h = manual_h.unwrap_or_else(|| card_rect.height());
+            pos = clamp_pos(pos.x, pos.y, w, target_h);
+            ctx.request_repaint();
         }
-        if resize_action.bottom {
-            let cur_h = card_rect.height().max(min_h);
-            let max_bot_h = (constrain.bottom() - pos.y).max(min_h).min(max_h);
-            let next_h = (cur_h + d.y).clamp(min_h, max_bot_h);
-            manual_h = Some(next_h);
-        }
-        let target_h = manual_h.unwrap_or_else(|| card_rect.height());
-        pos = clamp_pos(pos.x, pos.y, w, target_h);
-        ctx.request_repaint();
-    } else if outcome.header_dragging && outcome.header_drag_delta.length_sq() > 0.0 {
-        pos = clamp_pos(
-            pos.x + outcome.header_drag_delta.x,
-            pos.y + outcome.header_drag_delta.y,
-            w,
-            card_rect.height(),
-        );
-        ctx.request_repaint();
     } else {
-        // Keep clamped after window resize too
-        pos = clamp_pos(pos.x, pos.y, w, card_rect.height());
+        ctx.data_mut(|d| d.remove::<[f32; 4]>(resize_anchor_id));
+        if outcome.header_dragging && outcome.header_drag_delta.length_sq() > 0.0 {
+            pos = clamp_pos(
+                pos.x + outcome.header_drag_delta.x,
+                pos.y + outcome.header_drag_delta.y,
+                w,
+                card_rect.height(),
+            );
+            ctx.request_repaint();
+        } else {
+            // Keep clamped after window resize too
+            pos = clamp_pos(pos.x, pos.y, w, card_rect.height());
+        }
     }
 
     let next_arr = [pos.x, pos.y, w, manual_h.unwrap_or(0.0)];
@@ -954,8 +993,15 @@ fn render_panel_card(
         });
     }
 
+    let frame_margin_y = card_frame.total_margin().sum().y;
     let card_resp = card_frame.show(ui, |ui| {
         ui.set_min_width(ui.available_width());
+        if !*collapsed && let Some(min_card_h) = spec.min_height_pt {
+            // Set min_height before laying out the header so egui counts from card_top,
+            // not from below the header cursor.
+            ui.set_min_height((min_card_h - frame_margin_y).max(MIN_SIDEBAR_PANEL_HEIGHT));
+        }
+        let card_top = ui.cursor().top();
 
         // Title bar strip
         let hdr_frame = Frame::NONE
@@ -1112,15 +1158,13 @@ fn render_panel_card(
         header_h = header_rect.height().max(MIN_SIDEBAR_PANEL_HEIGHT);
 
         if !*collapsed {
-            if let Some(min_card_h) = spec.min_height_pt {
-                ui.set_min_height(min_card_h.max(header_h));
-            }
+            let used_above_body = (ui.cursor().top() - card_top).max(header_h);
             let min_body_h = spec
                 .min_height_pt
-                .map(|min_card_h| (min_card_h - header_h - 1.0).max(0.0));
+                .map(|min_card_h| (min_card_h - frame_margin_y - used_above_body).max(0.0));
             let max_body_h = spec
                 .max_height_pt
-                .map(|max_card_h| (max_card_h - header_h - 1.0).max(0.0));
+                .map(|max_card_h| (max_card_h - frame_margin_y - used_above_body).max(0.0));
             if max_body_h.is_none_or(|h| h > 2.0) {
                 ui.painter().line_segment(
                     [
@@ -1458,6 +1502,233 @@ mod tests {
             last_rect.height() > constrain.height() * 0.80,
             "expected floating panel height > 80% of constrain height ({}), got {} (saved {:?})",
             constrain.height() * 0.80,
+            last_rect.height(),
+            saved_rect
+        );
+    }
+
+    #[test]
+    fn floating_panel_click_does_not_expand_and_drag_resize_tracks_exact_delta() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 40.0), Pos2::new(1190.0, 760.0));
+        let mut collapsed = false;
+        let mut saved_rect = [constrain.right() - 376.0, constrain.top(), 276.0, 0.0];
+        let mut last_rect = Rect::NOTHING;
+
+        let run_step = |ctx: &egui::Context,
+                        events: Vec<egui::Event>,
+                        saved_rect: &mut [f32; 4],
+                        collapsed: &mut bool,
+                        last_rect: &mut Rect| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |_ui| {
+                let f_out = floating_panel(
+                    ctx,
+                    SidebarPanelSpec {
+                        id: "resize-exact-test",
+                        title: "Inspector",
+                        icon: Some(Icon::Info),
+                        allow_floating: true,
+                        floating: true,
+                        ..Default::default()
+                    },
+                    FloatingPanelPlacement {
+                        default_pos: Pos2::new(constrain.right() - 376.0, constrain.top()),
+                        default_width: 276.0,
+                        min_width: 240.0,
+                        max_height: constrain.height(),
+                        constrain_rect: constrain,
+                    },
+                    Some(saved_rect),
+                    collapsed,
+                    |ui| {
+                        for i in 0..25 {
+                            ui.label(format!("Row {i}: some value here"));
+                        }
+                    },
+                );
+                *last_rect = f_out.response.rect;
+            });
+            out.textures_delta.clear();
+        };
+
+        for _ in 0..3 {
+            run_step(
+                &ctx,
+                vec![],
+                &mut saved_rect,
+                &mut collapsed,
+                &mut last_rect,
+            );
+        }
+        let init_rect = last_rect;
+        assert!((init_rect.width() - 276.0).abs() < 1.0);
+        assert!((init_rect.height() - 280.0).abs() < 1.0);
+
+        // 1. Clicking resize corner / edges without dragging must keep exact size
+        for click_pos in [
+            Pos2::new(last_rect.right() - 4.0, last_rect.bottom() - 4.0),
+            Pos2::new(last_rect.center().x, last_rect.bottom() - 2.0),
+            Pos2::new(last_rect.right() - 2.0, last_rect.center().y),
+        ] {
+            run_step(
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                &mut saved_rect,
+                &mut collapsed,
+                &mut last_rect,
+            );
+            run_step(
+                &ctx,
+                vec![egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                &mut saved_rect,
+                &mut collapsed,
+                &mut last_rect,
+            );
+            run_step(
+                &ctx,
+                vec![],
+                &mut saved_rect,
+                &mut collapsed,
+                &mut last_rect,
+            );
+            assert!(
+                (last_rect.width() - init_rect.width()).abs() < 0.5
+                    && (last_rect.height() - init_rect.height()).abs() < 0.5,
+                "clicking {click_pos:?} must not resize panel: got {last_rect:?}"
+            );
+        }
+
+        // 2. Small multi-frame drag on bottom-right (+10, +24) must track 1:1 without runaway
+        let br_start = Pos2::new(last_rect.right() - 4.0, last_rect.bottom() - 4.0);
+        run_step(
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(br_start),
+                egui::Event::PointerButton {
+                    pos: br_start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut saved_rect,
+            &mut collapsed,
+            &mut last_rect,
+        );
+        for step in 1..=12 {
+            let t = step as f32 / 12.0;
+            let p = br_start + Vec2::new(10.0 * t, 24.0 * t);
+            run_step(
+                &ctx,
+                vec![egui::Event::PointerMoved(p)],
+                &mut saved_rect,
+                &mut collapsed,
+                &mut last_rect,
+            );
+        }
+        run_step(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: br_start + Vec2::new(10.0, 24.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut saved_rect,
+            &mut collapsed,
+            &mut last_rect,
+        );
+        run_step(
+            &ctx,
+            vec![],
+            &mut saved_rect,
+            &mut collapsed,
+            &mut last_rect,
+        );
+        assert!(
+            (last_rect.width() - (init_rect.width() + 10.0)).abs() <= 1.0,
+            "expected width ~{}, got {} (saved {:?})",
+            init_rect.width() + 10.0,
+            last_rect.width(),
+            saved_rect
+        );
+        assert!(
+            (last_rect.height() - (init_rect.height() + 24.0)).abs() <= 1.0,
+            "expected height ~{}, got {} (saved {:?})",
+            init_rect.height() + 24.0,
+            last_rect.height(),
+            saved_rect
+        );
+
+        // 3. Dragging bottom edge upward (-80) must shrink cleanly below initial height
+        let b_start = Pos2::new(last_rect.center().x, last_rect.bottom() - 2.0);
+        run_step(
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(b_start),
+                egui::Event::PointerButton {
+                    pos: b_start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut saved_rect,
+            &mut collapsed,
+            &mut last_rect,
+        );
+        for step in 1..=8 {
+            let p = b_start - Vec2::new(0.0, 10.0 * step as f32);
+            run_step(
+                &ctx,
+                vec![egui::Event::PointerMoved(p)],
+                &mut saved_rect,
+                &mut collapsed,
+                &mut last_rect,
+            );
+        }
+        run_step(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: b_start - Vec2::new(0.0, 80.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut saved_rect,
+            &mut collapsed,
+            &mut last_rect,
+        );
+        run_step(
+            &ctx,
+            vec![],
+            &mut saved_rect,
+            &mut collapsed,
+            &mut last_rect,
+        );
+        let expected_shrunk_h = init_rect.height() + 24.0 - 80.0;
+        assert!(
+            (last_rect.height() - expected_shrunk_h).abs() <= 1.0,
+            "expected shrunk height ~{expected_shrunk_h}, got {} (saved {:?})",
             last_rect.height(),
             saved_rect
         );

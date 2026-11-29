@@ -26,7 +26,7 @@ use comp_dir_scan::fs_ops::{
 };
 use comp_image::{DecodeLimits, probe_oriented_dimensions};
 use comp_open::{
-    SUPPORTED_IMAGE_SPECS, all_supported_extensions, decode_uri_or_path,
+    SUPPORTED_IMAGE_SPECS, VirtualEntryRef, all_supported_extensions, decode_uri_or_path,
     is_supported_image_filename,
 };
 use fw_protocol::{CommandResponse, CommandStatus, Envelope, ProtocolError};
@@ -115,7 +115,63 @@ impl BrowserCore {
     }
 
     fn resolve_target_path(&self, raw: &str) -> PathBuf {
-        decode_uri_or_path(raw).unwrap_or_else(|| PathBuf::from(raw.trim()))
+        let p = decode_uri_or_path(raw).unwrap_or_else(|| PathBuf::from(raw.trim()));
+        VirtualEntryRef::parse(&p)
+            .map(|vr| vr.container_path().to_path_buf())
+            .unwrap_or(p)
+    }
+
+    fn reveal_file(&mut self, raw: &str) -> Result<(), ProtocolError> {
+        let resolved = self.resolve_target_path(raw);
+        if resolved.is_dir() {
+            return self.open_target(&resolved.to_string_lossy(), false);
+        }
+        if !resolved.exists() {
+            return Err(ProtocolError::new(
+                "not_found",
+                format!("file does not exist: {}", resolved.display()),
+            ));
+        }
+        let parent = resolved
+            .parent()
+            .ok_or_else(|| ProtocolError::new("invalid_path", "file has no parent directory"))?;
+        let is_hidden = resolved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('.'));
+        let mut flipped_hidden = false;
+        if is_hidden && !self.state.show_hidden {
+            self.state.show_hidden = true;
+            flipped_hidden = true;
+        }
+        let parent_str = parent.to_string_lossy();
+        if !flipped_hidden
+            && self.state.current_folder.as_deref() == Some(parent_str.as_ref())
+            && let Some(matched) = self.find_entry_path_for_file(&resolved)
+        {
+            self.set_selection(vec![matched]);
+            self.state.reveal_seq = self.state.reveal_seq.saturating_add(1);
+            return Ok(());
+        }
+        self.open_target(&resolved.to_string_lossy(), false)
+    }
+
+    fn find_entry_path_for_file(&self, target: &Path) -> Option<String> {
+        let target_str = target.to_string_lossy();
+        if let Some(exact) = self
+            .state
+            .entries
+            .iter()
+            .find(|e| e.path == target_str.as_ref())
+        {
+            return Some(exact.path.clone());
+        }
+        let fname = target.file_name()?.to_string_lossy();
+        self.state
+            .entries
+            .iter()
+            .find(|e| e.name == fname.as_ref())
+            .map(|e| e.path.clone())
     }
 
     fn open_target(&mut self, raw: &str, reset_root: bool) -> Result<(), ProtocolError> {
@@ -125,6 +181,14 @@ impl BrowserCore {
                 .parent()
                 .ok_or_else(|| ProtocolError::new("invalid_path", "file has no parent directory"))?
                 .to_path_buf();
+            if resolved
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'))
+                && !self.state.show_hidden
+            {
+                self.state.show_hidden = true;
+            }
             (parent, Some(resolved))
         } else if resolved.is_dir() {
             (resolved, None)
@@ -200,9 +264,9 @@ impl BrowserCore {
         self.state.last_error = None;
 
         if let Some(sel_path) = preselect {
-            let sel_str = sel_path.to_string_lossy().into_owned();
-            if self.state.entries.iter().any(|e| e.path == sel_str) {
-                self.set_selection(vec![sel_str]);
+            if let Some(matched) = self.find_entry_path_for_file(sel_path) {
+                self.set_selection(vec![matched]);
+                self.state.reveal_seq = self.state.reveal_seq.saturating_add(1);
             } else {
                 self.set_selection(Vec::new());
             }
@@ -329,6 +393,7 @@ impl AppCore for BrowserCore {
     fn dispatch(&mut self, envelope: Envelope<Self::Command>) -> CommandResponse {
         let res: Result<(), ProtocolError> = match &envelope.command {
             BrowserCommand::OpenFolder { path } => self.open_target(path, true),
+            BrowserCommand::RevealFile { path } => self.reveal_file(path),
             BrowserCommand::Navigate { path } => self.open_target(path, false),
             BrowserCommand::NavigateUp => {
                 if let Some(cur) = self.state.current_folder.clone()
@@ -694,6 +759,39 @@ mod tests {
         ));
         assert!(ren.ok);
         assert!(root.join("notes.txt").is_file());
+
+        // Reveal hidden file & fast-path reveal in same folder
+        std::fs::write(root.join(".hidden.png"), b"PNGDATA").unwrap();
+        let rev_hidden = core.dispatch(Envelope::new(
+            "4",
+            ClientKind::Cli,
+            BrowserCommand::RevealFile {
+                path: root.join(".hidden.png").to_string_lossy().into_owned(),
+            },
+        ));
+        assert!(rev_hidden.ok);
+        assert!(core.state().show_hidden);
+        assert_eq!(
+            core.state().selection,
+            vec![root.join(".hidden.png").to_string_lossy().into_owned()]
+        );
+        let epoch_after_hidden = core.state().listing_epoch;
+        let seq_after_hidden = core.state().reveal_seq;
+
+        let rev_same = core.dispatch(Envelope::new(
+            "5",
+            ClientKind::Cli,
+            BrowserCommand::RevealFile {
+                path: root.join("a.png").to_string_lossy().into_owned(),
+            },
+        ));
+        assert!(rev_same.ok);
+        assert_eq!(core.state().listing_epoch, epoch_after_hidden);
+        assert_eq!(core.state().reveal_seq, seq_after_hidden + 1);
+        assert_eq!(
+            core.state().selection,
+            vec![root.join("a.png").to_string_lossy().into_owned()]
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

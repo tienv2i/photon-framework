@@ -45,6 +45,7 @@ pub enum ViewerUiIntent {
     Domain(ViewerCommand),
     ToggleFullscreen,
     ToggleFilmstrip,
+    ToggleFilmstripOverlay,
     ToggleColorPanel,
     ToggleAppearance,
     ToggleInspector,

@@ -71,6 +71,32 @@ pub enum Icon {
     ArrowDown,
     Check,
     Close,
+    NewFile,
+    Save,
+    Export,
+    Undo,
+    Redo,
+    Layers,
+    History,
+    Move,
+    Hand,
+    Brush,
+    Eraser,
+    SelectRect,
+    Crop,
+    Eyedropper,
+    Text,
+    Shape,
+    Gradient,
+    EyeOff,
+    Lock,
+    Unlock,
+    Plus,
+    Mask,
+    Grid,
+    Ruler,
+    Guides,
+    SwapColors,
 }
 
 impl Icon {
@@ -250,6 +276,84 @@ impl Icon {
             }
             Self::Separator => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round"><path d="M12 4v16"/></svg>"##
+            }
+            Self::NewFile => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 11v6M9 14h6"/></svg>"##
+            }
+            Self::Save => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>"##
+            }
+            Self::Export => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>"##
+            }
+            Self::Undo => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>"##
+            }
+            Self::Redo => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"/></svg>"##
+            }
+            Self::Layers => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg>"##
+            }
+            Self::History => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>"##
+            }
+            Self::Move => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/></svg>"##
+            }
+            Self::Hand => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2a8 8 0 0 1-6.7-3.6L3.6 15a2 2 0 0 1 3.2-2.4L8 14"/></svg>"##
+            }
+            Self::Brush => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02Z"/></svg>"##
+            }
+            Self::Eraser => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4.3-4.3a2 2 0 0 1 0-2.8L13.1 3.5a2 2 0 0 1 2.8 0l5.6 5.6a2 2 0 0 1 0 2.8L12.4 21H7Z"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>"##
+            }
+            Self::SelectRect => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3a2 2 0 0 0-2 2M19 3a2 2 0 0 1 2 2M21 19a2 2 0 0 1-2 2M5 21a2 2 0 0 1-2-2M9 3h2M13 3h2M9 21h2M13 21h2M3 9v2M3 13v2M21 9v2M21 13v2"/></svg>"##
+            }
+            Self::Crop => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>"##
+            }
+            Self::Eyedropper => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4Z"/></svg>"##
+            }
+            Self::Text => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" x2="15" y1="20" y2="20"/><line x1="12" x2="12" y1="4" y2="20"/></svg>"##
+            }
+            Self::Shape => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="10" height="10" rx="1.5"/><circle cx="15" cy="15" r="6"/></svg>"##
+            }
+            Self::Gradient => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 3v18M13 3v18M17 3v18"/></svg>"##
+            }
+            Self::EyeOff => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.52 13.52 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>"##
+            }
+            Self::Lock => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>"##
+            }
+            Self::Unlock => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>"##
+            }
+            Self::Plus => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>"##
+            }
+            Self::Mask => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="12" r="4.5"/></svg>"##
+            }
+            Self::Grid => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg>"##
+            }
+            Self::Ruler => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="1.5"/><path d="M7 6v4M11 6v3M15 6v4M19 6v3"/></svg>"##
+            }
+            Self::Guides => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h18M8 3v18"/><circle cx="8" cy="8" r="2"/></svg>"##
+            }
+            Self::SwapColors => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 3 4 4-4 4"/><path d="M20 7H9a4 4 0 0 0-4 4v1"/><path d="m8 21-4-4 4-4"/><path d="M4 17h11a4 4 0 0 0 4-4v-1"/></svg>"##
             }
         }
     }
@@ -1355,6 +1459,443 @@ pub fn paint_icon_painter(painter: &Painter, rect: Rect, icon: Icon, color: Colo
                 stroke,
             );
         }
+        Icon::NewFile => {
+            let box_r = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.20, r.top() + side * 0.14),
+                Pos2::new(r.right() - side * 0.20, r.bottom() - side * 0.14),
+            );
+            painter.rect_stroke(box_r, 1.5, stroke, egui::StrokeKind::Middle);
+            let arm = side * 0.16;
+            painter.line_segment(
+                [Pos2::new(c.x - arm, c.y), Pos2::new(c.x + arm, c.y)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - arm), Pos2::new(c.x, c.y + arm)],
+                stroke,
+            );
+        }
+        Icon::Save => {
+            let box_r = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.16, r.top() + side * 0.16),
+                Pos2::new(r.right() - side * 0.16, r.bottom() - side * 0.16),
+            );
+            painter.rect_stroke(box_r, 1.5, stroke, egui::StrokeKind::Middle);
+            let top_slot = Rect::from_min_max(
+                Pos2::new(box_r.left() + side * 0.14, box_r.top()),
+                Pos2::new(box_r.right() - side * 0.18, box_r.top() + side * 0.22),
+            );
+            painter.rect_stroke(top_slot, 0.5, stroke, egui::StrokeKind::Middle);
+            let bot_slot = Rect::from_min_max(
+                Pos2::new(box_r.left() + side * 0.14, box_r.bottom() - side * 0.26),
+                Pos2::new(box_r.right() - side * 0.14, box_r.bottom()),
+            );
+            painter.rect_stroke(bot_slot, 0.5, stroke, egui::StrokeKind::Middle);
+        }
+        Icon::Export => {
+            let y_bot = r.bottom() - side * 0.18;
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + side * 0.18, y_bot - side * 0.16),
+                    Pos2::new(r.left() + side * 0.18, y_bot),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + side * 0.18, y_bot),
+                    Pos2::new(r.right() - side * 0.18, y_bot),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(r.right() - side * 0.18, y_bot),
+                    Pos2::new(r.right() - side * 0.18, y_bot - side * 0.16),
+                ],
+                stroke,
+            );
+            let tip = Pos2::new(c.x, r.top() + side * 0.16);
+            painter.line_segment([Pos2::new(c.x, c.y + side * 0.16), tip], stroke);
+            let aw = side * 0.16;
+            painter.line_segment([tip, Pos2::new(tip.x - aw, tip.y + aw)], stroke);
+            painter.line_segment([tip, Pos2::new(tip.x + aw, tip.y + aw)], stroke);
+        }
+        Icon::Undo | Icon::Redo => {
+            let is_undo = icon == Icon::Undo;
+            let dir = if is_undo { -1.0 } else { 1.0 };
+            let tip = Pos2::new(c.x + dir * side * 0.30, c.y - side * 0.08);
+            let tail = Pos2::new(c.x - dir * side * 0.28, c.y + side * 0.24);
+            let mid = Pos2::new(c.x - dir * side * 0.10, c.y - side * 0.14);
+            painter.line_segment([tip, mid], stroke);
+            painter.line_segment([mid, Pos2::new(tail.x, c.y - side * 0.04)], stroke);
+            painter.line_segment([Pos2::new(tail.x, c.y - side * 0.04), tail], stroke);
+            let aw = side * 0.14;
+            painter.line_segment([tip, Pos2::new(tip.x - dir * aw, tip.y - aw * 0.5)], stroke);
+            painter.line_segment([tip, Pos2::new(tip.x - dir * aw * 0.2, tip.y + aw)], stroke);
+        }
+        Icon::Layers => {
+            let dy = side * 0.16;
+            let dx = side * 0.34;
+            let top = vec![
+                Pos2::new(c.x, c.y - dy * 2.0),
+                Pos2::new(c.x + dx, c.y - dy * 0.8),
+                Pos2::new(c.x, c.y + dy * 0.4),
+                Pos2::new(c.x - dx, c.y - dy * 0.8),
+            ];
+            painter.add(egui::Shape::closed_line(top, stroke));
+            for offset in [dy * 1.1, dy * 2.0] {
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x - dx, c.y - dy * 0.8 + offset),
+                        Pos2::new(c.x, c.y + dy * 0.4 + offset),
+                    ],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x, c.y + dy * 0.4 + offset),
+                        Pos2::new(c.x + dx, c.y - dy * 0.8 + offset),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Icon::History => {
+            let rad = side * 0.30;
+            painter.circle_stroke(c, rad, stroke);
+            painter.line_segment([c, Pos2::new(c.x, c.y - rad * 0.62)], stroke);
+            painter.line_segment([c, Pos2::new(c.x + rad * 0.52, c.y + rad * 0.25)], stroke);
+        }
+        Icon::Move => {
+            let arm = side * 0.34;
+            let aw = side * 0.11;
+            painter.line_segment(
+                [Pos2::new(c.x - arm, c.y), Pos2::new(c.x + arm, c.y)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - arm), Pos2::new(c.x, c.y + arm)],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - arm, c.y),
+                    Pos2::new(c.x - arm + aw, c.y - aw),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - arm, c.y),
+                    Pos2::new(c.x - arm + aw, c.y + aw),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + arm, c.y),
+                    Pos2::new(c.x + arm - aw, c.y - aw),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x + arm, c.y),
+                    Pos2::new(c.x + arm - aw, c.y + aw),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y - arm),
+                    Pos2::new(c.x - aw, c.y - arm + aw),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y - arm),
+                    Pos2::new(c.x + aw, c.y - arm + aw),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y + arm),
+                    Pos2::new(c.x - aw, c.y + arm - aw),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x, c.y + arm),
+                    Pos2::new(c.x + aw, c.y + arm - aw),
+                ],
+                stroke,
+            );
+        }
+        Icon::Hand => {
+            let palm = Rect::from_min_max(
+                Pos2::new(c.x - side * 0.20, c.y - side * 0.04),
+                Pos2::new(c.x + side * 0.22, c.y + side * 0.32),
+            );
+            painter.rect_stroke(palm, 3.0, stroke, egui::StrokeKind::Middle);
+            for dx in [-0.14, -0.04, 0.06, 0.16] {
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x + side * dx, palm.top()),
+                        Pos2::new(c.x + side * dx, c.y - side * 0.30),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Icon::Brush => {
+            painter.line_segment(
+                [
+                    Pos2::new(r.right() - side * 0.16, r.top() + side * 0.16),
+                    Pos2::new(c.x - side * 0.02, c.y + side * 0.04),
+                ],
+                stroke,
+            );
+            painter.circle_stroke(
+                Pos2::new(c.x - side * 0.16, c.y + side * 0.18),
+                side * 0.14,
+                stroke,
+            );
+        }
+        Icon::Eraser => {
+            let box_r = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.16, r.top() + side * 0.28),
+                Pos2::new(r.right() - side * 0.16, r.bottom() - side * 0.22),
+            );
+            painter.rect_stroke(box_r, 2.0, stroke, egui::StrokeKind::Middle);
+            painter.line_segment(
+                [Pos2::new(c.x, box_r.top()), Pos2::new(c.x, box_r.bottom())],
+                stroke,
+            );
+        }
+        Icon::SelectRect => {
+            let b = r.shrink(side * 0.18);
+            let seg = side * 0.16;
+            painter.line_segment([b.left_top(), Pos2::new(b.left() + seg, b.top())], stroke);
+            painter.line_segment([b.left_top(), Pos2::new(b.left(), b.top() + seg)], stroke);
+            painter.line_segment([b.right_top(), Pos2::new(b.right() - seg, b.top())], stroke);
+            painter.line_segment([b.right_top(), Pos2::new(b.right(), b.top() + seg)], stroke);
+            painter.line_segment(
+                [b.left_bottom(), Pos2::new(b.left() + seg, b.bottom())],
+                stroke,
+            );
+            painter.line_segment(
+                [b.left_bottom(), Pos2::new(b.left(), b.bottom() - seg)],
+                stroke,
+            );
+            painter.line_segment(
+                [b.right_bottom(), Pos2::new(b.right() - seg, b.bottom())],
+                stroke,
+            );
+            painter.line_segment(
+                [b.right_bottom(), Pos2::new(b.right(), b.bottom() - seg)],
+                stroke,
+            );
+        }
+        Icon::Crop => {
+            let m = side * 0.24;
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + m, r.top() + side * 0.12),
+                    Pos2::new(r.left() + m, r.bottom() - m),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + m, r.bottom() - m),
+                    Pos2::new(r.right() - side * 0.12, r.bottom() - m),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + side * 0.12, r.top() + m),
+                    Pos2::new(r.right() - m, r.top() + m),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(r.right() - m, r.top() + m),
+                    Pos2::new(r.right() - m, r.bottom() - side * 0.12),
+                ],
+                stroke,
+            );
+        }
+        Icon::Eyedropper => {
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + side * 0.18, r.bottom() - side * 0.18),
+                    Pos2::new(r.right() - side * 0.24, r.top() + side * 0.24),
+                ],
+                stroke,
+            );
+            painter.circle_stroke(
+                Pos2::new(r.right() - side * 0.22, r.top() + side * 0.22),
+                side * 0.11,
+                stroke,
+            );
+        }
+        Icon::Text => {
+            let ty = r.top() + side * 0.20;
+            let by = r.bottom() - side * 0.18;
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + side * 0.20, ty),
+                    Pos2::new(r.right() - side * 0.20, ty),
+                ],
+                stroke,
+            );
+            painter.line_segment([Pos2::new(c.x, ty), Pos2::new(c.x, by)], stroke);
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - side * 0.14, by),
+                    Pos2::new(c.x + side * 0.14, by),
+                ],
+                stroke,
+            );
+        }
+        Icon::Shape => {
+            let sq = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.14, r.top() + side * 0.14),
+                Pos2::new(c.x + side * 0.04, c.y + side * 0.04),
+            );
+            painter.rect_stroke(sq, 1.0, stroke, egui::StrokeKind::Middle);
+            painter.circle_stroke(
+                Pos2::new(c.x + side * 0.14, c.y + side * 0.14),
+                side * 0.20,
+                stroke,
+            );
+        }
+        Icon::Gradient => {
+            let b = r.shrink(side * 0.16);
+            painter.rect_stroke(b, 1.5, stroke, egui::StrokeKind::Middle);
+            painter.line_segment(
+                [
+                    Pos2::new(b.left() + b.width() * 0.33, b.top()),
+                    Pos2::new(b.left() + b.width() * 0.33, b.bottom()),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(b.left() + b.width() * 0.66, b.top()),
+                    Pos2::new(b.left() + b.width() * 0.66, b.bottom()),
+                ],
+                stroke,
+            );
+        }
+        Icon::EyeOff => {
+            painter.circle_stroke(c, side * 0.14, stroke);
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + side * 0.16, r.top() + side * 0.16),
+                    Pos2::new(r.right() - side * 0.16, r.bottom() - side * 0.16),
+                ],
+                stroke,
+            );
+        }
+        Icon::Lock | Icon::Unlock => {
+            let body = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.20, c.y - side * 0.02),
+                Pos2::new(r.right() - side * 0.20, r.bottom() - side * 0.14),
+            );
+            painter.rect_stroke(body, 1.5, stroke, egui::StrokeKind::Middle);
+            let sh_l = c.x - side * 0.16;
+            let sh_r = c.x + side * 0.16;
+            let sh_t = r.top() + side * 0.18;
+            painter.line_segment([Pos2::new(sh_l, body.top()), Pos2::new(sh_l, sh_t)], stroke);
+            painter.line_segment([Pos2::new(sh_l, sh_t), Pos2::new(sh_r, sh_t)], stroke);
+            if icon == Icon::Lock {
+                painter.line_segment([Pos2::new(sh_r, sh_t), Pos2::new(sh_r, body.top())], stroke);
+            }
+        }
+        Icon::Plus => {
+            let arm = side * 0.28;
+            painter.line_segment(
+                [Pos2::new(c.x - arm, c.y), Pos2::new(c.x + arm, c.y)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - arm), Pos2::new(c.x, c.y + arm)],
+                stroke,
+            );
+        }
+        Icon::Mask => {
+            let b = r.shrink(side * 0.16);
+            painter.rect_stroke(b, 1.5, stroke, egui::StrokeKind::Middle);
+            painter.circle_stroke(c, side * 0.18, stroke);
+        }
+        Icon::Grid => {
+            let b = r.shrink(side * 0.16);
+            painter.rect_stroke(b, 1.5, stroke, egui::StrokeKind::Middle);
+            let x1 = b.left() + b.width() / 3.0;
+            let x2 = b.left() + b.width() * 2.0 / 3.0;
+            let y1 = b.top() + b.height() / 3.0;
+            let y2 = b.top() + b.height() * 2.0 / 3.0;
+            painter.line_segment([Pos2::new(x1, b.top()), Pos2::new(x1, b.bottom())], stroke);
+            painter.line_segment([Pos2::new(x2, b.top()), Pos2::new(x2, b.bottom())], stroke);
+            painter.line_segment([Pos2::new(b.left(), y1), Pos2::new(b.right(), y1)], stroke);
+            painter.line_segment([Pos2::new(b.left(), y2), Pos2::new(b.right(), y2)], stroke);
+        }
+        Icon::Ruler => {
+            let b = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.14, c.y - side * 0.22),
+                Pos2::new(r.right() - side * 0.14, c.y + side * 0.22),
+            );
+            painter.rect_stroke(b, 1.5, stroke, egui::StrokeKind::Middle);
+            for frac in [0.25, 0.50, 0.75] {
+                let x = b.left() + b.width() * frac;
+                painter.line_segment(
+                    [
+                        Pos2::new(x, b.top()),
+                        Pos2::new(x, b.top() + b.height() * 0.45),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        Icon::Guides => {
+            let gx = r.left() + side * 0.34;
+            let gy = r.top() + side * 0.34;
+            painter.line_segment(
+                [
+                    Pos2::new(r.left() + side * 0.14, gy),
+                    Pos2::new(r.right() - side * 0.14, gy),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(gx, r.top() + side * 0.14),
+                    Pos2::new(gx, r.bottom() - side * 0.14),
+                ],
+                stroke,
+            );
+            painter.circle_filled(Pos2::new(gx, gy), side * 0.08, color);
+        }
+        Icon::SwapColors => {
+            let y1 = c.y - side * 0.16;
+            let y2 = c.y + side * 0.16;
+            let lx = r.left() + side * 0.20;
+            let rx = r.right() - side * 0.20;
+            let aw = side * 0.11;
+            painter.line_segment([Pos2::new(lx, y1), Pos2::new(rx, y1)], stroke);
+            painter.line_segment([Pos2::new(rx, y1), Pos2::new(rx - aw, y1 - aw)], stroke);
+            painter.line_segment([Pos2::new(rx, y1), Pos2::new(rx - aw, y1 + aw)], stroke);
+            painter.line_segment([Pos2::new(rx, y2), Pos2::new(lx, y2)], stroke);
+            painter.line_segment([Pos2::new(lx, y2), Pos2::new(lx + aw, y2 - aw)], stroke);
+            painter.line_segment([Pos2::new(lx, y2), Pos2::new(lx + aw, y2 + aw)], stroke);
+        }
     }
 }
 
@@ -1428,6 +1969,32 @@ mod tests {
             Icon::ArrowDown,
             Icon::Check,
             Icon::Close,
+            Icon::NewFile,
+            Icon::Save,
+            Icon::Export,
+            Icon::Undo,
+            Icon::Redo,
+            Icon::Layers,
+            Icon::History,
+            Icon::Move,
+            Icon::Hand,
+            Icon::Brush,
+            Icon::Eraser,
+            Icon::SelectRect,
+            Icon::Crop,
+            Icon::Eyedropper,
+            Icon::Text,
+            Icon::Shape,
+            Icon::Gradient,
+            Icon::EyeOff,
+            Icon::Lock,
+            Icon::Unlock,
+            Icon::Plus,
+            Icon::Mask,
+            Icon::Grid,
+            Icon::Ruler,
+            Icon::Guides,
+            Icon::SwapColors,
         ];
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui: &mut Ui| {
             for &ic in &all {

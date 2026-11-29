@@ -16,7 +16,7 @@ members = [
     "crates/components/comp-open",
     "crates/components/comp-egui-viewport",
     "crates/components/comp-egui-kit",
-    # L3: product applications (`image-viewer`, `image-browser`)
+    # L3: product applications (`image-viewer`, `image-browser`, `image-editor`)
     "crates/apps/image-viewer/protocol",
     "crates/apps/image-viewer/core",
     "crates/apps/image-viewer/host",
@@ -29,18 +29,26 @@ members = [
     "crates/apps/image-browser/headless",
     "crates/apps/image-browser/cli",
     "crates/apps/image-browser/gui",
+    "crates/apps/image-editor/protocol",
+    "crates/apps/image-editor/core",
+    "crates/apps/image-editor/host",
+    "crates/apps/image-editor/headless",
+    "crates/apps/image-editor/cli",
+    "crates/apps/image-editor/gui",
 ]
 default-members = [
     "crates/apps/image-viewer/gui",
     "crates/apps/image-viewer/cli",
     "crates/apps/image-browser/gui",
     "crates/apps/image-browser/cli",
+    "crates/apps/image-editor/gui",
+    "crates/apps/image-editor/cli",
 ]
 
 [workspace.package]
-version = "0.1.5-dev"
+version = "0.1.6-dev"
 edition = "2024"
-license = "MIT"
+license = "Apache-2.0"
 rust-version = "1.95"
 
 [workspace.dependencies]
@@ -71,6 +79,11 @@ browser-protocol = { path = "crates/apps/image-browser/protocol" }
 browser-core = { path = "crates/apps/image-browser/core" }
 browser-host = { path = "crates/apps/image-browser/host" }
 
+# L3: image-editor packages
+editor-protocol = { path = "crates/apps/image-editor/protocol" }
+editor-core = { path = "crates/apps/image-editor/core" }
+editor-host = { path = "crates/apps/image-editor/host" }
+
 # Third-party dependencies (opt-in per crate)
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control", "image-data"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -87,6 +100,7 @@ psd = "0.3"
 regex-automata = "0.4"
 resvg = "0.45"
 rfd = "0.18"
+roxmltree = "0.20.0"
 schemars = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -96,6 +110,7 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 usvg = "0.45"
+xmlwriter = "0.1.0"
 zip = { version = "2.6.1", default-features = false, features = ["flate2", "deflate-flate2"] }
 
 [profile.dev]

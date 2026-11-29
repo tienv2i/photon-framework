@@ -76,6 +76,7 @@ pub enum BrowserUiIntent {
     OpenSettings,
     OpenShortcuts,
     SelectAllRequested,
+    LocateSelectedRequested,
     QuitRequested,
     Domain(BrowserCommand),
 }

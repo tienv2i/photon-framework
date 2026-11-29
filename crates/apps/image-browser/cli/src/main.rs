@@ -245,6 +245,10 @@ enum SubCmd {
     Open {
         path: String,
     },
+    /// Open parent folder of a file and reveal/select it
+    Reveal {
+        path: String,
+    },
     Up,
     Refresh,
     Select {
@@ -445,6 +449,15 @@ async fn run_cli(
             send_cmd(
                 socket,
                 BrowserCommand::OpenFolder { path: path.clone() },
+                cli,
+                compact,
+            )
+            .await
+        }
+        SubCmd::Reveal { path } => {
+            send_cmd(
+                socket,
+                BrowserCommand::RevealFile { path: path.clone() },
                 cli,
                 compact,
             )

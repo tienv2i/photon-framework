@@ -523,6 +523,12 @@ impl ViewerEguiApp {
                     let next = !self.prefs.show_filmstrip;
                     self.set_filmstrip_visible(ctx, next);
                 }
+                ViewerUiIntent::ToggleFilmstripOverlay => {
+                    self.config.filmstrip.overlay = !self.config.filmstrip.overlay;
+                    self.prefs
+                        .sync_into_config_and_save(&mut self.config, &self.config_file_path);
+                    ctx.request_repaint();
+                }
                 ViewerUiIntent::ToggleColorPanel => {
                     self.show_color_panel = !self.show_color_panel;
                 }
@@ -547,11 +553,12 @@ impl ViewerEguiApp {
                     );
                 }
                 ViewerUiIntent::BackToBrowserRequested => {
-                    let parent = self
-                        .current_active_path()
-                        .map(|p| Self::resolve_backing_fs_path(&p))
-                        .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()));
-                    launch_browser_sibling(parent.as_deref());
+                    let target = self.current_active_path().map(|p| {
+                        Self::resolve_backing_fs_path(&p)
+                            .to_string_lossy()
+                            .into_owned()
+                    });
+                    launch_browser_sibling(target.as_deref());
                 }
                 ViewerUiIntent::QuitRequested => {
                     self.thumb_coord.shutdown();
@@ -1314,7 +1321,10 @@ impl eframe::App for ViewerEguiApp {
                             } else if self.sidebar_dock.is_collapsed(pid) {
                                 comp_egui_kit::sidebar::MIN_SIDEBAR_PANEL_HEIGHT + 4.0
                             } else {
-                                self.sidebar_dock.natural_height(pid).unwrap_or(280.0)
+                                self.sidebar_dock
+                                    .natural_height(pid)
+                                    .unwrap_or(280.0)
+                                    .min(280.0)
                             };
                             egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, eff_h))
                                 .expand(6.0)
@@ -1323,47 +1333,16 @@ impl eframe::App for ViewerEguiApp {
             })
         });
         let filmstrip_overlay = self.config.filmstrip.overlay;
-        let overlay_filmstrip_rect = (self.prefs.show_filmstrip && filmstrip_overlay).then(|| {
-            filmstrip_overlay_rect(
-                screen_rect,
-                self.prefs.tile_height_pt,
-                self.last_bottom_bar_visible,
-            )
-        });
-        let overlay_filmstrip_hovered =
-            overlay_filmstrip_rect.is_some_and(|r| ptr_pos.is_some_and(|p| r.contains(p)));
-        let block_canvas_pointer = (self.last_top_bar_visible && top_hovered)
-            || (self.last_bottom_bar_visible && bottom_hovered)
-            || overlay_filmstrip_hovered
-            || floating_hovered
-            || self.toolbar_overflow_open
-            || self.reader_options_open
-            || self.workspace_menu_open
-            || self.canvas_context_menu_open;
 
         ui.add_enabled_ui(!ui_locked, |ui| {
-            // 1. Optional bottom Filmstrip panel (docked bottom vs overlay over bottom canvas).
+            // 1. Reserve bottom Status Bar gutter when Filmstrip is docked so neither the
+            //    docked Right Sidebar nor the docked Filmstrip extends under the Status Bar.
             if self.prefs.show_filmstrip && !filmstrip_overlay {
                 egui::Panel::bottom("viewer_status_gutter")
                     .exact_size(DesignTokens::STATUSBAR_HEIGHT)
                     .frame(egui::Frame::NONE)
                     .show_separator_line(false)
                     .show(ui, |_| {});
-                render_filmstrip_panel(
-                    ui,
-                    FilmstripRenderCtx {
-                        state: &state,
-                        scale: &scale_state,
-                        strip_height_pt: self.prefs.tile_height_pt,
-                        overlay: false,
-                        overlay_rect: None,
-                        coordinator: &mut self.thumb_coord,
-                        tex_cache: &mut self.thumb_textures,
-                        view_state: &mut self.filmstrip_view,
-                    },
-                    &mut self.semantics,
-                    &mut intents,
-                );
             }
 
             let strip_diag = self.publish_filmstrip_diagnostics(&state);
@@ -1402,7 +1381,7 @@ impl eframe::App for ViewerEguiApp {
                 0.12,
             );
             let bottom_bar_factor = if self.prefs.show_filmstrip {
-                0.0
+                if filmstrip_overlay { 1.0 } else { 0.0 }
             } else {
                 ctx.animate_bool_with_time(
                     egui::Id::unique("viewer_sidebar_bot_shift"),
@@ -1411,25 +1390,19 @@ impl eframe::App for ViewerEguiApp {
                 )
             };
             let top_inset = 8.0 + top_bar_factor * DesignTokens::TOOLBAR_HEIGHT;
-            let bot_inset = if self.prefs.show_filmstrip && !filmstrip_overlay {
-                8.0
-            } else if self.prefs.show_filmstrip && filmstrip_overlay {
-                let ov_h = f32::from(self.prefs.tile_height_pt.clamp(64, 180));
-                8.0 + ov_h + bottom_bar_factor * DesignTokens::STATUSBAR_HEIGHT
-            } else {
-                8.0 + bottom_bar_factor * DesignTokens::STATUSBAR_HEIGHT
-            };
+            let bot_inset = 8.0 + bottom_bar_factor * DesignTokens::STATUSBAR_HEIGHT;
 
             let docked_ids: Vec<&'static str> =
                 self.sidebar_dock.docked_visible_ids(&active_panel_ids);
             let floating_ids: Vec<&'static str> =
                 self.sidebar_dock.floating_visible_ids(&active_panel_ids);
+            let mut docked_sidebar_rect: Option<egui::Rect> = None;
 
             if !docked_ids.is_empty() {
                 let ptr_drop_pos =
                     ctx.input(|i| i.pointer.latest_pos().or(i.pointer.interact_pos()));
 
-                sidebar_container(
+                let sb_resp = sidebar_container(
                     ui,
                     "viewer_right_sidebar",
                     top_inset,
@@ -1657,21 +1630,19 @@ impl eframe::App for ViewerEguiApp {
                         }
                     },
                 );
+                docked_sidebar_rect = Some(sb_resp.rect);
             }
 
             // Detached Floating Panels (default mode for Image Inspector & Color & Light)
+            let mut floating_panel_rects: Vec<egui::Rect> = Vec::with_capacity(floating_ids.len());
             if !floating_ids.is_empty() {
-                let right_dock_reserve = if docked_ids.is_empty() { 10.0 } else { 294.0 };
-                let strip_reserve = if self.prefs.show_filmstrip && !filmstrip_overlay {
-                    f32::from(self.prefs.tile_height_pt.clamp(64, 180)) + 26.0
-                } else {
-                    0.0
-                };
+                let right_dock_reserve = docked_sidebar_rect
+                    .map_or(10.0, |r| (screen_rect.right() - r.left()).max(10.0) + 8.0);
                 let constrain_rect = egui::Rect::from_min_max(
                     egui::pos2(screen_rect.left() + 8.0, screen_rect.top() + top_inset),
                     egui::pos2(
                         (screen_rect.right() - right_dock_reserve).max(screen_rect.left() + 260.0),
-                        (screen_rect.bottom() - bot_inset - strip_reserve)
+                        (screen_rect.bottom() - bot_inset)
                             .max(screen_rect.top() + top_inset + 120.0),
                     ),
                 );
@@ -1756,6 +1727,7 @@ impl eframe::App for ViewerEguiApp {
                     self.sidebar_dock
                         .record_natural_height(pid, outcome.natural_height_pt);
                     self.sidebar_dock.set_floating_rect(pid, rect_slot);
+                    floating_panel_rects.push(outcome.response.rect);
                     stack_next_y = (outcome.response.rect.bottom() + 8.0)
                         .min((constrain_rect.bottom() - 96.0).max(constrain_rect.top()));
 
@@ -1904,6 +1876,68 @@ impl eframe::App for ViewerEguiApp {
                 }
             }
 
+            // Compute Filmstrip right-edge boundary AFTER both docked and floating sidebars have
+            // claimed their geometry so Filmstrip never overlaps or steals space from sidebars.
+            let strip_h = f32::from(self.prefs.tile_height_pt.clamp(64, 180));
+            let strip_bot_y =
+                (screen_rect.bottom() - DesignTokens::STATUSBAR_HEIGHT).max(screen_rect.top());
+            let strip_top_y =
+                (strip_bot_y - strip_h).max(screen_rect.top() + DesignTokens::TOOLBAR_HEIGHT);
+            let mut filmstrip_right_limit = screen_rect.right();
+            if let Some(dock_r) = docked_sidebar_rect {
+                filmstrip_right_limit = filmstrip_right_limit.min(dock_r.left());
+            }
+            for fp_rect in &floating_panel_rects {
+                let overlaps_vert = fp_rect.bottom() > strip_top_y && fp_rect.top() < strip_bot_y;
+                let on_right_side = fp_rect.center().x >= screen_rect.center().x
+                    && fp_rect.left() > screen_rect.left() + 180.0;
+                if overlaps_vert && on_right_side {
+                    filmstrip_right_limit = filmstrip_right_limit
+                        .min((fp_rect.left() - 8.0).max(screen_rect.left() + 180.0));
+                }
+            }
+
+            // Pinned Filmstrip runs AFTER docked right sidebar so Panel::bottom automatically
+            // shrinks to the left of the sidebar instead of stealing its vertical height.
+            if self.prefs.show_filmstrip && !filmstrip_overlay {
+                render_filmstrip_panel(
+                    ui,
+                    FilmstripRenderCtx {
+                        state: &state,
+                        scale: &scale_state,
+                        strip_height_pt: self.prefs.tile_height_pt,
+                        overlay: false,
+                        overlay_rect: None,
+                        max_right_x: Some(filmstrip_right_limit),
+                        coordinator: &mut self.thumb_coord,
+                        tex_cache: &mut self.thumb_textures,
+                        view_state: &mut self.filmstrip_view,
+                    },
+                    &mut self.semantics,
+                    &mut intents,
+                );
+            }
+
+            let overlay_filmstrip_rect =
+                (self.prefs.show_filmstrip && filmstrip_overlay).then(|| {
+                    filmstrip_overlay_rect(
+                        screen_rect,
+                        self.prefs.tile_height_pt,
+                        true,
+                        Some(filmstrip_right_limit),
+                    )
+                });
+            let overlay_filmstrip_hovered =
+                overlay_filmstrip_rect.is_some_and(|r| ptr_pos.is_some_and(|p| r.contains(p)));
+            let block_canvas_pointer = (self.last_top_bar_visible && top_hovered)
+                || (self.last_bottom_bar_visible && bottom_hovered)
+                || overlay_filmstrip_hovered
+                || floating_hovered
+                || self.toolbar_overflow_open
+                || self.reader_options_open
+                || self.workspace_menu_open
+                || self.canvas_context_menu_open;
+
             let active_color_lut = if self.color_params.is_identity() {
                 None
             } else {
@@ -1944,6 +1978,7 @@ impl eframe::App for ViewerEguiApp {
                     block_canvas_pointer,
                     fit_top_inset_pt,
                     fit_bottom_inset_pt,
+                    edge_nav_max_bottom_y: overlay_filmstrip_rect.map(|r| r.top()),
                     prev_effective_pixel_scale: self.last_effective_pixel_scale,
                     prev_rendered_generation: self.rendered_generation,
                     color_lut: active_color_lut.as_ref(),
@@ -1995,6 +2030,7 @@ impl eframe::App for ViewerEguiApp {
                         strip_height_pt: self.prefs.tile_height_pt,
                         overlay: true,
                         overlay_rect: overlay_filmstrip_rect,
+                        max_right_x: Some(filmstrip_right_limit),
                         coordinator: &mut self.thumb_coord,
                         tex_cache: &mut self.thumb_textures,
                         view_state: &mut self.filmstrip_view,
@@ -3083,7 +3119,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn launch_browser_sibling(folder: Option<&str>) {
+fn launch_browser_sibling(target: Option<&str>) {
     let profile_is_dev = std::env::var("PHOTON_VIEWER_PROFILE")
         .map(|p| p.eq_ignore_ascii_case("dev"))
         .unwrap_or(false);
@@ -3092,6 +3128,23 @@ fn launch_browser_sibling(folder: Option<&str>) {
     } else {
         ["photon-image-browser", "photon-image-browser-dev"]
     };
+    let configure_cmd = |cmd: &mut std::process::Command| {
+        if profile_is_dev {
+            cmd.env("PHOTON_BROWSER_PROFILE", "dev");
+        }
+        if let Some(t) = target
+            && !t.trim().is_empty()
+        {
+            if Path::new(t).is_dir() {
+                cmd.arg(t);
+            } else {
+                cmd.arg("--reveal").arg(t);
+            }
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+    };
     if let Ok(cur) = std::env::current_exe()
         && let Some(dir) = cur.parent()
     {
@@ -3099,25 +3152,13 @@ fn launch_browser_sibling(folder: Option<&str>) {
             let p = dir.join(name);
             if p.is_file() {
                 let mut cmd = std::process::Command::new(p);
-                if let Some(dir_path) = folder {
-                    cmd.arg(dir_path);
-                }
-                let _ = cmd
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
+                configure_cmd(&mut cmd);
+                let _ = cmd.spawn();
                 return;
             }
         }
     }
     let mut cmd = std::process::Command::new(candidates[0]);
-    if let Some(dir_path) = folder {
-        cmd.arg(dir_path);
-    }
-    let _ = cmd
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    configure_cmd(&mut cmd);
+    let _ = cmd.spawn();
 }

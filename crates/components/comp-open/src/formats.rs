@@ -533,3 +533,155 @@ pub fn viewer_desktop_mime_string() -> String {
     joined.push(';');
     joined
 }
+
+/// OpenRaster (`.ora`) multi-layer project specification for Photon Image Editor.
+/// Kept separate from `SUPPORTED_IMAGE_SPECS` so Viewer/Browser folder scans and
+/// format count invariants (`21` groups / `61` extensions) remain untouched.
+pub const OPENRASTER_FORMAT_SPEC: ImageFormatSpec = ImageFormatSpec {
+    id: "ora",
+    label: "OpenRaster (ORA)",
+    family: FormatFamily::VectorOrLayered,
+    extensions: &["ora"],
+    mime_types: &["image/openraster"],
+};
+
+/// Case-insensitive check for `.ora` extension.
+pub fn is_openraster_extension(ext: &str) -> bool {
+    ext.eq_ignore_ascii_case("ora")
+}
+
+/// Detect an OpenRaster archive from its leading bytes (`PK\x03\x04` with Stored `mimetype`
+/// entry `"image/openraster"` first per the ORA 0.0.5 specification, accounting for any local
+/// header extra field).
+pub fn is_openraster_magic(hdr: &[u8]) -> bool {
+    if hdr.len() < 54 || !hdr.starts_with(b"PK\x03\x04") {
+        return false;
+    }
+    let compression = u16::from_le_bytes([hdr[8], hdr[9]]);
+    let filename_len = u16::from_le_bytes([hdr[26], hdr[27]]) as usize;
+    let extra_len = u16::from_le_bytes([hdr[28], hdr[29]]) as usize;
+    if compression != 0 || filename_len != 8 {
+        return false;
+    }
+    let Some(payload_end) = 54usize.checked_add(extra_len) else {
+        return false;
+    };
+    hdr.len() >= payload_end
+        && &hdr[30..38] == b"mimetype"
+        && &hdr[38 + extra_len..payload_end] == b"image/openraster"
+}
+
+/// All extensions accepted by Photon Image Editor Open/Import dialogs (`ora` + supported images).
+pub fn editor_open_extensions() -> Vec<&'static str> {
+    let mut out = vec!["ora"];
+    out.extend(all_supported_extensions());
+    out
+}
+
+/// Native multi-layer project save extensions for Photon Image Editor.
+pub fn editor_save_extensions() -> Vec<&'static str> {
+    vec!["ora"]
+}
+
+/// Supported flattened raster export extensions for Photon Image Editor.
+pub fn editor_export_extensions() -> Vec<&'static str> {
+    vec![
+        "png", "jpg", "jpeg", "webp", "tiff", "tif", "bmp", "tga", "qoi", "ico", "gif",
+    ]
+}
+
+/// Grouped `(filter_label, extensions)` pairs for native Editor Open/Import dialogs.
+pub fn editor_dialog_filter_groups() -> Vec<(&'static str, Vec<&'static str>)> {
+    let by_family = |fam: FormatFamily| -> Vec<&'static str> {
+        let mut v = Vec::new();
+        for spec in SUPPORTED_IMAGE_SPECS {
+            if spec.family == fam {
+                v.extend_from_slice(spec.extensions);
+            }
+        }
+        v
+    };
+
+    let mut common = by_family(FormatFamily::StandardRaster);
+    common.extend(by_family(FormatFamily::ModernContainer));
+
+    let mut layered = vec!["ora"];
+    layered.extend(by_family(FormatFamily::VectorOrLayered));
+
+    vec![
+        ("All Supported Images & Projects", editor_open_extensions()),
+        ("OpenRaster Project (ORA)", vec!["ora"]),
+        ("Vector & Layered (ORA, SVG, PSD)", layered),
+        (
+            "Photos & Modern Formats (JPEG, PNG, WebP, HEIC, AVIF, JXL)",
+            common,
+        ),
+        (
+            "HDR, Icons & Technical (TIFF, EXR, HDR, QOI, TGA, ICO)",
+            by_family(FormatFamily::HdrOrTechnical),
+        ),
+        ("Camera RAW", by_family(FormatFamily::CameraRaw)),
+    ]
+}
+
+/// Registered XDG MIME types for `photon-image-editor.desktop` (semicolon-terminated).
+pub fn editor_desktop_mime_string() -> String {
+    "image/openraster;image/png;image/jpeg;image/webp;image/tiff;image/avif;image/heic;image/heif;image/bmp;image/gif;image/qoi;image/x-tga;image/vnd.microsoft.icon;image/vnd.adobe.photoshop;".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openraster_and_editor_formats_preserve_viewer_invariants() {
+        assert_eq!(SUPPORTED_IMAGE_SPECS.len(), 21);
+        let viewer_exts = all_supported_extensions();
+        assert_eq!(viewer_exts.len(), 61);
+        assert!(!viewer_exts.contains(&"ora"));
+
+        assert_eq!(OPENRASTER_FORMAT_SPEC.id, "ora");
+        assert!(is_openraster_extension("ora"));
+        assert!(is_openraster_extension("ORA"));
+        assert!(!is_openraster_extension("png"));
+
+        let mut ora_hdr = vec![0u8; 64];
+        ora_hdr[0..4].copy_from_slice(b"PK\x03\x04");
+        ora_hdr[26..28].copy_from_slice(&8u16.to_le_bytes());
+        ora_hdr[30..54].copy_from_slice(b"mimetypeimage/openraster");
+        assert!(is_openraster_magic(&ora_hdr));
+
+        // ORA local file header with non-zero extra_field_len (e.g., 28-byte timestamp/extra field)
+        let extra_len = 28usize;
+        let mut ora_extra_hdr = vec![0u8; 54 + extra_len];
+        ora_extra_hdr[0..4].copy_from_slice(b"PK\x03\x04");
+        ora_extra_hdr[26..28].copy_from_slice(&8u16.to_le_bytes());
+        ora_extra_hdr[28..30].copy_from_slice(&(extra_len as u16).to_le_bytes());
+        ora_extra_hdr[30..38].copy_from_slice(b"mimetype");
+        ora_extra_hdr[38..38 + extra_len].fill(0xAA);
+        ora_extra_hdr[38 + extra_len..54 + extra_len].copy_from_slice(b"image/openraster");
+        assert!(is_openraster_magic(&ora_extra_hdr));
+
+        // Deflated mimetype or truncated extra payload must return false
+        let mut ora_deflated = ora_hdr.clone();
+        ora_deflated[8..10].copy_from_slice(&8u16.to_le_bytes());
+        assert!(!is_openraster_magic(&ora_deflated));
+        assert!(!is_openraster_magic(
+            &ora_extra_hdr[..ora_extra_hdr.len() - 1]
+        ));
+
+        let plain_zip = b"PK\x03\x04\x14\x00\x00\x00\x08\x00some_other_entry_name_here_123456";
+        assert!(!is_openraster_magic(plain_zip));
+
+        assert!(editor_open_extensions().contains(&"ora"));
+        assert!(editor_open_extensions().contains(&"psd"));
+        assert_eq!(editor_save_extensions(), vec!["ora"]);
+        assert!(editor_export_extensions().contains(&"png"));
+        assert!(editor_export_extensions().contains(&"webp"));
+        assert!(!editor_dialog_filter_groups().is_empty());
+
+        let mimes = editor_desktop_mime_string();
+        assert!(mimes.contains("image/openraster;"));
+        assert!(mimes.contains("image/vnd.adobe.photoshop;"));
+    }
+}

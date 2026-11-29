@@ -79,6 +79,8 @@ pub struct BrowserState {
     pub last_error: Option<ProtocolError>,
     #[serde(default)]
     pub focus_request_seq: u64,
+    #[serde(default)]
+    pub reveal_seq: u64,
 }
 
 impl Default for BrowserState {
@@ -101,6 +103,7 @@ impl Default for BrowserState {
             scan_in_progress: false,
             last_error: None,
             focus_request_seq: 0,
+            reveal_seq: 0,
         }
     }
 }
@@ -111,6 +114,7 @@ impl BrowserState {
         copy.revision = 0;
         copy.listing_epoch = 0;
         copy.focus_request_seq = 0;
+        copy.reveal_seq = 0;
         copy.scan_in_progress = false;
         copy.current_folder = copy.current_folder.as_deref().map(normalize_path_str);
         copy.root_folder = copy.root_folder.as_deref().map(normalize_path_str);
@@ -141,6 +145,10 @@ pub enum BrowserCommand {
     /// Open folder (updates root folder and current folder). Also handles file paths by opening
     /// their parent directory and selecting that file.
     OpenFolder {
+        path: String,
+    },
+    /// Open the parent folder of `path` (preserving root when inside it), reveal and select the file.
+    RevealFile {
         path: String,
     },
     /// Navigate within existing Explorer root tree (`breadcrumbs` / subfolder click) without resetting root_folder.
@@ -220,6 +228,7 @@ impl ProtocolCommand for BrowserCommand {
     fn command_name(&self) -> &'static str {
         match self {
             Self::OpenFolder { .. } => "open_folder",
+            Self::RevealFile { .. } => "reveal_file",
             Self::Navigate { .. } => "navigate",
             Self::NavigateUp => "navigate_up",
             Self::Refresh => "refresh",

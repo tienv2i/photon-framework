@@ -2,13 +2,34 @@
 //! and fast embedded-JPEG Camera RAW preview extraction).
 
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
+#[cfg(feature = "extended-formats")]
+use std::io::Read;
 use std::path::Path;
 
 use image::{ImageFormat, ImageReader, RgbaImage};
 
 use crate::lazy_ffi::decode_via_external_cli;
 use crate::{DecodeLimits, ImageCodecError, check_dimensions};
+
+#[derive(Debug, Clone)]
+pub struct PsdLayerData {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub opacity: f32,
+    pub visible: bool,
+    pub blend_mode: String,
+    pub clipped_to_below: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PsdStackData {
+    pub width: u32,
+    pub height: u32,
+    pub layers: Vec<PsdLayerData>,
+}
 
 #[cfg(feature = "extended-formats")]
 pub fn probe_svg_bytes(
@@ -237,6 +258,144 @@ pub fn decode_psd(path: &Path, limits: &DecodeLimits) -> Result<RgbaImage, Image
         reason: e.to_string(),
     })?;
     decode_psd_bytes(&bytes, limits)
+}
+
+#[cfg(feature = "extended-formats")]
+fn map_psd_blend_mode(debug_name: &str) -> &'static str {
+    match debug_name {
+        "Multiply" => "multiply",
+        "Screen" => "screen",
+        "Overlay" => "overlay",
+        "Darken" => "darken",
+        "Lighten" => "lighten",
+        "Difference" => "difference",
+        _ => "normal",
+    }
+}
+
+#[cfg(feature = "extended-formats")]
+pub fn decode_psd_stack_bytes(
+    bytes: &[u8],
+    limits: &DecodeLimits,
+) -> Result<PsdStackData, ImageCodecError> {
+    let _ = probe_psd_bytes(bytes, limits)?;
+    let doc =
+        psd::Psd::from_bytes(bytes).map_err(|e| ImageCodecError::CorruptImage(e.to_string()))?;
+    let (w, h) = (doc.width(), doc.height());
+    check_dimensions(w, h, limits)?;
+    let expected_len = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(ImageCodecError::DimensionsExceeded {
+            width: w,
+            height: h,
+            max_dimension: limits.max_dimension,
+            max_pixels: limits.max_pixels,
+        })?;
+
+    let mut layers = Vec::new();
+    for psd_layer in doc.layers() {
+        if psd_layer.layer_bottom() < psd_layer.layer_top()
+            || psd_layer.layer_right() < psd_layer.layer_left()
+        {
+            continue;
+        }
+        let Ok(rgba) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| psd_layer.rgba()))
+        else {
+            continue;
+        };
+        if rgba.len() != expected_len {
+            continue;
+        }
+        let name = if psd_layer.name().trim().is_empty() {
+            format!("Layer {}", layers.len() + 1)
+        } else {
+            psd_layer.name().to_owned()
+        };
+        layers.push(PsdLayerData {
+            name,
+            width: w,
+            height: h,
+            rgba,
+            opacity: (f32::from(psd_layer.opacity()) / 255.0).clamp(0.0, 1.0),
+            visible: psd_layer.visible(),
+            blend_mode: map_psd_blend_mode(&format!("{:?}", psd_layer.blend_mode())).to_owned(),
+            // `psd 0.3.5` stores `clipping == 0` (PSD base/unclipped) in `is_clipping_mask()`.
+            clipped_to_below: !psd_layer.is_clipping_mask(),
+        });
+    }
+
+    if layers.is_empty() {
+        let rgba = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| doc.rgba())).map_err(
+            |_| ImageCodecError::CorruptImage("PSD composite decode panicked".to_owned()),
+        )?;
+        if rgba.len() != expected_len {
+            return Err(ImageCodecError::CorruptImage(
+                "PSD RGBA size mismatch".to_owned(),
+            ));
+        }
+        layers.push(PsdLayerData {
+            name: "Layer 1".to_owned(),
+            width: w,
+            height: h,
+            rgba,
+            opacity: 1.0,
+            visible: true,
+            blend_mode: "normal".to_owned(),
+            clipped_to_below: false,
+        });
+    }
+
+    Ok(PsdStackData {
+        width: w,
+        height: h,
+        layers,
+    })
+}
+
+#[cfg(feature = "extended-formats")]
+pub fn decode_psd_stack(
+    path: &Path,
+    limits: &DecodeLimits,
+) -> Result<PsdStackData, ImageCodecError> {
+    let meta = fs::metadata(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ImageCodecError::NotFound(path.display().to_string())
+        } else {
+            ImageCodecError::Io {
+                path: path.display().to_string(),
+                reason: e.to_string(),
+            }
+        }
+    })?;
+    if meta.len() > limits.max_file_bytes {
+        return Err(ImageCodecError::FileTooLarge {
+            actual: meta.len(),
+            limit: limits.max_file_bytes,
+        });
+    }
+    let _ = probe_psd(path, limits)?;
+    let bytes = fs::read(path).map_err(|e| ImageCodecError::Io {
+        path: path.display().to_string(),
+        reason: e.to_string(),
+    })?;
+    decode_psd_stack_bytes(&bytes, limits)
+}
+
+#[cfg(not(feature = "extended-formats"))]
+pub fn decode_psd_stack_bytes(
+    _bytes: &[u8],
+    _limits: &DecodeLimits,
+) -> Result<PsdStackData, ImageCodecError> {
+    Err(ImageCodecError::UnsupportedFormat("psd".to_owned()))
+}
+
+#[cfg(not(feature = "extended-formats"))]
+pub fn decode_psd_stack(
+    _path: &Path,
+    _limits: &DecodeLimits,
+) -> Result<PsdStackData, ImageCodecError> {
+    Err(ImageCodecError::UnsupportedFormat("psd".to_owned()))
 }
 
 pub fn decode_cur_bytes(raw: &[u8], limits: &DecodeLimits) -> Result<RgbaImage, ImageCodecError> {

@@ -1,6 +1,6 @@
 # Báo cáo Kiểm thử, Đồ thị Phụ thuộc & Đối chiếu Benchmark (`TEST-REPORT.md`)
 
-> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy và đối chiếu hiệu năng qua **Phase 1 → Phase 7 (`0.1.4-dev`)** trên cùng máy kiểm chứng KDE Plasma Wayland (`Native PPP = 1.25`). Quy ước kiểm chứng thường nhật sử dụng **bản `dev` (`target/debug`)**; bản `--release` chỉ build và benchmark khi có yêu cầu phát hành.
+> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy và đối chiếu hiệu năng qua **Phase 1 → Phase 9 (`0.1.6-dev`)** trên cùng máy kiểm chứng KDE Plasma Wayland (`Native PPP = 1.25`). Quy ước kiểm chứng thường nhật sử dụng **bản `dev` (`target/debug`)**; bản `--release` chỉ build và benchmark khi có yêu cầu phát hành.
 
 ## 1. Môi trường Máy & Phần cứng Lưu trữ Kiểm chứng
 - **Kho nguồn tham chiếu (`/home/huynhat/Projects/photon`)**: commit `8422969dab4ec73d9a2a9b1e618b84dafb8b1d31` *(giữ nguyên vẹn 100%)*.
@@ -131,3 +131,31 @@ Kiểm chứng căn chỉnh **`AutoFit` Startup Window Sizing trên KDE Plasma W
 | **CBZ/ZIP & PDF Reader + Filmstrip + Color & Light (`verify_phase8_containers_and_streaming.py`)** | `photon-image-viewer` (`-dev`) + `photon-image-viewerctl` + Screenshots | **PASS** — Mở `.cbz` (`3` trang tự nhiên, bỏ qua `__MACOSX`), `status-bar` hiển thị `manga_vol1.cbz :: page2.png`, Filmstrip tạo đủ `3/3` thumbnail ảo, chuyển mượt Dual Spread (RTL) + Manhwa Strip + áp dụng `Color & Light` (`Exposure +0.25 EV`, `Contrast +18`) qua **`verified_phase8_cbz_dual_color.png`** & **`verified_phase8_cbz_manhwa.png`**; mở `.pdf` `2` trang hiển thị `spec_doc.pdf :: Page 1/2` + Filmstrip `2/2` (**`verified_phase8_pdf_dual.png`**) |
 | **Non-PNG Tier-3 Streaming (`verify_phase8_containers_and_streaming.py`)** | Ảnh **`12000×12000` QOI** (`576 MiB` raw > `512 MiB` budget) | **PASS** — Mở mượt qua nhánh `render_tier = "streamed_overview"` (`2048×2048` overview, `0` OOM, screenshot **`verified_phase8_nonpng_streaming.png`**) |
 | **Popover Toggle (`Appearance & Settings`) & Floating Panel Multi-Side Resize & Ungrouped Quick Actions** | Unit tests + `ui-tree` + Screenshots `verified_phase8_appearance_popover.png` & `verified_phase8_settings_quick_actions.png` | **PASS** — Ấn lần 1 mở / ấn lần 2 đóng; bật `Image Inspector` giữ popover mở & hiển thị dấu tích `✓` ở cuối bên phải (`trailing_check: true`); Settings -> Quick Actions hiển thị **24 nút tách lẻ** kèm nút **`Pin`/`PinOff`** ưu tiên giữ hiển thị; không còn khóa cứng `Prev`/`Fullscreen`/`Next` trên topbar; hồi quy `verify_e2e_and_bench.py` (`Headless 21.41 MiB`, `GUI 78.71 MiB`), `verify_phase6_ux_reader_modes.py` & `verify_phase7_browser.py` đều **PASS** |
+
+---
+
+## 10. Kết quả Phase 9 (`0.1.6-dev`, Bản `dev`): Photon Image Editor (`9A–9E`) & Bugfixes
+
+### 10.1 Cổng Kiểm Tra & Golden / Regression Tests (`31` Crates)
+
+| Kiểm chứng | Phương thức | Kết quả thực tế |
+|---|---|---|
+| **Cổng kiến trúc, Clippy & Toàn bộ Unit/Integration/Golden Tests** | `just check` (`check_deps.py`, `cargo fmt -- --check`, `clippy -D warnings`, `cargo test --workspace`, `fw-ipc --features server`) | **PASS** — `31` crates (`8` L1 + `5` L2 + `18` L3), **`128/128` tests PASS** across `57` suites (`0` warning): bao gồm 24 test `editor-core` (7 W3C semi-transparent & transparent-over-transparent blend goldens, layer ordering/unlinked mask/clipping chains, sparse 16K `0`-tile, CoW `Arc` detach, `TilePixelDelta` + structural Undo/Redo pixel equality, `510 px` guard-border seam, `.ora` round-trip/nested `<stack>`/`mergedimage.png`/oversized mask guard, `.psd` stack import, no-silent-flatten, traversal/symlink overwrite guard), `editor-host` journal replay (`13` records, `0` divergences), `editor-gui` (`CompositorWorker` doc-switch & revision cancellation, multi-DPI `100%/125%/150%/200%` coordinate mapping, multi-doc cache eviction), `14/14 comp-egui-viewport` (scroll-zoom FPS invariance, anti-double-compositing & `Linear`/`Nearest` at `1.33x`/`4.25x`), và `8/8 viewer-gui` (`edge_nav_zones_never_overlap_overlay_or_docked_filmstrip`) |
+| **Image Editor Headless + CLI + GUI OpenGL E2E (`verify_phase9_editor.py`)** | `photon-image-editor-headless` + `photon-image-editorctl` + `photon-image-editor` (`target/debug`) | **PASS** — Cold startup Headless `core_ready 9.22 ms` / `control_ready 9.25 ms` (RSS `17.72 MiB`); GUI `core_ready 8.95 ms` / `content_ready 23.21 ms` / `control_ready 23.29 ms` / `gui_frame_ready 258.79 ms` (RSS `261.23 MiB`); `16K` empty layer `0` tiles/`0 B`; `RenameLayer` `0` compositing; pan/zoom `0` recomposites; idle `0` GPU uploads; `.ora` round-trip + `.bak` backup; `.psd` multi-layer import; flatten modal/error gate; `14`-record journal replay `0` divergences; 3 OpenGL screenshots (`artifacts/verified_phase9_editor_{workspace,zoom_pan,16k_sparse}.png`) |
+| **Non-Regression `image-viewer` & `image-browser`** | `verify_e2e_and_bench.py`, `verify_phase6_ux_reader_modes.py`, `verify_phase7_browser.py`, `verify_phase8_containers_and_streaming.py` | **PASS** — Viewer Headless median RSS `21.30 MiB` (trước Phase 9: `21.38 MiB`), GUI median RSS `78.09 MiB` (trước Phase 9: `78.69 MiB`), `content_ready 13.13 ms`, `scenario_a_c`/`b`/`d` PASS; Browser RSS `12.09 MiB` headless / `85.11 MiB` GUI, QOI `.phth` cache (`11` files) PASS; Phase 6 & Phase 8 containers/streaming PASS |
+| **Kho nguồn tham chiếu (`/home/huynhat/Projects/photon`)** | `git -C /home/huynhat/Projects/photon rev-parse HEAD` & `status` | **UNCHANGED** — `8422969dab4ec73d9a2a9b1e618b84dafb8b1d31` (0 thay đổi mới) |
+
+### 10.2 Ma Trận Benchmark `image-editor` (Bản `dev`, `artifacts/phase9_editor_bench.json`)
+
+| Kịch bản | Kích thước | Layers (Yêu cầu / Thực tế) | Chế độ | `setup_ms` | `move_layer` IPC | `opacity_drag` (5 bước) | Tiles (`alloc` / `unique` / MiB) | Peak RSS (`VmHWM`) | Ghi chú |
+|---|---|---:|---|---:|---:|---:|---|---:|---|
+| `4k_dense_1` | `3840×2160` | `1 / 1` | Dense | `110.11 ms` | `5.68 ms` | `35.88 ms` | `135 / 135 / 33.75 MiB` | `77.71 MiB` | Mở 1 layer dense 4K |
+| `4k_dense_10` | `3840×2160` | `10 / 10` | Dense | `1017.07 ms` | `9.44 ms` | `39.92 ms` | `1,350 / 1,350 / 337.50 MiB` | `367.69 MiB` | 10 layer dense 4K độc lập |
+| `4k_dense_50` | `3840×2160` | `50 / 50` | Dense | `5043.32 ms` | `13.41 ms` | `64.39 ms` | `6,750 / 6,750 / 1,687.50 MiB` | `1,709.71 MiB` | `cpu_tile_cache_mib=512` (`2048 MiB` budget) |
+| `8k_dense_1` | `7680×4320` | `1 / 1` | Dense | `390.12 ms` | `8.16 ms` | `38.52 ms` | `510 / 510 / 127.50 MiB` | `267.34 MiB` | Mở 1 layer dense 8K |
+| `8k_dense_10_budget` | `7680×4320` | `10 / 8` | Dense | `4836.23 ms` | `11.39 ms` | `57.63 ms` | `4,080 / 4,080 / 1,020.00 MiB` | `1,155.47 MiB` | **Chặn `ram_budget_exceeded` ở layer 9** (`<= 1024 MiB`, 0 OOM) |
+| `16k_sparse_1` | `16384×16384` | `1 / 2` | Sparse | `10.24 ms` | `6.79 ms` | `33.62 ms` | `1 / 1 / 0.25 MiB` | `14.72 MiB` | Canvas `16K` trống + patch `256×256` |
+| `16k_sparse_10` | `16384×16384` | `10 / 10` | Sparse | `73.52 ms` | `6.34 ms` | `25.48 ms` | `1 / 1 / 0.25 MiB` | `14.75 MiB` | 9 layer trống = `0 B` thêm |
+| `16k_sparse_50` | `16384×16384` | `50 / 50` | Sparse | `334.11 ms` | `6.91 ms` | `37.89 ms` | **`1 / 1 / 0.25 MiB`** | **`14.85 MiB`** | Tiết kiệm `204,799` tiles so với cấp phát đầy |
+
+> **Ghi chú trung thực về `frame_time_ms` trên Editor GUI**: Vì `editor-gui` vận hành theo mô hình repaint-on-demand (`0` idle repaints khi đứng yên), thước đo `dt_ms` giữa các frame kích hoạt thưa qua IPC ghi nhận `p50 = 34.20 ms` / `p95 = 218.55 ms` phản ánh khoảng nghỉ chờ lệnh IPC giữa các frame chứ không phải thời gian render một frame liên tục ở 60 Hz; tổng thời gian mở + render 4K qua IPC đạt `88.31 ms` (`gpu_uploads_after_4k = 2`, `idle_gpu_uploads = 0`).
