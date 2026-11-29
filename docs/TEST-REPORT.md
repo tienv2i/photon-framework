@@ -1,6 +1,6 @@
 # Báo cáo Kiểm thử, Đồ thị Phụ thuộc & Đối chiếu Benchmark (`TEST-REPORT.md`)
 
-> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy và đối chiếu hiệu năng qua **Phase 1 → Phase 9 (`0.1.6-dev`)** trên cùng máy kiểm chứng KDE Plasma Wayland (`Native PPP = 1.25`). Quy ước kiểm chứng thường nhật sử dụng **bản `dev` (`target/debug`)**; bản `--release` chỉ build và benchmark khi có yêu cầu phát hành.
+> **Ghi chú giai đoạn**: Báo cáo tổng hợp kết quả kiểm thử hồi quy từ **Phase 1 → Phase 9 (`0.1.6-dev`)** và cột mốc tách thuần **L1 + L2 `photon-framework` (`0.1.7-dev`)** trên cùng máy kiểm chứng KDE Plasma Wayland (`Native PPP = 1.25`). Quy ước kiểm chứng thường nhật sử dụng **bản `dev` (`target/debug`)**; bản `--release` chỉ build và benchmark khi có yêu cầu phát hành.
 
 ## 1. Môi trường Máy & Phần cứng Lưu trữ Kiểm chứng
 - **Kho nguồn tham chiếu (`/home/huynhat/Projects/photon`)**: commit `8422969dab4ec73d9a2a9b1e618b84dafb8b1d31` *(giữ nguyên vẹn 100%)*.
@@ -159,3 +159,12 @@ Kiểm chứng căn chỉnh **`AutoFit` Startup Window Sizing trên KDE Plasma W
 | `16k_sparse_50` | `16384×16384` | `50 / 50` | Sparse | `334.11 ms` | `6.91 ms` | `37.89 ms` | **`1 / 1 / 0.25 MiB`** | **`14.85 MiB`** | Tiết kiệm `204,799` tiles so với cấp phát đầy |
 
 > **Ghi chú trung thực về `frame_time_ms` trên Editor GUI**: Vì `editor-gui` vận hành theo mô hình repaint-on-demand (`0` idle repaints khi đứng yên), thước đo `dt_ms` giữa các frame kích hoạt thưa qua IPC ghi nhận `p50 = 34.20 ms` / `p95 = 218.55 ms` phản ánh khoảng nghỉ chờ lệnh IPC giữa các frame chứ không phải thời gian render một frame liên tục ở 60 Hz; tổng thời gian mở + render 4K qua IPC đạt `88.31 ms` (`gpu_uploads_after_4k = 2`, `idle_gpu_uploads = 0`).
+
+---
+
+## 11. Kết quả Tách Thuần `photon-framework` (`0.1.7-dev`, Pure L1 + L2)
+
+| Kiểm chứng | Phương thức | Kết quả thực tế |
+|---|---|---|
+| **Kiểm tra tách L3 & Refactor `image-manager` trước khi tách repo** | `just check` (`31` crates) + 5 script E2E (`verify_phase6_ux_reader_modes.py`, `verify_phase7_manager.py`, `verify_phase8_containers_and_streaming.py`, `verify_phase9_editor.py`, `verify_e2e_and_bench.py`) | **PASS** — Đổi tên hoàn chỉnh `image-browser` -> `image-manager` (`manager-*`, `photon-image-manager*`), sửa triệt để `DialogFooterSpec` + staged draft ở cả 3 app và vượt qua toàn bộ E2E + OpenGL screenshots |
+| **Cổng kiến trúc & Workspace thuần L1 + L2 (`13` crates)** | `just check` (`scripts/check_deps.py`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test -p fw-ipc --features server`) | **PASS** — `8` L1 + `5` L2 + `0` L3 crates, `0` workspace manifest warnings, `0` clippy warnings, toàn bộ unit/integration/IPC tests PASS |

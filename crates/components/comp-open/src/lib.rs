@@ -1,7 +1,7 @@
 //! Shared Open-File & Format Registry component (`L2` — zero GUI, zero image decoder,
 //! zero `fw-*` or app-specific dependencies).
 //!
-//! Reusable across `photon-image-viewer`, `photon-image-browser`, and `photon-image-editor`
+//! Reusable across `photon-image-viewer`, `photon-image-manager`, and `photon-image-editor`
 //! so every application shares one source of truth for supported image formats, magic-byte
 //! sniffing, `file://` URI decoding, folder expansion, and OS dialog/MIME metadata.
 

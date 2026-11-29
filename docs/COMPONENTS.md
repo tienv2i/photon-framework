@@ -1,6 +1,6 @@
 # L2 Shared Components Reference (`crates/components/comp-*`)
 
-> Tài liệu chuẩn hóa bộ thư viện dùng chung tầng **L2** của **Photon Framework** (`Image Viewer`, `Image Browser`, `Image Editor`).
+> Tài liệu chuẩn hóa bộ thư viện dùng chung tầng **L2** của **Photon Framework** (`Image Viewer`, `Image Manager`, `Image Editor`).
 > Nguyên tắc cốt lõi: **tất cả widget GUI chạy trực tiếp trên `&egui::Context` / `&mut egui::Ui` (không bọc hay thay thế `egui`)**, không phụ thuộc `fw-*` hay domain app (`L3`), và luôn được ưu tiên dùng/mở rộng thay vì tạo crate mới.
 
 ---

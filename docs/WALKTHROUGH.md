@@ -123,3 +123,11 @@ Tài liệu tóm tắt các kết quả kiến trúc và kiểm chứng qua từ
   - **Sửa 2 lỗi Backlog (`comp-egui-viewport`, `image-viewer`, `image-editor`) & Kiểm chứng toàn diện**:
     - Chuẩn hóa `raw_wheel_scroll_y` + `compute_scroll_zoom_factor` dùng logarit độc lập FPS ở `comp-egui-viewport` (dùng chung cho Viewer & Editor) và kẹp `edge_nav_max_bottom_y` trên Viewer để nút Back/Next không bao giờ đè Overlay Filmstrip.
     - Toàn bộ `just check` (`31` crates, `128/128` tests, `0` warnings), `verify_phase9_editor.py` (`4K`/`8K`/`16K` benchmarks + 3 OpenGL screenshots) và toàn bộ bộ non-regression `image-viewer` / `image-browser` đều **PASS**.
+
+## Phase 10 — Dialog Footer Standard, Image Manager Refactor & Pure L1+L2 Framework Split (`0.1.7-dev`)
+
+- **Mục tiêu**: Chuẩn hóa thanh nút footer dialog (`Restore Default --- OK | Cancel | Apply`) và cơ chế nháp không lưu trực tiếp (`deferred staged draft`), refactor `image-browser` thành **`Photon Image Manager`** (`image-manager` / `manager-*`), và tách `photon-framework` thành repository thuần **L1 (`fw-*`) + L2 (`comp-*`)** tối ưu cho agent automation trong khi chuyển bộ ứng dụng **L3 Image Suite** sang `tienv2i/photon`.
+- **Kết quả chính**:
+  - **L2 `comp-egui-kit` (`DialogFooterSpec` & Deferred Staged Draft)**: Bổ sung `DialogAction`, `DialogFooterButton`, `DialogFooterSpec` (`restore_ok_cancel_apply`, `ok_cancel`, `close_only`, `custom`), `DialogFooterOutcome`, `dialog_footer`, `modal_dialog_with_footer` và `SettingsDialogResponse` đầy đủ, được kiểm chứng bằng `30/30` unit tests trong `comp-egui-kit` và toàn bộ E2E cho Viewer / Manager / Editor.
+  - **Tách thuần `photon-framework` (`13` crates L1+L2, `0` L3)**: Gỡ toàn bộ `crates/apps/*`, `packaging/`, `fixtures/`, `scenarios/` và scripts ứng dụng khỏi `photon-framework`; tối giản `Cargo.toml`, `justfile`, `scripts/check_deps.py` (cấm L3 lọt ngược vào framework), `AGENTS.md`, `README.md` và `docs/*` phục vụ tiêu thụ qua Cargo Git dependency (`git = "https://github.com/tienv2i/photon-framework.git"`).
+  - **Kiểm chứng (`0.1.7-dev`)**: `just check` pass toàn bộ `8` L1 + `5` L2 crates (`0` workspace warnings, `0` clippy warnings, `fw-ipc --features server` pass).

@@ -16,78 +16,29 @@ members = [
     "crates/components/comp-open",
     "crates/components/comp-egui-viewport",
     "crates/components/comp-egui-kit",
-    # L3: product applications (`image-viewer`, `image-manager`, `image-editor`)
-    "crates/apps/image-viewer/protocol",
-    "crates/apps/image-viewer/core",
-    "crates/apps/image-viewer/host",
-    "crates/apps/image-viewer/headless",
-    "crates/apps/image-viewer/cli",
-    "crates/apps/image-viewer/gui",
-    "crates/apps/image-manager/protocol",
-    "crates/apps/image-manager/core",
-    "crates/apps/image-manager/host",
-    "crates/apps/image-manager/headless",
-    "crates/apps/image-manager/cli",
-    "crates/apps/image-manager/gui",
-    "crates/apps/image-editor/protocol",
-    "crates/apps/image-editor/core",
-    "crates/apps/image-editor/host",
-    "crates/apps/image-editor/headless",
-    "crates/apps/image-editor/cli",
-    "crates/apps/image-editor/gui",
-]
-default-members = [
-    "crates/apps/image-viewer/gui",
-    "crates/apps/image-viewer/cli",
-    "crates/apps/image-manager/gui",
-    "crates/apps/image-manager/cli",
-    "crates/apps/image-editor/gui",
-    "crates/apps/image-editor/cli",
 ]
 
 [workspace.package]
-version = "0.1.6-dev"
+version = "0.1.7-dev"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.95"
 
 [workspace.dependencies]
-# L1: photon-framework
+# Internal L1 cross-crate dependencies
 fw-protocol = { path = "crates/framework/fw-protocol" }
 fw-storage = { path = "crates/framework/fw-storage" }
 fw-runtime = { path = "crates/framework/fw-runtime" }
 fw-observe = { path = "crates/framework/fw-observe", default-features = false }
 fw-ipc = { path = "crates/framework/fw-ipc", default-features = false }
-fw-cli = { path = "crates/framework/fw-cli" }
 fw-shell = { path = "crates/framework/fw-shell" }
-fw-automation = { path = "crates/framework/fw-automation" }
 
-# L2: shared components
-comp-image = { path = "crates/components/comp-image" }
+# Internal L2 cross-crate dependencies
 comp-dir-scan = { path = "crates/components/comp-dir-scan" }
 comp-open = { path = "crates/components/comp-open" }
-comp-egui-viewport = { path = "crates/components/comp-egui-viewport" }
-comp-egui-kit = { path = "crates/components/comp-egui-kit" }
-
-# L3: image-viewer packages
-viewer-protocol = { path = "crates/apps/image-viewer/protocol" }
-viewer-core = { path = "crates/apps/image-viewer/core" }
-viewer-host = { path = "crates/apps/image-viewer/host" }
-
-# L3: image-manager packages
-manager-protocol = { path = "crates/apps/image-manager/protocol" }
-manager-core = { path = "crates/apps/image-manager/core" }
-manager-host = { path = "crates/apps/image-manager/host" }
-
-# L3: image-editor packages
-editor-protocol = { path = "crates/apps/image-editor/protocol" }
-editor-core = { path = "crates/apps/image-editor/core" }
-editor-host = { path = "crates/apps/image-editor/host" }
 
 # Third-party dependencies (opt-in per crate)
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control", "image-data"] }
-clap = { version = "4", features = ["derive", "env"] }
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "wayland", "x11"] }
 egui = { version = "0.37.0", default-features = false }
 egui_system_font_provider = "0.37.0"
 flate2 = "1"
@@ -100,7 +51,6 @@ psd = "0.3"
 regex-automata = "0.4"
 resvg = "0.45"
 rfd = "0.18"
-roxmltree = "0.20.0"
 schemars = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -110,17 +60,9 @@ tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 usvg = "0.45"
-xmlwriter = "0.1.0"
 zip = { version = "2.6.1", default-features = false, features = ["flate2", "deflate-flate2"] }
 
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
-
-[profile.dev.package."*"]
-opt-level = 2
-
-[profile.release]
-strip = "symbols"
-lto = "thin"

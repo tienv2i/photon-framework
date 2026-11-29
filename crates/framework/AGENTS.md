@@ -5,7 +5,7 @@
 ## Sứ mệnh & Yêu cầu Cốt lõi
 
 1. **Tính Bền vững & Đóng băng API (`Minimal Diff`)**:
-   - Không thêm abstraction hoặc thay đổi API công khai của `fw-*` nếu chưa chứng minh được có ít nhất 2 ứng dụng (`Viewer`, `Browser`, `Editor`) thực sự cần hoặc có lỗi đã tái hiện.
+   - Không thêm abstraction hoặc thay đổi API công khai của `fw-*` nếu chưa chứng minh được có ít nhất 2 ứng dụng (`Viewer`, `Manager`, `Editor`) thực sự cần hoặc có lỗi đã tái hiện.
 2. **Độ tin cậy & Tính Tất định (`Determinism`)**:
    - Mọi lệnh đi qua `Envelope<C>` -> `AppCore::dispatch` -> `Journal`; `apply_sync_for_replay` trên sandbox phải tái tạo kết quả **0 divergence** giữa GUI và Headless.
    - Mọi thao tác lưu cấu hình/trạng thái trong `fw-storage` (`config.json`, `ui_state.json`, `recent.json`) phải ghi nguyên tử (`temp -> fsync -> rename`) và tự phục hồi có backup khi tệp hỏng.
