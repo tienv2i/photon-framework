@@ -444,7 +444,9 @@ pub fn sidebar_container(
     )
 }
 
-/// Shared borderless, background-transparent Sidebar dock supporting both Left and Right window edges.
+/// Shared borderless Sidebar dock supporting both Left and Right window edges, filled with the
+/// application background so the gutter around the docked panel cards never shows the raw
+/// framebuffer clear colour.
 #[allow(clippy::too_many_arguments)]
 pub fn sidebar_container_side(
     ui: &mut Ui,
@@ -457,7 +459,7 @@ pub fn sidebar_container_side(
     add_panels: impl FnOnce(&mut Ui),
 ) -> Response {
     let frame = Frame::NONE
-        .fill(egui::Color32::TRANSPARENT)
+        .fill(active_palette(ui.ctx()).bg_app)
         .inner_margin(Margin {
             left: 8,
             right: 8,

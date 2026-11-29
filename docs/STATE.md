@@ -16,6 +16,7 @@
 | **L2 `comp-egui-viewport`** (`AutoFit`, `TiledViewportPool` `512×512`, `ThumbnailTexturePool`, `reader`, FPS-invariant `compute_scroll_zoom_factor`) | **Implemented & Verified** | `14/14` unit tests trong `comp-egui-viewport` + OpenGL verification |
 | **L2 `comp-image` / `comp-dir-scan` / `comp-open`** (`24+` codecs + CBZ/ZIP/PDF + `.ora`/`.psd`, lazy `libheif.so.1`/`libturbojpeg.so.0`, `ThumbnailDiskCache`, `name-first` scan `0` eager `stat`, `VolumeIoGate` probe, `48` MIME + `VirtualEntryRef`) | **Implemented & Verified** | `9/9` `comp-image`, `5/5` `comp-dir-scan`, `3/3` `comp-open` + `strace` & ma trận ổ đĩa thật |
 | **Tách Repo L1+L2 Thuần & CI (`0.1.7-dev`)** | **Implemented & Verified** | `just check` + `cargo check --locked` pass trọn `13` crates (`0` Cargo manifest warnings, `0` L3 crates); `.github/workflows/ci.yml` (`ubuntu-24.04` + `windows-latest`) đã thiết lập |
+| **Polish UX từ kiểm chứng GUI thực tế (`0.1.7-dev`)** | **Implemented & Verified** | Chạy thật Editor/Manager/Viewer trên XWayland `1.25×` (IPC `debug screenshot`/`ui-tree`/`action`); `comp-egui-kit` body-width + sidebar fill + `< Remove`; Viewer `Escape`/Manhwa re-decode + chia đều 2 panel dọc; `just check` pass cả `photon-framework` và `photon` |
 | **L1 Child Process Supervisor & Cross-System Flow Control (`docs/plans/post-phase-9-backlog.md` #3)** | **Deferred (RFC Next)** | Giữ L1 đóng băng API chờ RFC thiết kế riêng |
 
 ## Giới hạn hiện tại (Ghi nhận trung thực)

@@ -1198,7 +1198,8 @@ pub fn dual_list_organizer_with_priority(
         sel.right_pos = active_indices.len().checked_sub(1);
     }
 
-    let mid_w = 58.0_f32;
+    // Wide enough for the full `< Remove` label so it is never clipped to `< Rem`.
+    let mid_w = 78.0_f32;
     let move_w = 28.0_f32;
     let gaps = 18.0_f32;
     let list_w = ((total_w - mid_w - move_w - gaps) * 0.5).floor().max(88.0);
@@ -1325,7 +1326,7 @@ pub fn dual_list_organizer_with_priority(
                     let can_rem = sel.right_pos.is_some_and(|p| p < active_indices.len());
                     if sized_button(
                         ui,
-                        "< Rem",
+                        "< Remove",
                         None,
                         ButtonVariant::Secondary,
                         can_rem,

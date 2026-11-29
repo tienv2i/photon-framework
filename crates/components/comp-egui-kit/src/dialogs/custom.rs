@@ -483,6 +483,10 @@ pub fn modal_dialog<R>(
 
     let win_id = Id::unique(("photon_custom_modal_win", title));
     let max_body_h = (rect.height() - 96.0).max(48.0);
+    // Auto-sized windows measure their content with an effectively unbounded available width, so
+    // any width-filling child would stretch the dialog across the whole viewport. Pin the content
+    // width to the requested `default_width` so the auto-size pass only shrinks vertically.
+    let body_w = (default_width - frame.inner_margin.sum().x).max(200.0);
     show_managed_dialog_window(
         ctx,
         ManagedDialogSpec {
@@ -497,6 +501,7 @@ pub fn modal_dialog<R>(
         },
         open,
         |ui| {
+            ui.set_width(body_w);
             let cap = ui.available_height().max(48.0).min(max_body_h);
             ScrollArea::vertical()
                 .id_salt(("photon_modal_body_scroll", title))
@@ -547,6 +552,9 @@ pub fn modal_dialog_with_footer<R>(
         10.0 + 1.0 + 8.0 + DesignTokens::CONTROL_HEIGHT + 4.0
     };
     let max_body_h = (rect.height() - 96.0 - footer_reserved_h).max(48.0);
+    // See `modal_dialog`: pin the content width so the auto-size pass cannot expand the dialog to
+    // the full viewport width when the body contains width-filling widgets (grid rows, footers).
+    let body_w = (default_width - frame.inner_margin.sum().x).max(200.0);
     show_managed_dialog_window(
         ctx,
         ManagedDialogSpec {
@@ -561,6 +569,7 @@ pub fn modal_dialog_with_footer<R>(
         },
         open,
         |ui| {
+            ui.set_width(body_w);
             let inner_w = ui.available_width().max(200.0);
             let cap = (ui.available_height() - footer_reserved_h)
                 .max(48.0)

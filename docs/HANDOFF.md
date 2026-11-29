@@ -7,7 +7,7 @@
 - **Mục tiêu hiện tại**: Tạm dừng phát triển tính năng mới để bàn giao sạch nền tảng thuần **L1 + L2** sau khi tách bộ ứng dụng L3 sang [`tienv2i/photon`](https://github.com/tienv2i/photon), bổ sung CI (`.github/workflows/ci.yml`), xác minh `Cargo.lock` và kiểm thử đa nền tảng.
 - **Repository**: `/home/huynhat/Projects/photon-framework` (`origin`: `git@github.com:tienv2i/photon-framework.git` / `https://github.com/tienv2i/photon-framework.git`)
 - **Branch / Phase / Version**: `main` — `0.1.7-dev` (hoàn tất Phase 10: `DialogFooterSpec`, refactor `image-manager`, tách L1+L2 thuần, `Application-Driven Parallel Development`, CI & recursive verification).
-- **Working tree**: Chuẩn bị commit `.github/workflows/ci.yml` + đồng bộ docs; `Cargo.lock` xác minh chứa đủ 13 crate L1+L2 và `0` crate L3.
+- **Working tree**: `main` sạch sau commit Phase 10.1 (polish UX từ kiểm chứng GUI thực tế: `comp-egui-kit` body width/sidebar fill/`< Remove`, Viewer `Escape` + Manhwa re-decode + chia đều 2 panel dọc); `Cargo.lock` xác minh chứa đủ 13 crate L1+L2 và `0` crate L3.
 
 ## 2. Việc đã hoàn thành
 
@@ -46,7 +46,8 @@
 
 ## 6. Việc đang làm dở & Vấn đề chờ User quyết định
 
-- **Việc đang làm dở**: Không có tính năng code nào đang làm dở; cả working tree code và repo L3 đang ở trạng thái sạch, đồng bộ `0.1.7-dev`.
+- **Việc đang làm dở**: Không có tính năng code nào đang làm dở; cả working tree code và repo L3 đang ở trạng thái sạch, đồng bộ `0.1.7-dev` (Phase 10.1 đã commit framework trước, sau đó photon).
+- **Ghi chú phối hợp**: L3 tiêu thụ bản framework đã push; khi dev song song bật `[patch."https://github.com/tienv2i/photon-framework.git"]` trong `photon/.cargo/config.toml` (đã khôi phục cấu hình gốc sau kiểm chứng).
 - **Chờ user quyết định trước khi code tiếp**:
   1. Chọn hướng kế tiếp cho framework: mở RFC **Backlog #3 (`l1-process-supervisor-rfc.md`)** hay tập trung phát triển tính năng L3 bên `/home/huynhat/Projects/photon` trước?
   2. Có cần thiết lập kiểm thử trực tiếp trên máy Windows / GNOME thật ở phase tới hay giữ CI/unit test hiện tại?
