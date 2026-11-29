@@ -462,12 +462,14 @@ pub fn labeled_scrubber(ui: &mut Ui, value: &mut f32, spec: &ScrubberSpec<'_>) -
     *value = value.clamp(spec.min, spec.max);
     let is_modified = (*value - spec.default_value).abs() > (spec.step * 0.05).max(1e-4);
 
+    const SCRUB_CTRL_H: f32 = 22.0;
     let out_resp = ui
         .vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
 
             // Row 1: <attribute>        < [num] >
             ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = SCRUB_CTRL_H;
                 let lbl_color = if is_modified {
                     pal.text_primary
                 } else {
@@ -485,10 +487,12 @@ pub fn labeled_scrubber(ui: &mut Ui, value: &mut f32, spec: &ScrubberSpec<'_>) -
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().interact_size = Vec2::new(44.0, SCRUB_CTRL_H);
+                    ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
 
                     let step_btn = |ui: &mut Ui, icon: Icon, tip: &str| -> Response {
                         let (r, resp) =
-                            ui.allocate_exact_size(Vec2::new(18.0, 20.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::new(18.0, SCRUB_CTRL_H), Sense::click());
                         if ui.is_rect_visible(r) {
                             let bg = if resp.is_pointer_button_down_on() {
                                 pal.bg_pressed
@@ -2633,5 +2637,58 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(active, vec![3, 0, 1]);
         assert_eq!(pinned, vec![3]);
+    }
+
+    #[test]
+    fn labeled_scrubber_aligns_value_box_and_step_buttons_without_overflow() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        crate::ThemeController::new().sync(
+            &ctx,
+            crate::ThemeMode::Dark,
+            1.0,
+            &egui::FontFamily::Proportional,
+        );
+        let mut val = 100.0_f32;
+        let mut combo_rect = Rect::NOTHING;
+        let mut scrub_rect = Rect::NOTHING;
+
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(240.0);
+                let mut mode = 0usize;
+                combo_rect = egui::ComboBox::from_id_salt("test_combo_above_scrub")
+                    .selected_text("Normal")
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut mode, 0, "Normal");
+                    })
+                    .response
+                    .rect;
+                scrub_rect = labeled_scrubber(
+                    ui,
+                    &mut val,
+                    &ScrubberSpec {
+                        id_salt: "test_scrub_opacity",
+                        label: "Opacity",
+                        min: 0.0,
+                        max: 100.0,
+                        default_value: 100.0,
+                        step: 1.0,
+                        decimals: 0,
+                        suffix: "%",
+                    },
+                )
+                .rect;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            scrub_rect.top() >= combo_rect.bottom() + 4.0,
+            "labeled_scrubber must keep clear vertical separation below ComboBox: combo={combo_rect:?}, scrub={scrub_rect:?}"
+        );
     }
 }

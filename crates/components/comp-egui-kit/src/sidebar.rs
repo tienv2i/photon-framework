@@ -550,13 +550,23 @@ pub fn sidebar_container_side_styled(
         .size_range(width_range)
         .frame(frame)
         .show_separator_line(show_sep)
-        .show(ui, |ui| {
-            ScrollArea::vertical()
-                .id_salt(("photon_sidebar_scroll", id_salt))
-                .show(ui, |ui| {
+        .show(ui, |ui| match style {
+            SidebarDockStyle::Card => {
+                ScrollArea::vertical()
+                    .id_salt(("photon_sidebar_scroll", id_salt))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        add_panels(ui);
+                    });
+            }
+            SidebarDockStyle::Seamless => {
+                // Seamless docks allocate explicit panel budgets and scroll only within panel bodies,
+                // so the outer dock container must never introduce a whole-sidebar scrollbar.
+                ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     add_panels(ui);
                 });
+            }
         });
 
     resp.response
@@ -1298,6 +1308,9 @@ fn render_panel_card(
             .corner_radius(hdr_radius);
 
         let hdr_out = hdr_frame.show(ui, |ui| {
+            // Keep collapsed header height locked to MIN_SIDEBAR_PANEL_HEIGHT (20 + 2*5 = 30pt)
+            // even when ThemeController sets interact_size.y = CONTROL_HEIGHT (24pt).
+            ui.spacing_mut().interact_size.y = 20.0;
             ui.horizontal(|ui| {
                 // Right-side controls first (`right_to_left`) so L->R reads:
                 // `[Up] [Down] [Float/Dock] ([Options]) [Close]` (Up/Down hidden when floating).
@@ -1531,6 +1544,8 @@ fn render_panel_card(
                         Frame::NONE
                             .inner_margin(Margin::symmetric(8, 8))
                             .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y =
+                                    ui.ctx().style_of(ui.ctx().theme()).spacing.item_spacing.y;
                                 ui.ctx().data_mut(|d| {
                                     d.insert_temp(
                                         spring_fill_id(),
@@ -2500,6 +2515,95 @@ mod tests {
                 pressed: false,
                 modifiers: egui::Modifiers::NONE,
             }],
+        );
+    }
+
+    #[test]
+    fn seamless_expanded_panel_with_collapsed_sibling_fits_dock_without_overflow() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        crate::ThemeController::new().sync(
+            &ctx,
+            crate::ThemeMode::Dark,
+            1.0,
+            &egui::FontFamily::Proportional,
+        );
+        let mut dock_rect = Rect::NOTHING;
+        let mut expanded_rect = Rect::NOTHING;
+        let mut collapsed_rect = Rect::NOTHING;
+
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    dock_rect = sidebar_container_side_styled(
+                        ui,
+                        "test_seamless_collapsed_fit",
+                        SidebarSide::Right,
+                        SidebarDockStyle::Seamless,
+                        0.0,
+                        0.0,
+                        260.0,
+                        220.0..=400.0,
+                        |ui| {
+                            let dock_h = ui.available_height();
+                            let exp_h = (dock_h - MIN_SIDEBAR_PANEL_HEIGHT).max(60.0);
+                            let mut c_exp = false;
+                            let mut c_col = true;
+                            expanded_rect = sidebar_panel(
+                                ui,
+                                SidebarPanelSpec {
+                                    id: "seam_exp",
+                                    title: "Layers",
+                                    chrome: PanelChrome::Seamless,
+                                    min_height_pt: Some(exp_h),
+                                    max_height_pt: Some(exp_h),
+                                    ..Default::default()
+                                },
+                                &mut c_exp,
+                                false,
+                                true,
+                                |ui| {
+                                    ui.label("Layer 1");
+                                    sidebar_spring_reserving(ui, 40.0);
+                                    ui.label("Bottom controls");
+                                },
+                            )
+                            .response
+                            .rect;
+                            collapsed_rect = sidebar_panel(
+                                ui,
+                                SidebarPanelSpec {
+                                    id: "seam_col",
+                                    title: "History",
+                                    chrome: PanelChrome::Seamless,
+                                    ..Default::default()
+                                },
+                                &mut c_col,
+                                true,
+                                false,
+                                |_ui| {},
+                            )
+                            .response
+                            .rect;
+                        },
+                    )
+                    .rect;
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(
+            (collapsed_rect.height() - MIN_SIDEBAR_PANEL_HEIGHT).abs() <= 0.5,
+            "collapsed Seamless header must equal MIN_SIDEBAR_PANEL_HEIGHT (30pt), got {:?}",
+            collapsed_rect.height()
+        );
+        assert!(
+            collapsed_rect.bottom() <= dock_rect.bottom() + 0.5,
+            "expanded spring panel + collapsed sibling must fit within dock without overflow: dock={dock_rect:?}, expanded={expanded_rect:?}, collapsed={collapsed_rect:?}"
         );
     }
 }
