@@ -289,6 +289,60 @@ impl ProtocolError {
     }
 }
 
+/// Companion application selection policy shared across Photon suite app configs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanionAppMode {
+    /// Launch the companion Photon suite executable (`photon-image-viewer`, `photon-image-editor`,
+    /// or `photon-image-manager`) matching the active Dev/Prod profile.
+    #[default]
+    PhotonBuiltIn,
+    /// Delegate to the host operating system's default application (`xdg-open`, `explorer.exe`, `open`).
+    SystemDefault,
+    /// Launch a user-configured custom executable or command line (`{path}` placeholder optional).
+    Custom,
+}
+
+impl CompanionAppMode {
+    pub const ALL: [Self; 3] = [Self::PhotonBuiltIn, Self::SystemDefault, Self::Custom];
+
+    pub const fn as_index(self) -> usize {
+        match self {
+            Self::PhotonBuiltIn => 0,
+            Self::SystemDefault => 1,
+            Self::Custom => 2,
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::SystemDefault,
+            2 => Self::Custom,
+            _ => Self::PhotonBuiltIn,
+        }
+    }
+}
+
+/// Persistent configuration for launching a companion app (Viewer, Editor, or File/Image Manager).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct CompanionAppSpec {
+    pub mode: CompanionAppMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_command: Option<String>,
+}
+
+impl CompanionAppSpec {
+    pub fn sanitized(mut self) -> Self {
+        self.custom_command = self
+            .custom_command
+            .take()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

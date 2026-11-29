@@ -19,8 +19,8 @@ pub use custom::{
     popup_menu_with_rects, settings_dialog,
 };
 pub use system::{
-    ClipboardService, FileFilterSpec, PendingDialog, copy_file_to_dir, create_folder_safely,
-    delete_file_permanently, duplicate_file_safely, move_file_to_dir, move_to_trash,
-    open_externally_system, open_with_system_app_picker, rename_path_safely,
-    reveal_in_file_manager,
+    ClipboardService, CompanionAppLaunchSpec, CompanionLaunchMode, FileFilterSpec, PendingDialog,
+    copy_file_to_dir, create_folder_safely, delete_file_permanently, duplicate_file_safely,
+    launch_companion_app, move_file_to_dir, move_to_trash, open_externally_system,
+    open_with_system_app_picker, rename_path_safely, reveal_in_file_manager,
 };

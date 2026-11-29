@@ -168,6 +168,38 @@ impl PendingDialog<Option<PathBuf>> {
         })
     }
 
+    /// Open a native single-file chooser dialog (for selecting an external executable/script)
+    /// without blocking the GUI event loop.
+    pub fn pick_executable(
+        &self,
+        ctx: &Context,
+        title: impl Into<String>,
+        starting_dir: Option<PathBuf>,
+    ) -> bool {
+        let title = title.into();
+        self.spawn_dialog(ctx.clone(), move || {
+            #[cfg(feature = "native-dialogs")]
+            {
+                let mut dlg = rfd::FileDialog::new().set_title(&title);
+                if let Some(dir) = starting_dir
+                    && dir.is_dir()
+                {
+                    dlg = dlg.set_directory(dir);
+                }
+                #[cfg(windows)]
+                {
+                    dlg = dlg.add_filter("Applications", &["exe", "bat", "cmd"]);
+                }
+                dlg.pick_file()
+            }
+            #[cfg(not(feature = "native-dialogs"))]
+            {
+                let _ = (title, starting_dir);
+                None
+            }
+        })
+    }
+
     /// Open a native Save-As dialog without blocking the GUI event loop.
     pub fn save_file(
         &self,
@@ -596,6 +628,19 @@ impl ClipboardService {
         })
         .map_err(|e| format!("copy image failed: {e}"))
     }
+
+    /// Read an RGBA8 image from the OS clipboard, if present.
+    pub fn read_rgba_image(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
+        let cb = self.ensure_clipboard()?;
+        let img = cb
+            .get_image()
+            .map_err(|e| format!("read clipboard image failed: {e}"))?;
+        let w =
+            u32::try_from(img.width).map_err(|_| "clipboard image width overflow".to_owned())?;
+        let h =
+            u32::try_from(img.height).map_err(|_| "clipboard image height overflow".to_owned())?;
+        Ok((w, h, img.bytes.into_owned()))
+    }
 }
 
 /// Open the host OS native "Open With..." application chooser for `path`.
@@ -898,6 +943,179 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Strategy used by [`launch_companion_app`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompanionLaunchMode {
+    BuiltInSibling,
+    SystemDefault,
+    Custom,
+}
+
+/// Parameters controlling how a companion viewer, editor, or file manager app is spawned.
+pub struct CompanionAppLaunchSpec<'a> {
+    pub role_label: &'a str,
+    pub mode: CompanionLaunchMode,
+    pub custom_command: Option<&'a str>,
+    /// Candidate binary names ordered by priority (`dev` vs `prod`) when `mode == BuiltInSibling`.
+    pub sibling_candidates: &'a [&'a str],
+    /// Optional environment variable `(key, value)` propagated to a built-in sibling process.
+    pub sibling_profile_env: Option<(&'a str, &'a str)>,
+    /// Optional flag inserted before a non-directory `target` when invoking a built-in sibling
+    /// (e.g. `Some("--reveal")` when jumping to Photon Image Manager).
+    pub sibling_file_prefix_arg: Option<&'a str>,
+    /// When `mode == SystemDefault`, reveal the parent directory in the OS file manager instead of
+    /// opening the target directly via `xdg-open` / `open` / `explorer`.
+    pub system_reveal_parent: bool,
+}
+
+fn parse_command_tokens(cmd_line: &str) -> Result<Vec<String>, String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut in_token = false;
+    let mut chars = cmd_line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else if ch == '\\'
+                    && q == '"'
+                    && let Some(&next) = chars.peek()
+                    && (next == '"' || next == '\\')
+                {
+                    cur.push(chars.next().expect("peeked"));
+                } else {
+                    cur.push(ch);
+                }
+            }
+            None => {
+                if ch.is_whitespace() {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut cur));
+                        in_token = false;
+                    }
+                } else if ch == '"' || ch == '\'' {
+                    quote = Some(ch);
+                    in_token = true;
+                } else if ch == '\\'
+                    && let Some(next) = chars.next()
+                {
+                    cur.push(next);
+                    in_token = true;
+                } else {
+                    cur.push(ch);
+                    in_token = true;
+                }
+            }
+        }
+    }
+    if quote.is_some() {
+        return Err("unclosed quote in custom command".to_owned());
+    }
+    if in_token {
+        tokens.push(cur);
+    }
+    if tokens.is_empty() {
+        return Err("custom command is empty".to_owned());
+    }
+    Ok(tokens)
+}
+
+fn spawn_detached(cmd: &mut std::process::Command, label: &str) -> Result<(), String> {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("failed to launch {label}: {e}"))
+}
+
+/// Launch a companion app (built-in sibling executable, OS default app, or custom command)
+/// cleanly without blocking the GUI thread.
+pub fn launch_companion_app(
+    spec: &CompanionAppLaunchSpec<'_>,
+    target: Option<&Path>,
+) -> Result<(), String> {
+    match spec.mode {
+        CompanionLaunchMode::BuiltInSibling => {
+            let resolved_bin: PathBuf = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|d| d.to_path_buf()))
+                .and_then(|dir| {
+                    spec.sibling_candidates
+                        .iter()
+                        .map(|name| dir.join(name))
+                        .find(|p| p.is_file())
+                })
+                .or_else(|| {
+                    spec.sibling_candidates
+                        .first()
+                        .map(|name| PathBuf::from(*name))
+                })
+                .ok_or_else(|| format!("no sibling binary configured for {}", spec.role_label))?;
+
+            let mut cmd = std::process::Command::new(&resolved_bin);
+            if let Some((k, v)) = spec.sibling_profile_env {
+                cmd.env(k, v);
+            }
+            if let Some(t) = target {
+                if t.is_dir() {
+                    cmd.arg(t);
+                } else if let Some(prefix) = spec.sibling_file_prefix_arg {
+                    cmd.arg(prefix).arg(t);
+                } else {
+                    cmd.arg(t);
+                }
+            }
+            spawn_detached(&mut cmd, spec.role_label)
+        }
+        CompanionLaunchMode::SystemDefault => {
+            let fallback_home = std::env::var_os("HOME").map(PathBuf::from);
+            let eff_target = target
+                .or(fallback_home.as_deref())
+                .ok_or_else(|| format!("no target path available for {}", spec.role_label))?;
+            if spec.system_reveal_parent {
+                if eff_target.is_dir() {
+                    open_externally_system(eff_target)
+                } else {
+                    reveal_in_file_manager(eff_target)
+                }
+            } else {
+                open_externally_system(eff_target)
+            }
+        }
+        CompanionLaunchMode::Custom => {
+            let raw = spec
+                .custom_command
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!("custom command is not configured for {}", spec.role_label)
+                })?;
+            let tokens = parse_command_tokens(raw)?;
+            let prog = &tokens[0];
+            let mut cmd = std::process::Command::new(prog);
+            let mut replaced = false;
+            let target_str = target.map(|p| p.to_string_lossy().into_owned());
+            for tok in &tokens[1..] {
+                if tok.contains("{path}") {
+                    if let Some(ref ts) = target_str {
+                        cmd.arg(tok.replace("{path}", ts));
+                        replaced = true;
+                    }
+                } else {
+                    cmd.arg(tok);
+                }
+            }
+            if !replaced && let Some(t) = target {
+                cmd.arg(t);
+            }
+            spawn_detached(&mut cmd, spec.role_label)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -948,5 +1166,19 @@ mod tests {
         delete_file_permanently(&copied).unwrap();
         assert!(!copied.exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_command_tokens_handles_quotes_spaces_and_errors() {
+        assert_eq!(
+            parse_command_tokens(r#""/usr/local/bin/my editor" --new-window "{path}""#).unwrap(),
+            vec!["/usr/local/bin/my editor", "--new-window", "{path}"]
+        );
+        assert_eq!(
+            parse_command_tokens("flatpak run org.gimp.GIMP").unwrap(),
+            vec!["flatpak", "run", "org.gimp.GIMP"]
+        );
+        assert!(parse_command_tokens("   ").is_err());
+        assert!(parse_command_tokens(r#""unclosed"#).is_err());
     }
 }

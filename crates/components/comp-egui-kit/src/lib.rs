@@ -19,13 +19,14 @@ pub mod theme;
 pub mod widgets;
 
 pub use dialogs::{
-    ClipboardService, ColorPickerOutcome, DialogAction, DialogFooterButton, DialogFooterOutcome,
-    DialogFooterSpec, FileFilterSpec, MenubarItemSpec, MenubarOutcome, ModalFooterOutcome,
-    PendingDialog, PopupMenuEntry, PopupMenuItem, PopupMenuOptions, PopupMenuOutcome,
-    SettingsDialogResponse, color_picker_dialog, compute_context_menu_pos, confirm_dialog,
-    copy_file_to_dir, create_folder_safely, delete_file_permanently, dialog_footer,
-    duplicate_file_safely, menubar_row, modal_dialog, modal_dialog_with_footer, move_file_to_dir,
-    move_to_trash, open_externally_system, open_with_system_app_picker, popover_window, popup_menu,
+    ClipboardService, ColorPickerOutcome, CompanionAppLaunchSpec, CompanionLaunchMode,
+    DialogAction, DialogFooterButton, DialogFooterOutcome, DialogFooterSpec, FileFilterSpec,
+    MenubarItemSpec, MenubarOutcome, ModalFooterOutcome, PendingDialog, PopupMenuEntry,
+    PopupMenuItem, PopupMenuOptions, PopupMenuOutcome, SettingsDialogResponse, color_picker_dialog,
+    compute_context_menu_pos, confirm_dialog, copy_file_to_dir, create_folder_safely,
+    delete_file_permanently, dialog_footer, duplicate_file_safely, launch_companion_app,
+    menubar_row, modal_dialog, modal_dialog_with_footer, move_file_to_dir, move_to_trash,
+    open_externally_system, open_with_system_app_picker, popover_window, popup_menu,
     popup_menu_with_options, popup_menu_with_rects, rename_path_safely, reveal_in_file_manager,
     settings_dialog,
 };
@@ -57,7 +58,7 @@ pub use widgets::{
     details_table_row, dual_list_organizer, dual_list_organizer_with_priority, edge_nav_button,
     filter_search_bar, icon_button, key_value_row, labeled_scrubber, list_row,
     paint_alpha_checkerboard, paint_modal_lock_scrim, preset_color_dropdown, section_heading,
-    segmented_control, segmented_control_sized, setting_dimensions_row, setting_row,
-    setting_toggle_row, sized_button, status_banner, thumbnail_card, toggle_switch,
+    segmented_control, segmented_control_sized, setting_companion_app_row, setting_dimensions_row,
+    setting_row, setting_toggle_row, sized_button, status_banner, thumbnail_card, toggle_switch,
     toolbar_icon_button, toolbar_separator, toolbar_separator_sized, truncated_label,
 };

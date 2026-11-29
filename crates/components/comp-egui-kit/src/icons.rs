@@ -97,6 +97,7 @@ pub enum Icon {
     Ruler,
     Guides,
     SwapColors,
+    Edit,
 }
 
 impl Icon {
@@ -354,6 +355,9 @@ impl Icon {
             }
             Self::SwapColors => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 3 4 4-4 4"/><path d="M20 7H9a4 4 0 0 0-4 4v1"/><path d="m8 21-4-4 4-4"/><path d="M4 17h11a4 4 0 0 0 4-4v-1"/></svg>"##
+            }
+            Self::Edit => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>"##
             }
         }
     }
@@ -1896,6 +1900,22 @@ pub fn paint_icon_painter(painter: &Painter, rect: Rect, icon: Icon, color: Colo
             painter.line_segment([Pos2::new(lx, y2), Pos2::new(lx + aw, y2 - aw)], stroke);
             painter.line_segment([Pos2::new(lx, y2), Pos2::new(lx + aw, y2 + aw)], stroke);
         }
+        Icon::Edit => {
+            let box_r = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.14, r.top() + side * 0.22),
+                Pos2::new(r.right() - side * 0.22, r.bottom() - side * 0.14),
+            );
+            painter.line_segment([box_r.right_top(), box_r.left_top()], stroke);
+            painter.line_segment([box_r.left_top(), box_r.left_bottom()], stroke);
+            painter.line_segment([box_r.left_bottom(), box_r.right_bottom()], stroke);
+            painter.line_segment([box_r.right_bottom(), box_r.right_center()], stroke);
+            let tip = Pos2::new(c.x - side * 0.04, c.y + side * 0.04);
+            let tail = Pos2::new(r.right() - side * 0.14, r.top() + side * 0.14);
+            painter.line_segment(
+                [tip, tail],
+                Stroke::new((stroke.width * 1.4).max(1.8), color),
+            );
+        }
     }
 }
 
@@ -1995,6 +2015,7 @@ mod tests {
             Icon::Ruler,
             Icon::Guides,
             Icon::SwapColors,
+            Icon::Edit,
         ];
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui: &mut Ui| {
             for &ic in &all {
