@@ -1578,75 +1578,77 @@ pub fn setting_companion_app_row(
     custom_command: &mut Option<String>,
 ) -> bool {
     let mut browse_clicked = false;
-    setting_row(ui, label, |ui, ctrl_w| {
-        let segs = [
-            SegmentOption {
-                id: "companion-photon",
-                label: "Photon",
-                icon: None,
-                tooltip: "Use the built-in Photon suite app",
-            },
-            SegmentOption {
-                id: "companion-system",
-                label: "System",
-                icon: None,
-                tooltip: "Delegate to the OS default application",
-            },
-            SegmentOption {
-                id: "companion-custom",
-                label: "Custom",
-                icon: None,
-                tooltip: "Run a custom executable or command line ({path} optional)",
-            },
-        ];
-        let out = segmented_control_sized(
-            ui,
-            &segs,
-            (*mode_idx).min(2),
-            ctrl_w,
-            DesignTokens::CONTROL_HEIGHT,
-        );
-        if let Some(i) = out.clicked_index {
-            *mode_idx = i;
+    ui.push_id(id_salt, |ui| {
+        setting_row(ui, label, |ui, ctrl_w| {
+            let segs = [
+                SegmentOption {
+                    id: "companion-photon",
+                    label: "Photon",
+                    icon: None,
+                    tooltip: "Use the built-in Photon suite app",
+                },
+                SegmentOption {
+                    id: "companion-system",
+                    label: "System",
+                    icon: None,
+                    tooltip: "Delegate to the OS default application",
+                },
+                SegmentOption {
+                    id: "companion-custom",
+                    label: "Custom",
+                    icon: None,
+                    tooltip: "Run a custom executable or command line ({path} optional)",
+                },
+            ];
+            let out = segmented_control_sized(
+                ui,
+                &segs,
+                (*mode_idx).min(2),
+                ctrl_w,
+                DesignTokens::CONTROL_HEIGHT,
+            );
+            if let Some(i) = out.clicked_index {
+                *mode_idx = i;
+            }
+        });
+        if *mode_idx == 2 {
+            setting_row(ui, custom_label, |ui, ctrl_w| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let btn_w = 68.0_f32;
+                    let edit_w = (ctrl_w - btn_w - 6.0).max(80.0);
+                    let mut cmd_buf = custom_command.clone().unwrap_or_default();
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut cmd_buf)
+                            .id_salt((id_salt, "custom_cmd"))
+                            .hint_text(hint)
+                            .desired_width(edit_w),
+                    );
+                    if resp.changed() {
+                        let trimmed = cmd_buf.trim().to_owned();
+                        *custom_command = if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed)
+                        };
+                    }
+                    if sized_button(
+                        ui,
+                        "Browse…",
+                        None,
+                        ButtonVariant::Secondary,
+                        true,
+                        DesignTokens::CONTROL_HEIGHT,
+                        8.0,
+                    )
+                    .clicked()
+                    {
+                        browse_clicked = true;
+                    }
+                });
+            });
         }
     });
-    if *mode_idx == 2 {
-        setting_row(ui, custom_label, |ui, ctrl_w| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let btn_w = 68.0_f32;
-                let edit_w = (ctrl_w - btn_w - 6.0).max(80.0);
-                let mut cmd_buf = custom_command.clone().unwrap_or_default();
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut cmd_buf)
-                        .id_salt((id_salt, "custom_cmd"))
-                        .hint_text(hint)
-                        .desired_width(edit_w),
-                );
-                if resp.changed() {
-                    let trimmed = cmd_buf.trim().to_owned();
-                    *custom_command = if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(trimmed)
-                    };
-                }
-                if sized_button(
-                    ui,
-                    "Browse…",
-                    None,
-                    ButtonVariant::Secondary,
-                    true,
-                    DesignTokens::CONTROL_HEIGHT,
-                    8.0,
-                )
-                .clicked()
-                {
-                    browse_clicked = true;
-                }
-            });
-        });
-    }
     browse_clicked
 }
 
