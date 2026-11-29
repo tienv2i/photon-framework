@@ -484,7 +484,8 @@ pub enum ViewerQuickActionId {
     Filmstrip,
     ColorAdjust,
     Inspector,
-    BackToBrowser,
+    #[serde(alias = "back_to_browser")]
+    BackToManager,
 }
 
 impl ViewerQuickActionId {
@@ -512,7 +513,7 @@ impl ViewerQuickActionId {
         Self::Filmstrip,
         Self::ColorAdjust,
         Self::Inspector,
-        Self::BackToBrowser,
+        Self::BackToManager,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -540,7 +541,7 @@ impl ViewerQuickActionId {
             Self::Filmstrip => "Filmstrip Toggle (F)",
             Self::ColorAdjust => "Color & Light (A)",
             Self::Inspector => "Image Inspector (I)",
-            Self::BackToBrowser => "Back to Browser",
+            Self::BackToManager => "Back to Manager",
         }
     }
 }
@@ -574,7 +575,7 @@ fn default_viewer_quick_order() -> Vec<ViewerQuickActionId> {
         ViewerQuickActionId::ColorAdjust,
         ViewerQuickActionId::Inspector,
         ViewerQuickActionId::Separator,
-        ViewerQuickActionId::BackToBrowser,
+        ViewerQuickActionId::BackToManager,
     ]
 }
 
@@ -583,7 +584,7 @@ fn default_viewer_quick_pinned() -> Vec<ViewerQuickActionId> {
         ViewerQuickActionId::Prev,
         ViewerQuickActionId::Fullscreen,
         ViewerQuickActionId::Next,
-        ViewerQuickActionId::BackToBrowser,
+        ViewerQuickActionId::BackToManager,
     ]
 }
 

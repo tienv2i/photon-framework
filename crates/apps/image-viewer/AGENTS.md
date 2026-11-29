@@ -24,7 +24,7 @@
 
 4. **Phạm vi Rõ ràng (Không Biến Tướng Viewer)**:
    - Tạm hoãn định dạng nén tài liệu (`cbz`, `zip`, `pdf`) theo chỉ đạo giai đoạn hiện tại.
-   - Không nhồi tính năng quản lý thư viện đệ quy/album/DB của `image-browser` hay stack chỉnh sửa ảnh nặng của `image-editor` vào Viewer.
+   - Không nhồi tính năng quản lý thư viện đệ quy/album/DB của `image-manager` hay stack chỉnh sửa ảnh nặng của `image-editor` vào Viewer.
    - Bảo toàn 100% tính độc lập của `viewer-headless` (`0%` GUI) và `viewer-cli` (`0%` GUI, `0%` decoder, `0%` `fw-runtime`).
 
 ## Quy trình Kiểm chứng Bắt buộc cho Image Viewer

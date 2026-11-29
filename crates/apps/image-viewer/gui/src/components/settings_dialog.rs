@@ -118,7 +118,7 @@ fn viewer_quick_icon(id: ViewerQuickActionId) -> Icon {
         ViewerQuickActionId::Filmstrip => Icon::Filmstrip,
         ViewerQuickActionId::ColorAdjust => Icon::ColorTune,
         ViewerQuickActionId::Inspector => Icon::Info,
-        ViewerQuickActionId::BackToBrowser => Icon::ArrowLeft,
+        ViewerQuickActionId::BackToManager => Icon::ArrowLeft,
     }
 }
 
@@ -577,7 +577,7 @@ pub fn render_settings_dialog(
                                 ViewerQuickActionId::Filmstrip => "qa-filmstrip",
                                 ViewerQuickActionId::ColorAdjust => "qa-color",
                                 ViewerQuickActionId::Inspector => "qa-inspector",
-                                ViewerQuickActionId::BackToBrowser => "qa-back-browser",
+                                ViewerQuickActionId::BackToManager => "qa-back-manager",
                             },
                             label: id.label(),
                             icon: Some(viewer_quick_icon(id)),

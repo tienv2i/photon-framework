@@ -1,5 +1,5 @@
 //! Independent per-app persistent `config.json` schema for `photon-image-editor`
-//! (`~/.config/photon-image-editor[-dev]/config.json`), cleanly isolated from Viewer/Browser
+//! (`~/.config/photon-image-editor[-dev]/config.json`), cleanly isolated from Viewer/Manager
 //! and separate from session-only GUI panel geometry (`ui_state.json`).
 
 use schemars::JsonSchema;

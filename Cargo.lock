@@ -280,113 +280,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "browser-cli"
-version = "0.1.6-dev"
-dependencies = [
- "browser-protocol",
- "clap",
- "comp-open",
- "fw-automation",
- "fw-cli",
- "fw-ipc",
- "fw-observe",
- "fw-protocol",
- "fw-storage",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "browser-core"
-version = "0.1.6-dev"
-dependencies = [
- "browser-protocol",
- "comp-dir-scan",
- "comp-image",
- "comp-open",
- "fw-protocol",
- "fw-runtime",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "browser-gui"
-version = "0.1.6-dev"
-dependencies = [
- "browser-core",
- "browser-host",
- "browser-protocol",
- "clap",
- "comp-dir-scan",
- "comp-egui-kit",
- "comp-egui-viewport",
- "comp-image",
- "comp-open",
- "eframe",
- "egui",
- "fw-observe",
- "fw-protocol",
- "fw-runtime",
- "fw-storage",
- "raw-window-handle",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "wayland-client",
- "wayland-protocols",
-]
-
-[[package]]
-name = "browser-headless"
-version = "0.1.6-dev"
-dependencies = [
- "browser-core",
- "browser-host",
- "browser-protocol",
- "clap",
- "fw-observe",
- "fw-protocol",
- "fw-storage",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "browser-host"
-version = "0.1.6-dev"
-dependencies = [
- "browser-core",
- "browser-protocol",
- "comp-open",
- "fw-automation",
- "fw-ipc",
- "fw-observe",
- "fw-protocol",
- "fw-runtime",
- "fw-shell",
- "fw-storage",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "browser-protocol"
-version = "0.1.6-dev"
-dependencies = [
- "fw-protocol",
- "schemars",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2122,6 +2015,113 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "manager-cli"
+version = "0.1.6-dev"
+dependencies = [
+ "clap",
+ "comp-open",
+ "fw-automation",
+ "fw-cli",
+ "fw-ipc",
+ "fw-observe",
+ "fw-protocol",
+ "fw-storage",
+ "manager-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "manager-core"
+version = "0.1.6-dev"
+dependencies = [
+ "comp-dir-scan",
+ "comp-image",
+ "comp-open",
+ "fw-protocol",
+ "fw-runtime",
+ "manager-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "manager-gui"
+version = "0.1.6-dev"
+dependencies = [
+ "clap",
+ "comp-dir-scan",
+ "comp-egui-kit",
+ "comp-egui-viewport",
+ "comp-image",
+ "comp-open",
+ "eframe",
+ "egui",
+ "fw-observe",
+ "fw-protocol",
+ "fw-runtime",
+ "fw-storage",
+ "manager-core",
+ "manager-host",
+ "manager-protocol",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
+name = "manager-headless"
+version = "0.1.6-dev"
+dependencies = [
+ "clap",
+ "fw-observe",
+ "fw-protocol",
+ "fw-storage",
+ "manager-core",
+ "manager-host",
+ "manager-protocol",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "manager-host"
+version = "0.1.6-dev"
+dependencies = [
+ "comp-open",
+ "fw-automation",
+ "fw-ipc",
+ "fw-observe",
+ "fw-protocol",
+ "fw-runtime",
+ "fw-shell",
+ "fw-storage",
+ "manager-core",
+ "manager-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "manager-protocol"
+version = "0.1.6-dev"
+dependencies = [
+ "fw-protocol",
+ "schemars",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "matchers"

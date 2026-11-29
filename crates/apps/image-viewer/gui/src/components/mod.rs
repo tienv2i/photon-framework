@@ -51,6 +51,6 @@ pub enum ViewerUiIntent {
     ToggleInspector,
     SetThemeMode(comp_egui_kit::ThemeMode),
     ResetLayoutRequested,
-    BackToBrowserRequested,
+    BackToManagerRequested,
     QuitRequested,
 }

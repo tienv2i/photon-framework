@@ -45,7 +45,7 @@ pub enum ToolbarAction {
     Filmstrip,
     ColorAdjust,
     Inspector,
-    BackToBrowser,
+    BackToManager,
     Settings,
 }
 
@@ -70,7 +70,7 @@ const DEMOTION_ORDER: [ToolbarAction; 23] = [
     ToolbarAction::FitWindow,
     ToolbarAction::ZoomOut,
     ToolbarAction::ZoomIn,
-    ToolbarAction::BackToBrowser,
+    ToolbarAction::BackToManager,
     ToolbarAction::Fullscreen,
     ToolbarAction::Prev,
     ToolbarAction::Next,
@@ -104,7 +104,7 @@ const fn action_to_quick_id(act: ToolbarAction) -> Option<ViewerQuickActionId> {
         ToolbarAction::Filmstrip => Some(ViewerQuickActionId::Filmstrip),
         ToolbarAction::ColorAdjust => Some(ViewerQuickActionId::ColorAdjust),
         ToolbarAction::Inspector => Some(ViewerQuickActionId::Inspector),
-        ToolbarAction::BackToBrowser => Some(ViewerQuickActionId::BackToBrowser),
+        ToolbarAction::BackToManager => Some(ViewerQuickActionId::BackToManager),
         ToolbarAction::Settings => None,
     }
 }
@@ -134,7 +134,7 @@ const fn quick_id_to_action(id: ViewerQuickActionId) -> Option<ToolbarAction> {
         ViewerQuickActionId::Filmstrip => Some(ToolbarAction::Filmstrip),
         ViewerQuickActionId::ColorAdjust => Some(ToolbarAction::ColorAdjust),
         ViewerQuickActionId::Inspector => Some(ToolbarAction::Inspector),
-        ViewerQuickActionId::BackToBrowser => Some(ToolbarAction::BackToBrowser),
+        ViewerQuickActionId::BackToManager => Some(ToolbarAction::BackToManager),
     }
 }
 
@@ -545,9 +545,9 @@ fn describe_action(
             enabled: true,
             value: None,
         },
-        ToolbarAction::BackToBrowser => ActionMeta {
-            semantic_id: "btn-back-browser",
-            label: "Back to Photon Browser",
+        ToolbarAction::BackToManager => ActionMeta {
+            semantic_id: "btn-back-manager",
+            label: "Back to Photon Manager",
             shortcut: "",
             icon: Icon::ArrowLeft,
             active: false,
@@ -635,7 +635,7 @@ fn emit_intent(
         }),
         ToolbarAction::ColorAdjust => intents.push(ViewerUiIntent::ToggleColorPanel),
         ToolbarAction::Inspector => intents.push(ViewerUiIntent::ToggleInspector),
-        ToolbarAction::BackToBrowser => intents.push(ViewerUiIntent::BackToBrowserRequested),
+        ToolbarAction::BackToManager => intents.push(ViewerUiIntent::BackToManagerRequested),
         ToolbarAction::Settings => intents.push(ViewerUiIntent::WorkspaceMenuClicked {
             anchor: anchor_pos,
             button_rect,
@@ -1010,10 +1010,10 @@ mod tests {
         assert!(resolve_toolbar_overflow_count(950.0, &cfg).is_empty());
 
         // Mid-narrow width (`480 pt`): unpinned `Inspector` collapses while default-pinned
-        // `BackToBrowser`, `Prev`, `Fullscreen`, `Next` remain visible!
+        // `BackToManager`, `Prev`, `Fullscreen`, `Next` remain visible!
         let hidden_mid = resolve_toolbar_overflow_count(480.0, &cfg);
         assert!(hidden_mid.contains(&ToolbarAction::Inspector));
-        assert!(!hidden_mid.contains(&ToolbarAction::BackToBrowser));
+        assert!(!hidden_mid.contains(&ToolbarAction::BackToManager));
         assert!(!hidden_mid.contains(&ToolbarAction::Prev));
         assert!(!hidden_mid.contains(&ToolbarAction::Fullscreen));
         assert!(!hidden_mid.contains(&ToolbarAction::Next));
@@ -1045,9 +1045,9 @@ mod tests {
                 ViewerQuickActionId::Separator,
                 ViewerQuickActionId::Inspector,
                 ViewerQuickActionId::Refresh,
-                ViewerQuickActionId::BackToBrowser,
+                ViewerQuickActionId::BackToManager,
             ],
-            pinned: vec![ViewerQuickActionId::BackToBrowser],
+            pinned: vec![ViewerQuickActionId::BackToManager],
         };
         assert!(!is_quick_action_visible(ToolbarAction::Prev, &cfg));
         assert!(!is_quick_action_visible(ToolbarAction::Fullscreen, &cfg));
@@ -1062,7 +1062,7 @@ mod tests {
                 ToolbarAction::OpenFolder,
                 ToolbarAction::Inspector,
                 ToolbarAction::Refresh,
-                ToolbarAction::BackToBrowser,
+                ToolbarAction::BackToManager,
             ]
         );
 

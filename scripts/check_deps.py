@@ -145,10 +145,10 @@ def main() -> int:
         "viewer-core",
         "viewer-host",
         "viewer-headless",
-        "browser-protocol",
-        "browser-core",
-        "browser-host",
-        "browser-headless",
+        "manager-protocol",
+        "manager-core",
+        "manager-host",
+        "manager-headless",
         "editor-protocol",
         "editor-core",
         "editor-host",
@@ -158,7 +158,7 @@ def main() -> int:
             closure = cargo_tree_packages(non_gui_app_pkg, "normal,build") - {non_gui_app_pkg}
             bad_gui = closure & (
                 FORBIDDEN_GUI_CRATES
-                | {"comp-egui-viewport", "viewer-gui", "browser-gui", "editor-gui"}
+                | {"comp-egui-viewport", "viewer-gui", "manager-gui", "editor-gui"}
             )
             if bad_gui:
                 errors.append(
@@ -166,7 +166,7 @@ def main() -> int:
                 )
 
     # 5. L3 lightweight CLIs must have ZERO GUI, ZERO image decoder, ZERO AppCore runtime
-    for cli_pkg in ("viewer-cli", "browser-cli", "editor-cli"):
+    for cli_pkg in ("viewer-cli", "manager-cli", "editor-cli"):
         if cli_pkg in l3_pkgs:
             cli_closure = cargo_tree_packages(cli_pkg, "normal,build") - {cli_pkg}
             bad_cli = cli_closure & (
@@ -177,9 +177,9 @@ def main() -> int:
                     "viewer-core",
                     "viewer-host",
                     "viewer-gui",
-                    "browser-core",
-                    "browser-host",
-                    "browser-gui",
+                    "manager-core",
+                    "manager-host",
+                    "manager-gui",
                     "editor-core",
                     "editor-host",
                     "editor-gui",

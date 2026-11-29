@@ -16,19 +16,19 @@ members = [
     "crates/components/comp-open",
     "crates/components/comp-egui-viewport",
     "crates/components/comp-egui-kit",
-    # L3: product applications (`image-viewer`, `image-browser`, `image-editor`)
+    # L3: product applications (`image-viewer`, `image-manager`, `image-editor`)
     "crates/apps/image-viewer/protocol",
     "crates/apps/image-viewer/core",
     "crates/apps/image-viewer/host",
     "crates/apps/image-viewer/headless",
     "crates/apps/image-viewer/cli",
     "crates/apps/image-viewer/gui",
-    "crates/apps/image-browser/protocol",
-    "crates/apps/image-browser/core",
-    "crates/apps/image-browser/host",
-    "crates/apps/image-browser/headless",
-    "crates/apps/image-browser/cli",
-    "crates/apps/image-browser/gui",
+    "crates/apps/image-manager/protocol",
+    "crates/apps/image-manager/core",
+    "crates/apps/image-manager/host",
+    "crates/apps/image-manager/headless",
+    "crates/apps/image-manager/cli",
+    "crates/apps/image-manager/gui",
     "crates/apps/image-editor/protocol",
     "crates/apps/image-editor/core",
     "crates/apps/image-editor/host",
@@ -39,8 +39,8 @@ members = [
 default-members = [
     "crates/apps/image-viewer/gui",
     "crates/apps/image-viewer/cli",
-    "crates/apps/image-browser/gui",
-    "crates/apps/image-browser/cli",
+    "crates/apps/image-manager/gui",
+    "crates/apps/image-manager/cli",
     "crates/apps/image-editor/gui",
     "crates/apps/image-editor/cli",
 ]
@@ -74,10 +74,10 @@ viewer-protocol = { path = "crates/apps/image-viewer/protocol" }
 viewer-core = { path = "crates/apps/image-viewer/core" }
 viewer-host = { path = "crates/apps/image-viewer/host" }
 
-# L3: image-browser packages
-browser-protocol = { path = "crates/apps/image-browser/protocol" }
-browser-core = { path = "crates/apps/image-browser/core" }
-browser-host = { path = "crates/apps/image-browser/host" }
+# L3: image-manager packages
+manager-protocol = { path = "crates/apps/image-manager/protocol" }
+manager-core = { path = "crates/apps/image-manager/core" }
+manager-host = { path = "crates/apps/image-manager/host" }
 
 # L3: image-editor packages
 editor-protocol = { path = "crates/apps/image-editor/protocol" }

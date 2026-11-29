@@ -552,13 +552,13 @@ impl ViewerEguiApp {
                         &["inspector", "color_adjust"],
                     );
                 }
-                ViewerUiIntent::BackToBrowserRequested => {
+                ViewerUiIntent::BackToManagerRequested => {
                     let target = self.current_active_path().map(|p| {
                         Self::resolve_backing_fs_path(&p)
                             .to_string_lossy()
                             .into_owned()
                     });
-                    launch_browser_sibling(target.as_deref());
+                    launch_manager_sibling(target.as_deref());
                 }
                 ViewerUiIntent::QuitRequested => {
                     self.thumb_coord.shutdown();
@@ -3119,18 +3119,18 @@ fn main() -> ExitCode {
     }
 }
 
-fn launch_browser_sibling(target: Option<&str>) {
+fn launch_manager_sibling(target: Option<&str>) {
     let profile_is_dev = std::env::var("PHOTON_VIEWER_PROFILE")
         .map(|p| p.eq_ignore_ascii_case("dev"))
         .unwrap_or(false);
     let candidates = if profile_is_dev {
-        ["photon-image-browser-dev", "photon-image-browser"]
+        ["photon-image-manager-dev", "photon-image-manager"]
     } else {
-        ["photon-image-browser", "photon-image-browser-dev"]
+        ["photon-image-manager", "photon-image-manager-dev"]
     };
     let configure_cmd = |cmd: &mut std::process::Command| {
         if profile_is_dev {
-            cmd.env("PHOTON_BROWSER_PROFILE", "dev");
+            cmd.env("PHOTON_MANAGER_PROFILE", "dev");
         }
         if let Some(t) = target
             && !t.trim().is_empty()

@@ -7,11 +7,11 @@ _default:
 apps:
     python3 scripts/app.py list
 
-# Build a single app in debug mode (app: viewer | browser | editor | all)
+# Build a single app in debug mode (app: viewer | manager | editor | all)
 build app="viewer" *args:
     python3 scripts/app.py build {{app}} {{args}}
 
-# Build a single app in optimized release mode (app: viewer | browser | editor | all)
+# Build a single app in optimized release mode (app: viewer | manager | editor | all)
 build-release app="viewer" *args:
     python3 scripts/app.py build {{app}} --release {{args}}
 

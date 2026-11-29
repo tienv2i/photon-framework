@@ -3,7 +3,7 @@
 
 Supports building and installing each application in `crates/apps/*` independently:
 - `viewer`  (`crates/apps/image-viewer` — active in `0.1-dev`)
-- `browser` (`crates/apps/image-browser` — roadmap, auto-enabled once crate dir exists)
+- `manager` (`crates/apps/image-manager` — roadmap, auto-enabled once crate dir exists)
 - `editor`  (`crates/apps/image-editor` — roadmap, auto-enabled once crate dir exists)
 - `all`     (all currently active apps in the workspace)
 
@@ -127,19 +127,19 @@ APP_SPECS: dict[str, AppSpec] = {
         bin_headless="photon-image-viewer-headless",
         mime_types=VIEWER_MIMES,
     ),
-    "browser": AppSpec(
-        alias="browser",
-        slug="photon-image-browser",
-        display_name="Photon Image Browser",
-        app_id="io.github.tienv2i.Photon.ImageBrowser",
-        env_prefix="PHOTON_BROWSER",
-        crate_dir=ROOT / "crates" / "apps" / "image-browser",
-        pkg_gui="browser-gui",
-        pkg_cli="browser-cli",
-        pkg_headless="browser-headless",
-        bin_gui="photon-image-browser",
-        bin_cli="photon-image-browserctl",
-        bin_headless="photon-image-browser-headless",
+    "manager": AppSpec(
+        alias="manager",
+        slug="photon-image-manager",
+        display_name="Photon Image Manager",
+        app_id="io.github.tienv2i.Photon.ImageManager",
+        env_prefix="PHOTON_MANAGER",
+        crate_dir=ROOT / "crates" / "apps" / "image-manager",
+        pkg_gui="manager-gui",
+        pkg_cli="manager-cli",
+        pkg_headless="manager-headless",
+        bin_gui="photon-image-manager",
+        bin_cli="photon-image-managerctl",
+        bin_headless="photon-image-manager-headless",
         mime_types="",
     ),
     "editor": AppSpec(
@@ -630,7 +630,7 @@ def main() -> int:
     sub.add_parser("list", help="List workspace apps, selective packages, and config paths")
 
     p_build = sub.add_parser("build", help="Build a single app (or 'all') selectively")
-    p_build.add_argument("app", nargs="?", default="viewer", help="viewer | browser | editor | all")
+    p_build.add_argument("app", nargs="?", default="viewer", help="viewer | manager | editor | all")
     p_build.add_argument("--release", action="store_true", help="Build optimized release binaries")
     p_build.add_argument(
         "--role",
@@ -641,7 +641,7 @@ def main() -> int:
     p_build.add_argument("--with-headless", action="store_true", help="Also build headless binary")
 
     p_inst = sub.add_parser("install", help="Build --release and install Prod channel for <app>")
-    p_inst.add_argument("app", nargs="?", default="viewer", help="viewer | browser | editor | all")
+    p_inst.add_argument("app", nargs="?", default="viewer", help="viewer | manager | editor | all")
     p_inst.add_argument("--prefix", type=pathlib.Path, default=None)
     p_inst.add_argument("--user", action="store_true", help="Install into ~/.local (no root)")
     p_inst.add_argument("--with-headless", action="store_true")
@@ -656,7 +656,7 @@ def main() -> int:
         "install-dev",
         help="Install isolated side-by-side Dev channel (-dev) into ~/.local by default",
     )
-    p_dev.add_argument("app", nargs="?", default="viewer", help="viewer | browser | editor | all")
+    p_dev.add_argument("app", nargs="?", default="viewer", help="viewer | manager | editor | all")
     p_dev.add_argument("--prefix", type=pathlib.Path, default=None)
     p_dev.add_argument(
         "--release",
@@ -684,7 +684,7 @@ def main() -> int:
 
     for uname in ("uninstall", "uninstall-dev"):
         pu = sub.add_parser(uname, help=f"Remove {uname} artifacts for <app> (preserves config)")
-        pu.add_argument("app", nargs="?", default="viewer", help="viewer | browser | editor | all")
+        pu.add_argument("app", nargs="?", default="viewer", help="viewer | manager | editor | all")
         pu.add_argument("--prefix", type=pathlib.Path, default=None)
         pu.add_argument("--user", action="store_true", help="Target ~/.local")
 

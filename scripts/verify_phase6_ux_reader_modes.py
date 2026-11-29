@@ -151,7 +151,7 @@ def main() -> None:
             "btn-reader-options",
             "btn-color-adjust",
             "btn-info",
-            "btn-back-browser",
+            "btn-back-manager",
             "btn-appearance",
             "status-bar",
         ):
@@ -171,7 +171,7 @@ def main() -> None:
         # Color & Inspector + Back-to-Browser sit in center cluster strictly to the left of Settings
         assert (
             nodes["btn-info"]["bounds"]["x"]
-            < nodes["btn-back-browser"]["bounds"]["x"]
+            < nodes["btn-back-manager"]["bounds"]["x"]
             < nodes["btn-appearance"]["bounds"]["x"]
         )
 
