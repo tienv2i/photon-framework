@@ -32,3 +32,8 @@ Các thư viện chức năng chọn lọc để tái sử dụng giữa các �
 2. Trên X11 và Windows, cố định `os_text_scale = 1.0`.
 3. Trên GNOME Wayland thuần, chỉ áp dụng `text-scaling-factor` vào `os_text_scale` khi chưa bị gộp vào `native_pixels_per_point`.
 4. Không nhân tích lũy `Style.text_styles` qua từng frame.
+
+## 3. Tự động hóa CI & Tính sẵn sàng Đa nền tảng
+
+- [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) chạy trên cả **`ubuntu-24.04`** (`check_deps.py`, `cargo fmt --check`, `clippy --locked -D warnings`, `cargo test --locked --workspace`, `fw-ipc --features server`) và **`windows-latest`** (`cargo check/test --locked --workspace`).
+- Lưu ý nền tảng Windows: `fw-ipc` hiện cung cấp `client` fallback cho `not(unix)` nhưng `fw_ipc::server` mới triển khai trên `#[cfg(all(feature = "server", unix))]` — các ứng dụng L3 (`*-host`) cần bổ sung transport/stub `server` cho Windows trước khi build full stack GUI/Headless trên Windows.

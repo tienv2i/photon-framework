@@ -4,11 +4,10 @@
 
 ## 1. Trạng thái & Git hiện tại
 
-- **Mục tiêu hiện tại**: Tạm dừng phát triển tính năng mới để bàn giao sạch nền tảng thuần **L1 + L2** sau khi tách bộ ứng dụng L3 sang [`tienv2i/photon`](https://github.com/tienv2i/photon).
+- **Mục tiêu hiện tại**: Tạm dừng phát triển tính năng mới để bàn giao sạch nền tảng thuần **L1 + L2** sau khi tách bộ ứng dụng L3 sang [`tienv2i/photon`](https://github.com/tienv2i/photon), bổ sung CI (`.github/workflows/ci.yml`), xác minh `Cargo.lock` và kiểm thử đa nền tảng.
 - **Repository**: `/home/huynhat/Projects/photon-framework` (`origin`: `git@github.com:tienv2i/photon-framework.git` / `https://github.com/tienv2i/photon-framework.git`)
-- **Branch / Phase / Version**: `main` — `0.1.7-dev` (hoàn tất Phase 10: `DialogFooterSpec`, refactor `image-manager`, tách L1+L2 thuần).
-- **Baseline HEAD trước đợt chuẩn hóa handoff**: `659ce66` (`refactor: extract L3 apps to photon repo, keep pure L1+L2 framework (0.1.7-dev)`).
-- **Working tree**: Sạch (chỉ chuẩn bị commit tài liệu cross-agent handoff & `opencode.json`).
+- **Branch / Phase / Version**: `main` — `0.1.7-dev` (hoàn tất Phase 10: `DialogFooterSpec`, refactor `image-manager`, tách L1+L2 thuần, `Application-Driven Parallel Development`, CI & recursive verification).
+- **Working tree**: Chuẩn bị commit `.github/workflows/ci.yml` + đồng bộ docs; `Cargo.lock` xác minh chứa đủ 13 crate L1+L2 và `0` crate L3.
 
 ## 2. Việc đã hoàn thành
 
@@ -35,12 +34,12 @@
 | Ưu tiên | Hạng mục | Crate / File liên quan | Trạng thái & Ghi chú |
 |---|---|---|---|
 | **P1 (Chờ RFC)** | Backlog #3: L1 Child Process Supervisor & Cross-System Flow Control | [`docs/plans/post-phase-9-backlog.md`](plans/post-phase-9-backlog.md#L81-L108), `fw-shell`, `fw-protocol`, `fw-ipc`, `fw-runtime`, `fw-observe` | **Chưa viết RFC** — phải viết `docs/plans/l1-process-supervisor-rfc.md` và được user duyệt trước khi sửa API L1 |
-| **P2** | Kiểm chứng native DPI/font/dialog trên GNOME Wayland/X11 & Windows 10/11 | `comp-egui-kit::{dpi,fonts,dialogs}`, `docs/STATE.md` | Mới test logic DPI qua unit test; GUI thật mới chạy trên KDE Plasma Wayland 125% |
+| **P2** | Bổ sung `fw_ipc::server` cho Windows (`not(unix)`) & kiểm chứng native GNOME Shell / Windows thật | `crates/framework/fw-ipc/src/lib.rs`, `comp-egui-kit::{dpi,fonts,dialogs}`, `.github/workflows/ci.yml` | `fw_ipc::server` mới có `#[cfg(unix)]`; KDE Wayland & X11 (Xwayland) & GNOME `GDK_SCALE=2` sim đã kiểm chứng sống, Windows/GNOME thật chờ runner CI / máy thật |
 | **P3** | Mở rộng Tier-3 streaming cho block-compressed codecs (`WebP`/`AVIF`/`JXL`/`EXR`) | `comp-image/src/{tiled,extended}.rs` | Hiện trả `RamBudgetExceeded` có cấu trúc thay vì downscale |
 
 ## 5. Trạng thái Build/Test & Lệnh Kiểm chứng
 
-- **Kiểm chứng gần nhất (`0.1.7-dev`, commit `659ce66`)**: `just check` **PASS** toàn bộ `13` crates (`8` L1 + `5` L2), `0` workspace/clippy warnings (`comp-egui-kit 30/30`, `comp-egui-viewport 14/14`, `comp-image 9/9`, `comp-dir-scan 5/5`, `comp-open 3/3`, `fw-*` + `fw-ipc --features server`).
+- **Kiểm chứng gần nhất (`0.1.7-dev`)**: `just check` + `cargo check --locked --workspace --all-targets` **PASS** toàn bộ `13` crates (`8` L1 + `5` L2), `0` workspace/clippy warnings (`comp-egui-kit 30/30`, `comp-egui-viewport 14/14`, `comp-image 9/9`, `comp-dir-scan 5/5`, `comp-open 3/3`, `fw-*` + `fw-ipc --features server`). `.github/workflows/ci.yml` đã cấu hình cho `ubuntu-24.04` và `windows-latest`.
 - **Lệnh kiểm chứng bắt buộc cho mọi thay đổi**:
   - `just check`
   - Nếu sửa L1/L2 public API: kiểm chứng tích hợp sang `/home/huynhat/Projects/photon` (`just check` + `verify_*.py` tương ứng).
