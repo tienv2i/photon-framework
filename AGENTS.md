@@ -15,6 +15,20 @@
    - Backlog RFC L1 (#3): [`docs/plans/post-phase-9-backlog.md`](docs/plans/post-phase-9-backlog.md)
    - Lịch sử / trạng thái / benchmark: [`docs/STATE.md`](docs/STATE.md), [`docs/TEST-REPORT.md`](docs/TEST-REPORT.md), [`docs/WALKTHROUGH.md`](docs/WALKTHROUGH.md)
 
+## Application-Driven Parallel Development
+
+- `photon` và `photon-framework` được phát triển song song như một hệ sinh thái thống nhất.
+- Ưu tiên hoàn thiện tính năng, UX/UI và workflow thực tế tại tầng ứng dụng L3.
+- Framework L1/L2 được mở rộng theo nhu cầu thực tế của ứng dụng.
+- Không trì hoãn tính năng ứng dụng chỉ để hoàn thiện framework mang tính giả định.
+- Không trừu tượng hóa quá sớm hoặc tạo abstraction không có nhu cầu rõ ràng.
+- Cho phép thay đổi đồng thời cả hai repository thông qua local Cargo patch.
+- Giữ nghiêm ranh giới trách nhiệm và hướng phụ thuộc L1/L2/L3.
+- Bảo toàn Automation-First, CLI, Headless, MCP, Journal và Replay.
+- Mọi thay đổi framework phải có kiểm thử và không gây hồi quy cho các ứng dụng hiện có.
+- Khi thay đổi cả hai repository, commit framework trước, đồng bộ dependency tại Photon sau.
+- Cập nhật tài liệu và trạng thái triển khai theo bằng chứng kiểm thử thực tế.
+
 ## 1. Ranh giới Kiến trúc L1 & L2 (Non-negotiable)
 
 1. **L1 — Deep Framework (`crates/framework/fw-*`)**:
