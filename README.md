@@ -79,7 +79,9 @@ just archive-walkthrough
 
 ## Tài liệu Liên quan
 
-- [AGENTS.md](AGENTS.md) — Luật kiến trúc L1/L2, UI Design Rules cho `comp-egui-kit` và quy trình kiểm chứng.
+- [AGENTS.md](AGENTS.md) — Entry point cho mọi coding agent, luật kiến trúc L1/L2, 8 UI Design Rules & quy trình kiểm chứng.
+- [docs/HANDOFF.md](docs/HANDOFF.md) — Trạng thái bàn giao liên phiên, quyết định kiến trúc, backlog ưu tiên & hướng dẫn tiếp tục.
+- [opencode.json](opencode.json) — Cấu hình OpenCode tối giản cấp dự án (tái sử dụng `AGENTS.md`, `docs/HANDOFF.md` và `.agents/skills/`).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Kiến trúc L1 + L2, mô hình automation/replay, Adaptive I/O và chuẩn DPI.
 - [docs/COMPONENTS.md](docs/COMPONENTS.md) — Đặc tả chi tiết API từng crate trong `crates/components/*`.
 - [docs/STATE.md](docs/STATE.md) — Trạng thái hiện tại (`0.1.7-dev`), lộ trình RFC L1 và giới hạn đã kiểm chứng.
