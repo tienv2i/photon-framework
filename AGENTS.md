@@ -54,6 +54,15 @@ just check   # chạy scripts/check_deps.py, cargo fmt --all -- --check, cargo c
 
 Khi thay đổi API công khai ảnh hưởng L3 (`comp-*`, `fw-*`), kiểm chứng tích hợp sang `/home/huynhat/Projects/photon` (có thể bật `[patch."https://github.com/tienv2i/photon-framework.git"]` trong `.cargo/config.toml` khi dev local song song).
 
+### 2.1 Thao tác Đặc biệt — Dừng và Nhờ Người dùng (Human-in-the-loop)
+
+- **Agent tự làm**: `build`, `fmt`, `clippy`, `test`, chạy script verify, đọc log, `debug screenshot` / `ui-tree` / `debug resize` (với kích thước `>= min_inner_size` ở cửa sổ floating/maximized/fullscreen) / `debug wake-up` / `debug restore`, restart app bằng script có sẵn.
+- **Phải dừng và nhờ người dùng** khi cần: kéo thả/gỡ tile cứng trên WM khi compositor từ chối `InnerSize`, test kích thước dưới `min_inner_size` nếu không bật override, đổi theme desktop bằng tay trên WM (KWin, GNOME), đổi độ phân giải, sửa cấu hình desktop, cài gói hệ thống, thao tác cần quyền root, sửa `config.json` / `ui_state.json` của người dùng, hoặc thao tác GUI không có API/IPC ổn định.
+- Khi nhờ phải nêu đủ: **cần gì – vì sao – cách làm – tiêu chí kiểm chứng**, rồi chờ; không tự nghĩ đường vòng.
+- **Cấm workaround để "đủ" checklist**: Xvfb / nested compositor, script DBus/KWin, `kwinrulesrc`, vá config người dùng, kill session, đổi resolution màn hình.
+- Checklist kiểm chứng ghi rõ `[auto]` / `[manual]`. Mục `[manual]` chưa chạy **không chặn code**, chỉ chặn câu "đã kiểm chứng đầy đủ" — phải ghi rõ "chưa kiểm chứng" + lý do.
+- Người dùng làm xong: agent chỉ chạy phần đọc (`screenshot`, `ui-tree`) và ghi lại bằng chứng.
+
 ## 3. Versioning, Docs & Git sau mỗi Phase
 
 1. Tăng version: `python3 scripts/bump_version.py` (`0.<minor>.<patch>-<stage>`, không nhảy lên `1.0.0`) + đồng bộ `Cargo.lock`, `docs/STATE.md`, `docs/WALKTHROUGH.md`.
@@ -71,3 +80,4 @@ Khi thay đổi API công khai ảnh hưởng L3 (`comp-*`, `fw-*`), kiểm ch�
 6. **Modal Layering & Resize**: Backdrop `Order::Middle` dưới Dialog `Order::Foreground`; modal cấp 2 `Order::Tooltip`; resize dialog chỉ qua góc dưới phải.
 7. **Toggle Popover (`popup_menu_with_options`)**: Truyền `trigger_rect` (nhấn 1 mở, nhấn 2 đóng), dùng `trailing_check: true` + `stay_open_ids`.
 8. **Dialog Footer & Deferred Staged Draft (`DialogFooterSpec`)**: Mặc định dialog cấu hình dùng `DialogFooterSpec::restore_ok_cancel_apply` (`Restore Default` trái `---` `OK` | `Cancel` | `Apply` phải); mọi widget chỉ sửa `draft` cho tới khi bấm `Apply` hoặc `OK`.
+9. **Spacing & Border Models (2 chế độ, không trộn)**: **Card** (Viewer/Manager) = panel độc lập, gutter `>= SPACE_SM`, border/radius riêng; **Seamless** (Editor) = dock liền mạch, border collapse thành **1 divider dùng chung**, chỉ padding nội bộ. Primitive/style thuộc L2 (`crates/components/AGENTS.md`); chi tiết từng app nằm trong `crates/apps/<app>/AGENTS.md` tại repo `photon`. Border không bao giờ thay thế gap/padding.

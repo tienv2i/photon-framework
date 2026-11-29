@@ -200,6 +200,59 @@ pub mod client {
         }
         Ok(())
     }
+
+    /// Poll `IpcRequest::Status` until a spawned child's control socket responds or `timeout` elapses.
+    pub async fn wait_for_ready_status(
+        socket_path: &Path,
+        timeout: Duration,
+    ) -> Result<InstanceStatusReport, String> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let step_timeout = rem
+                .min(Duration::from_millis(250))
+                .max(Duration::from_millis(25));
+            match send_once_timeout::<(), (), serde_json::Value>(
+                socket_path,
+                &IpcRequest::Status,
+                step_timeout,
+                step_timeout,
+            )
+            .await
+            {
+                Ok(IpcResponse::Status { status }) => return Ok(status),
+                Ok(IpcResponse::Error { error }) => {
+                    return Err(format!("{}: {}", error.code, error.message));
+                }
+                Ok(_) => {
+                    return Err("unexpected non-status IPC response during child probe".to_owned());
+                }
+                Err(err) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(format!(
+                            "child IPC socket {} not ready within {timeout:?}: {err}",
+                            socket_path.display()
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }
+        }
+    }
+
+    /// Ask a child host to exit cleanly over IPC (`IpcRequest::Quit`).
+    pub async fn graceful_shutdown(
+        socket_path: &Path,
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let resp: IpcResponse<serde_json::Value> =
+            send_once_timeout(socket_path, &IpcRequest::<(), ()>::Quit, timeout, timeout).await?;
+        match resp {
+            IpcResponse::QuitAck { message } => Ok(message),
+            IpcResponse::Error { error } => Err(format!("{}: {}", error.code, error.message)),
+            _ => Err("unexpected non-quit_ack IPC response".to_owned()),
+        }
+    }
 }
 
 #[cfg(not(unix))]
@@ -228,9 +281,25 @@ pub mod client {
     ) -> Result<(), String> {
         Err("Unix domain socket IPC is only implemented on Unix platforms in 0.1-dev".to_owned())
     }
+
+    pub async fn wait_for_ready_status(
+        _socket_path: &Path,
+        _timeout: Duration,
+    ) -> Result<InstanceStatusReport, String> {
+        Err("Unix domain socket IPC is only implemented on Unix platforms in 0.1-dev".to_owned())
+    }
+
+    pub async fn graceful_shutdown(
+        _socket_path: &Path,
+        _timeout: Duration,
+    ) -> Result<String, String> {
+        Err("Unix domain socket IPC is only implemented on Unix platforms in 0.1-dev".to_owned())
+    }
 }
 
-pub use client::{send_once, send_once_timeout, subscribe_stream};
+pub use client::{
+    graceful_shutdown, send_once, send_once_timeout, subscribe_stream, wait_for_ready_status,
+};
 
 #[cfg(all(feature = "server", unix))]
 pub mod server {
@@ -639,6 +708,12 @@ mod tests {
         .unwrap();
         assert!(matches!(r, IpcResponse::Command { response } if response.revision == 7));
 
+        // 1b. Child readiness probe helper works against live IPC server
+        let probed = wait_for_ready_status(&sock, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(probed.instance_id, "demo");
+
         // 2. Malformed JSON returns structured error without crashing server
         let mut raw = UnixStream::connect(&sock).await.unwrap();
         raw.write_all(b"{not-valid-json}\n").await.unwrap();
@@ -647,11 +722,11 @@ mod tests {
         assert!(err_line.contains("malformed IPC request JSON"));
         drop(raw);
 
-        // 3. Quit returns QuitAck cleanly and stops server loop
-        let quit_resp: IpcResponse<u64> = send_once(&sock, &IpcRequest::<PingCmd, PingQuery>::Quit)
+        // 3. Graceful shutdown helper sends Quit, gets QuitAck, and stops server loop
+        let quit_msg = graceful_shutdown(&sock, Duration::from_secs(2))
             .await
             .unwrap();
-        assert!(matches!(quit_resp, IpcResponse::QuitAck { .. }));
+        assert!(!quit_msg.is_empty());
         quit_rx.changed().await.unwrap();
         assert!(*quit_rx.borrow());
         server_task.await.unwrap().unwrap();

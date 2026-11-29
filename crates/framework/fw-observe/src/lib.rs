@@ -13,8 +13,9 @@ pub mod router;
 
 pub use contract::{
     CapabilitySet, DebugRequest, DebugResponse, DiagnosticsReport, GuiActionRequest,
-    InstanceStatusReport, ReadinessMilestones, RectBounds, ScreenshotArtifact, ScreenshotRequest,
-    SemanticNode, UiTreeReport,
+    InstanceStatusReport, ReadinessMilestones, RectBounds, ResizeUnit, ScreenshotArtifact,
+    ScreenshotRequest, SemanticNode, UiTreeReport, WindowControlAction, WindowControlRequest,
+    WindowGeometryReport, WindowResizeRequest,
 };
 pub use milestones::MilestoneTracker;
 

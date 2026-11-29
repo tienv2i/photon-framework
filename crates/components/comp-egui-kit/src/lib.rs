@@ -40,9 +40,11 @@ pub use fonts::{
 };
 pub use icons::{Icon, paint_icon, set_use_svg_icons, use_svg_icons};
 pub use sidebar::{
-    FloatingPanelPlacement, SidebarDockState, SidebarPanelOutcome, SidebarPanelSpec,
-    SidebarPanelTab, SidebarSide, floating_panel, floating_panel_tabbed, sidebar_container,
-    sidebar_container_side, sidebar_panel, sidebar_panel_tabbed, sidebar_splitter,
+    FloatingPanelPlacement, PanelChrome, SidebarDockState, SidebarDockStyle, SidebarPanelOutcome,
+    SidebarPanelSpec, SidebarPanelTab, SidebarSide, floating_panel, floating_panel_tabbed,
+    sidebar_container, sidebar_container_side, sidebar_container_side_styled, sidebar_panel,
+    sidebar_panel_tabbed, sidebar_seamless_splitter, sidebar_splitter, sidebar_splitter_styled,
+    sidebar_spring, sidebar_spring_reserving,
 };
 pub use theme::{
     AntiAliasingMode, DesignTokens, PaletteTokens, ThemeController, ThemeMode, active_palette,

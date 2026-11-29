@@ -12,7 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::contract::{
     CapabilitySet, DebugRequest, DebugResponse, DiagnosticsReport, GuiActionRequest,
-    ScreenshotArtifact, ScreenshotRequest, UiTreeReport,
+    ScreenshotArtifact, ScreenshotRequest, UiTreeReport, WindowControlRequest,
+    WindowGeometryReport, WindowResizeRequest,
 };
 
 pub const MIN_DEBUG_TIMEOUT_MS: u64 = 50;
@@ -29,6 +30,14 @@ pub enum GuiDebugCommand {
     PerformAction {
         request: GuiActionRequest,
         reply: oneshot::Sender<Result<bool, ProtocolError>>,
+    },
+    ResizeWindow {
+        request: WindowResizeRequest,
+        reply: oneshot::Sender<Result<WindowGeometryReport, ProtocolError>>,
+    },
+    WindowControl {
+        request: WindowControlRequest,
+        reply: oneshot::Sender<Result<WindowGeometryReport, ProtocolError>>,
     },
 }
 
@@ -213,7 +222,68 @@ impl DebugRouter {
                     handled,
                 })
             }
+            DebugRequest::ResizeWindow(req) => {
+                let timeout = clamp_timeout(req.timeout_ms);
+                let report = self
+                    .dispatch_gui(timeout, "resize_window", |reply| {
+                        GuiDebugCommand::ResizeWindow {
+                            request: req,
+                            reply,
+                        }
+                    })
+                    .await?;
+                Ok(DebugResponse::WindowGeometry(report))
+            }
+            DebugRequest::WindowControl(req) => {
+                let timeout = clamp_timeout(req.timeout_ms);
+                let report = self
+                    .dispatch_gui(timeout, "window_control", |reply| {
+                        GuiDebugCommand::WindowControl {
+                            request: req,
+                            reply,
+                        }
+                    })
+                    .await?;
+                Ok(DebugResponse::WindowGeometry(report))
+            }
         }
+    }
+
+    async fn dispatch_gui<R>(
+        &self,
+        timeout: Duration,
+        op_label: &'static str,
+        build: impl FnOnce(oneshot::Sender<Result<R, ProtocolError>>) -> GuiDebugCommand,
+    ) -> Result<R, ProtocolError> {
+        let Some(tx) = &self.gui_tx else {
+            return Err(ProtocolError::new(
+                ERR_UNSUPPORTED,
+                format!("{op_label} is unsupported in headless mode (no GUI provider attached)"),
+            ));
+        };
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(build(reply_tx)).await.map_err(|_| {
+            ProtocolError::new(
+                ERR_TARGET_UNAVAILABLE,
+                format!("GUI window is unavailable for {op_label}"),
+            )
+        })?;
+        self.wake_gui();
+
+        tokio::time::timeout(timeout, reply_rx)
+            .await
+            .map_err(|_| {
+                ProtocolError::new(
+                    ERR_TIMEOUT,
+                    format!("{op_label} timed out after {timeout:?}"),
+                )
+            })?
+            .map_err(|_| {
+                ProtocolError::new(
+                    ERR_TARGET_UNAVAILABLE,
+                    format!("GUI window closed during {op_label}"),
+                )
+            })?
     }
 }
 
@@ -277,6 +347,37 @@ mod tests {
 
         let inspect = router.handle(DebugRequest::Inspect, sample_diag).await;
         assert!(matches!(inspect, Ok(DebugResponse::Inspect(_))));
+
+        let resize_err = router
+            .handle(
+                DebugRequest::ResizeWindow(WindowResizeRequest {
+                    request_id: "r1".to_owned(),
+                    width: 1200,
+                    height: 775,
+                    unit: crate::contract::ResizeUnit::Px,
+                    unmaximize: true,
+                    allow_below_min: false,
+                    timeout_ms: 200,
+                }),
+                sample_diag,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(resize_err.code, ERR_UNSUPPORTED);
+
+        let ctl_err = router
+            .handle(
+                DebugRequest::WindowControl(WindowControlRequest {
+                    request_id: "w1".to_owned(),
+                    action: crate::contract::WindowControlAction::WakeUp,
+                    activation_token: None,
+                    timeout_ms: 200,
+                }),
+                sample_diag,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(ctl_err.code, ERR_UNSUPPORTED);
     }
 
     #[tokio::test]

@@ -21,6 +21,14 @@ use crate::theme::{DesignTokens, active_palette};
 
 pub const MIN_SIDEBAR_PANEL_HEIGHT: f32 = 30.0;
 
+/// Context-data key used by [`render_panel_card`] to tell [`sidebar_spring`] whether the current
+/// panel body has a fixed height budget (docked panel, or floating panel resized by hand).
+const SIDEBAR_SPRING_FILL_KEY: &str = "photon.sidebar.spring_fill";
+
+fn spring_fill_id() -> egui::Id {
+    egui::Id::unique(SIDEBAR_SPRING_FILL_KEY)
+}
+
 /// Tracks panel vertical stacking order, collapsed state, pinned panels, detached floating panels,
 /// saved floating panel geometry, live drag-reorder state, and per-panel upper split heights.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -311,6 +319,26 @@ pub struct SidebarPanelTab<'a> {
     pub label: &'a str,
 }
 
+/// Visual chrome model for a sidebar panel (`Card` for Viewer/Manager, `Seamless` for docked Editor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanelChrome {
+    /// Independent card with rounded corners, `1.0pt` perimeter stroke, and gutter separation.
+    #[default]
+    Card,
+    /// Borderless IDE dock section filling continuous `bg_surface` without outer radius/border/shadow.
+    Seamless,
+}
+
+/// Visual layout model for an outer sidebar dock container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarDockStyle {
+    /// Outer `bg_app` gutter margin around independent panel cards.
+    #[default]
+    Card,
+    /// Edge-to-edge `bg_surface` dock with zero outer margin and an inner hairline canvas divider.
+    Seamless,
+}
+
 /// Descriptor for a single panel inside [`sidebar_container`] or [`floating_panel`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SidebarPanelSpec<'a> {
@@ -328,6 +356,8 @@ pub struct SidebarPanelSpec<'a> {
     pub allow_floating: bool,
     /// `true` when rendered as a detached [`floating_panel`] (hides Up/Down move buttons).
     pub floating: bool,
+    /// Visual chrome (`Card` or `Seamless`). Floating panels always fall back to `Card`.
+    pub chrome: PanelChrome,
     pub min_height_pt: Option<f32>,
     pub max_height_pt: Option<f32>,
 }
@@ -458,9 +488,7 @@ pub fn sidebar_container(
     )
 }
 
-/// Shared borderless Sidebar dock supporting both Left and Right window edges, filled with the
-/// application background so the gutter around the docked panel cards never shows the raw
-/// framebuffer clear colour.
+/// Shared borderless Sidebar dock supporting both Left and Right window edges (`Card` default).
 #[allow(clippy::too_many_arguments)]
 pub fn sidebar_container_side(
     ui: &mut Ui,
@@ -472,11 +500,42 @@ pub fn sidebar_container_side(
     width_range: std::ops::RangeInclusive<f32>,
     add_panels: impl FnOnce(&mut Ui),
 ) -> Response {
+    sidebar_container_side_styled(
+        ui,
+        id_salt,
+        side,
+        SidebarDockStyle::Card,
+        top_inset_pt,
+        bottom_inset_pt,
+        default_width_pt,
+        width_range,
+        add_panels,
+    )
+}
+
+/// Styled Sidebar dock supporting both [`SidebarDockStyle::Card`] and [`SidebarDockStyle::Seamless`].
+#[allow(clippy::too_many_arguments)]
+pub fn sidebar_container_side_styled(
+    ui: &mut Ui,
+    id_salt: &str,
+    side: SidebarSide,
+    style: SidebarDockStyle,
+    top_inset_pt: f32,
+    bottom_inset_pt: f32,
+    default_width_pt: f32,
+    width_range: std::ops::RangeInclusive<f32>,
+    add_panels: impl FnOnce(&mut Ui),
+) -> Response {
+    let pal = active_palette(ui.ctx());
+    let (fill, side_margin, show_sep) = match style {
+        SidebarDockStyle::Card => (pal.bg_app, DesignTokens::SPACE_SM as i8, false),
+        SidebarDockStyle::Seamless => (pal.bg_surface, 0, true),
+    };
     let frame = Frame::NONE
-        .fill(active_palette(ui.ctx()).bg_app)
+        .fill(fill)
         .inner_margin(Margin {
-            left: 8,
-            right: 8,
+            left: side_margin,
+            right: side_margin,
             top: top_inset_pt.round().max(0.0) as i8,
             bottom: bottom_inset_pt.round().max(0.0) as i8,
         })
@@ -490,7 +549,7 @@ pub fn sidebar_container_side(
         .default_size(default_width_pt)
         .size_range(width_range)
         .frame(frame)
-        .show_separator_line(false)
+        .show_separator_line(show_sep)
         .show(ui, |ui| {
             ScrollArea::vertical()
                 .id_salt(("photon_sidebar_scroll", id_salt))
@@ -503,27 +562,60 @@ pub fn sidebar_container_side(
     resp.response
 }
 
-/// Interactive horizontal splitter placed *only* between two adjacent sidebar panels so dragging
-/// upward raises the lower panel to cover/clip the upper panel cleanly.
+/// Interactive horizontal splitter placed *only* between two adjacent sidebar panels (`Card` gutter).
 /// Returns `(drag_delta_y, reset_double_clicked)`.
 pub fn sidebar_splitter(ui: &mut Ui, id_salt: &str) -> (f32, bool) {
+    sidebar_splitter_styled(ui, id_salt, SidebarDockStyle::Card)
+}
+
+/// Inline horizontal splitter styled for [`SidebarDockStyle::Card`] (gutter + pill) or
+/// [`SidebarDockStyle::Seamless`] (fallback `6pt` `bg_surface` hit band + single `1pt` hairline).
+/// For exact `0pt`-gap Seamless panels, prefer [`sidebar_seamless_splitter`] after rendering the panels.
+pub fn sidebar_splitter_styled(ui: &mut Ui, id_salt: &str, style: SidebarDockStyle) -> (f32, bool) {
     let pal = active_palette(ui.ctx());
     let w = ui.available_width().max(40.0);
     let _id = ui.make_persistent_id(("sidebar_splitter", id_salt));
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 8.0), Sense::click_and_drag());
+    let band_h = match style {
+        SidebarDockStyle::Card => DesignTokens::SPACE_SM,
+        SidebarDockStyle::Seamless => 6.0,
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, band_h), Sense::click_and_drag());
     let active = resp.hovered() || resp.dragged();
     if ui.is_rect_visible(rect) {
-        let line_c = if resp.dragged() {
-            pal.accent
-        } else if active {
-            pal.border_strong
-        } else {
-            pal.border.gamma_multiply(0.55)
-        };
-        let pill_w = if active { 46.0 } else { 28.0 };
-        let pill_r = Rect::from_center_size(rect.center(), Vec2::new(pill_w, 2.5));
-        ui.painter()
-            .rect_filled(pill_r, CornerRadius::same(2), line_c);
+        match style {
+            SidebarDockStyle::Card => {
+                let line_c = if resp.dragged() {
+                    pal.accent
+                } else if active {
+                    pal.border_strong
+                } else {
+                    pal.border.gamma_multiply(0.55)
+                };
+                let pill_w = if active { 46.0 } else { 28.0 };
+                let pill_r = Rect::from_center_size(rect.center(), Vec2::new(pill_w, 2.5));
+                ui.painter()
+                    .rect_filled(pill_r, CornerRadius::same(2), line_c);
+            }
+            SidebarDockStyle::Seamless => {
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::ZERO, pal.bg_surface);
+                let line_c = if resp.dragged() {
+                    pal.accent
+                } else if active {
+                    pal.border_strong
+                } else {
+                    pal.border
+                };
+                let mid_y = rect.center().y;
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(rect.left(), mid_y),
+                        Pos2::new(rect.right(), mid_y),
+                    ],
+                    Stroke::new(1.0, line_c),
+                );
+            }
+        }
     }
     let resp = resp
         .on_hover_cursor(CursorIcon::ResizeVertical)
@@ -534,6 +626,91 @@ pub fn sidebar_splitter(ui: &mut Ui, id_salt: &str) -> (f32, bool) {
         0.0
     };
     (dy, resp.double_clicked())
+}
+
+/// Overlay `>= 6pt` splitter hit strip + single shared `1.0pt` hairline rendered at `seam_y`
+/// *after* two adjacent `PanelChrome::Seamless` panels so `(upper.bottom() - lower.top()) == 0`.
+pub fn sidebar_seamless_splitter(
+    ui: &mut Ui,
+    id_salt: &str,
+    seam_y: f32,
+    x_range: egui::Rangef,
+) -> (f32, bool) {
+    let pal = active_palette(ui.ctx());
+    let hit_rect = Rect::from_x_y_ranges(x_range, (seam_y - 4.0)..=(seam_y + 4.0));
+    let id = ui.make_persistent_id(("sidebar_seamless_splitter", id_salt));
+    let resp = ui.interact(hit_rect, id, Sense::click_and_drag());
+    let active = resp.hovered() || resp.dragged();
+    if ui.is_rect_visible(hit_rect) {
+        let line_c = if resp.dragged() {
+            pal.accent
+        } else if active {
+            pal.border_strong
+        } else {
+            pal.border
+        };
+        ui.painter().line_segment(
+            [
+                Pos2::new(x_range.min, seam_y),
+                Pos2::new(x_range.max, seam_y),
+            ],
+            Stroke::new(1.0, line_c),
+        );
+    }
+    let resp = resp
+        .on_hover_cursor(CursorIcon::ResizeVertical)
+        .on_hover_text("Drag to resize adjacent panels (double-click to reset)");
+    let dy = if resp.dragged() {
+        resp.drag_delta().y
+    } else {
+        0.0
+    };
+    (dy, resp.double_clicked())
+}
+
+/// Flexible vertical spacer ("spring") for sidebar panel bodies.
+///
+/// The spring paints nothing and never changes the size of the widgets around it: it only
+/// absorbs the vertical space that is *left over* in the current panel body. In a docked panel —
+/// or a floating panel that was resized by hand — that remainder is the slack up to the bottom of
+/// the panel, so the body keeps filling the whole sidebar. In an auto-sized floating panel there
+/// is no fixed remainder, so the spring collapses to zero and the panel keeps hugging its content.
+///
+/// Place it at the end of a body to keep the real content top-aligned, or between two groups to
+/// pin the trailing group to the bottom of the panel (e.g. Layers controls below the layer list).
+pub fn sidebar_spring(ui: &mut Ui) -> Response {
+    sidebar_spring_reserving(ui, 0.0)
+}
+
+/// Same as [`sidebar_spring`], but leaves `reserve_pt` of vertical space for widgets that follow
+/// the spring (e.g. a fixed control row that must stay pinned to the panel bottom).
+pub fn sidebar_spring_reserving(ui: &mut Ui, reserve_pt: f32) -> Response {
+    let fills_height = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(spring_fill_id()))
+        .unwrap_or(false);
+    if !fills_height {
+        return ui.allocate_response(Vec2::ZERO, Sense::hover());
+    }
+    let available = ui.available_height();
+    if !available.is_finite() {
+        return ui.allocate_response(Vec2::ZERO, Sense::hover());
+    }
+    // A sub-point slack avoids rounding the ScrollArea content a fraction past its viewport,
+    // which would otherwise show a spurious scrollbar in a perfectly filled panel.
+    let reserve = if reserve_pt.is_finite() {
+        reserve_pt.max(0.0)
+    } else {
+        0.0
+    };
+    let height = (available - reserve - 0.5).max(0.0);
+    if height < 1.0 {
+        return ui.allocate_response(Vec2::ZERO, Sense::hover());
+    }
+    ui.allocate_response(
+        Vec2::new(ui.available_width().max(0.0), height),
+        Sense::hover(),
+    )
 }
 
 /// Reusable collapsible/reorderable Sidebar Panel card component:
@@ -1052,26 +1229,40 @@ fn render_panel_card(
         *active_tab = 0;
     }
     let active_tab_idx = *active_tab;
+    let effective_chrome = if spec.floating {
+        PanelChrome::Card
+    } else {
+        spec.chrome
+    };
 
-    let mut card_frame = Frame::NONE
-        .fill(pal.bg_surface)
-        .corner_radius(CornerRadius::same(DesignTokens::RADIUS_MD))
-        .stroke(Stroke::new(
-            1.0,
-            if spec.pinned || spec.floating {
-                pal.border_strong
-            } else {
-                pal.border
-            },
-        ));
-    if with_shadow {
-        card_frame = card_frame.shadow(egui::Shadow {
-            offset: [0, 4],
-            blur: 14,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(96),
-        });
-    }
+    let card_frame = match effective_chrome {
+        PanelChrome::Card => {
+            let mut f = Frame::NONE
+                .fill(pal.bg_surface)
+                .corner_radius(CornerRadius::same(DesignTokens::RADIUS_MD))
+                .stroke(Stroke::new(
+                    1.0,
+                    if spec.pinned || spec.floating {
+                        pal.border_strong
+                    } else {
+                        pal.border
+                    },
+                ));
+            if with_shadow {
+                f = f.shadow(egui::Shadow {
+                    offset: [0, 4],
+                    blur: 14,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(96),
+                });
+            }
+            f
+        }
+        PanelChrome::Seamless => Frame::NONE
+            .fill(pal.bg_surface)
+            .corner_radius(CornerRadius::ZERO)
+            .stroke(Stroke::NONE),
+    };
 
     let frame_margin_y = card_frame.total_margin().sum().y;
     let card_resp = card_frame.show(ui, |ui| {
@@ -1084,10 +1275,8 @@ fn render_panel_card(
         let card_top = ui.cursor().top();
 
         // Title bar strip
-        let hdr_frame = Frame::NONE
-            .fill(pal.bg_elevated)
-            .inner_margin(Margin::symmetric(8, 5))
-            .corner_radius(CornerRadius {
+        let hdr_radius = match effective_chrome {
+            PanelChrome::Card => CornerRadius {
                 nw: DesignTokens::RADIUS_MD,
                 ne: DesignTokens::RADIUS_MD,
                 sw: if *collapsed {
@@ -1100,7 +1289,13 @@ fn render_panel_card(
                 } else {
                     0
                 },
-            });
+            },
+            PanelChrome::Seamless => CornerRadius::ZERO,
+        };
+        let hdr_frame = Frame::NONE
+            .fill(pal.bg_elevated)
+            .inner_margin(Margin::symmetric(8, 5))
+            .corner_radius(hdr_radius);
 
         let hdr_out = hdr_frame.show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1336,6 +1531,13 @@ fn render_panel_card(
                         Frame::NONE
                             .inner_margin(Margin::symmetric(8, 8))
                             .show(ui, |ui| {
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(
+                                        spring_fill_id(),
+                                        spec.min_height_pt.is_some()
+                                            && spec.max_height_pt.is_some(),
+                                    );
+                                });
                                 add_body(ui, *active_tab);
                             });
                     natural_body_h = body_resp.response.rect.height();
@@ -1348,9 +1550,13 @@ fn render_panel_card(
     });
 
     if header_dragging && !spec.floating {
+        let drag_radius = match effective_chrome {
+            PanelChrome::Card => CornerRadius::same(DesignTokens::RADIUS_MD),
+            PanelChrome::Seamless => CornerRadius::ZERO,
+        };
         ui.painter().rect_stroke(
             card_resp.response.rect,
-            CornerRadius::same(DesignTokens::RADIUS_MD),
+            drag_radius,
             Stroke::new(1.5, pal.accent),
             StrokeKind::Inside,
         );
@@ -1359,7 +1565,11 @@ fn render_panel_card(
     let natural_height_pt = if *collapsed {
         header_h
     } else {
-        header_h + natural_body_h.max(1.0) + 1.0
+        let stroke_pad = match effective_chrome {
+            PanelChrome::Card => 1.0,
+            PanelChrome::Seamless => 0.0,
+        };
+        header_h + natural_body_h.max(1.0) + stroke_pad
     };
 
     SidebarPanelOutcome {
@@ -1513,6 +1723,166 @@ mod tests {
         assert_eq!(active_tab, 1);
         assert_eq!(seen, vec![1]);
         assert_eq!(tab_rects, 2);
+    }
+
+    #[test]
+    fn spring_fills_docked_body_and_collapses_for_auto_height() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let mut collapsed = false;
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 700.0))),
+            ..Default::default()
+        };
+
+        let mut docked_spring_h = 0.0;
+        let mut out = ctx.run_ui(input(), |ui| {
+            let _ = sidebar_panel(
+                ui,
+                SidebarPanelSpec {
+                    id: "spring-docked",
+                    title: "Docked",
+                    min_height_pt: Some(280.0),
+                    max_height_pt: Some(280.0),
+                    ..Default::default()
+                },
+                &mut collapsed,
+                false,
+                false,
+                |ui| {
+                    ui.label("Content");
+                    docked_spring_h = sidebar_spring(ui).rect.height();
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(
+            docked_spring_h > 120.0,
+            "docked spring should absorb the leftover body height, got {docked_spring_h}"
+        );
+
+        let mut auto_spring_h = 0.0;
+        let mut out = ctx.run_ui(input(), |ui| {
+            let _ = sidebar_panel(
+                ui,
+                SidebarPanelSpec {
+                    id: "spring-auto",
+                    title: "Auto",
+                    max_height_pt: Some(320.0),
+                    ..Default::default()
+                },
+                &mut collapsed,
+                false,
+                false,
+                |ui| {
+                    ui.label("Content");
+                    auto_spring_h = sidebar_spring(ui).rect.height();
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(
+            auto_spring_h < 0.5,
+            "auto-height spring must collapse to zero, got {auto_spring_h}"
+        );
+
+        let mut reserved_spring_h = 0.0;
+        let mut out = ctx.run_ui(input(), |ui| {
+            let _ = sidebar_panel(
+                ui,
+                SidebarPanelSpec {
+                    id: "spring-reserve",
+                    title: "Reserve",
+                    min_height_pt: Some(280.0),
+                    max_height_pt: Some(280.0),
+                    ..Default::default()
+                },
+                &mut collapsed,
+                false,
+                false,
+                |ui| {
+                    ui.label("Content");
+                    reserved_spring_h = sidebar_spring_reserving(ui, 60.0).rect.height();
+                },
+            );
+        });
+        out.textures_delta.clear();
+        assert!(
+            reserved_spring_h > 40.0 && reserved_spring_h < docked_spring_h - 40.0,
+            "reserving spring must leave room for trailing widgets: full={docked_spring_h}, \
+             reserved={reserved_spring_h}"
+        );
+    }
+
+    #[test]
+    fn spring_expands_after_floating_panel_is_resized_taller_than_content() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let constrain = Rect::from_min_max(Pos2::new(8.0, 40.0), Pos2::new(900.0, 700.0));
+        let placement = FloatingPanelPlacement {
+            default_pos: Pos2::new(constrain.right() - 276.0, constrain.top()),
+            default_width: 276.0,
+            min_width: 240.0,
+            max_height: constrain.height(),
+            constrain_rect: constrain,
+        };
+
+        fn run_floating(
+            ctx: &egui::Context,
+            placement: FloatingPanelPlacement,
+            saved: &mut [f32; 4],
+            collapsed: &mut bool,
+        ) -> f32 {
+            let mut spring_h = 0.0;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                    ..Default::default()
+                },
+                |_ui| {
+                    let _ = floating_panel(
+                        ctx,
+                        SidebarPanelSpec {
+                            id: "spring-floating",
+                            title: "Floating",
+                            allow_floating: true,
+                            floating: true,
+                            ..Default::default()
+                        },
+                        placement,
+                        Some(saved),
+                        collapsed,
+                        |ui| {
+                            ui.label("Short body");
+                            spring_h = sidebar_spring(ui).rect.height();
+                        },
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            spring_h
+        }
+
+        let mut collapsed = false;
+        let mut auto_saved = [constrain.right() - 276.0, constrain.top(), 276.0, 0.0];
+        let mut auto_spring = 0.0;
+        for _ in 0..3 {
+            auto_spring = run_floating(&ctx, placement, &mut auto_saved, &mut collapsed);
+        }
+        assert!(
+            auto_spring < 0.5,
+            "auto-height floating spring must collapse to zero, got {auto_spring}"
+        );
+
+        let mut tall_saved = [constrain.right() - 276.0, constrain.top(), 276.0, 300.0];
+        let mut tall_spring = 0.0;
+        for _ in 0..3 {
+            tall_spring = run_floating(&ctx, placement, &mut tall_saved, &mut collapsed);
+        }
+        assert!(
+            tall_spring > 120.0,
+            "manually resized floating spring should absorb the extra height, got {tall_spring}"
+        );
     }
 
     #[test]
@@ -1928,6 +2298,208 @@ mod tests {
             "expected shrunk height ~{expected_shrunk_h}, got {} (saved {:?})",
             last_rect.height(),
             saved_rect
+        );
+    }
+
+    #[test]
+    fn card_dock_preserves_space_sm_gutter_between_panels() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let mut upper_rect = Rect::NOTHING;
+        let mut lower_rect = Rect::NOTHING;
+        let mut c1 = false;
+        let mut c2 = false;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                ..Default::default()
+            },
+            |ui| {
+                sidebar_container_side(
+                    ui,
+                    "test_card_dock",
+                    SidebarSide::Right,
+                    0.0,
+                    0.0,
+                    260.0,
+                    220.0..=400.0,
+                    |ui| {
+                        upper_rect = sidebar_panel(
+                            ui,
+                            SidebarPanelSpec {
+                                id: "card_u",
+                                title: "Upper",
+                                min_height_pt: Some(200.0),
+                                max_height_pt: Some(200.0),
+                                ..Default::default()
+                            },
+                            &mut c1,
+                            false,
+                            true,
+                            |ui| {
+                                ui.label("Upper body");
+                                sidebar_spring(ui);
+                            },
+                        )
+                        .response
+                        .rect;
+                        let _ = sidebar_splitter(ui, "card_u__card_l");
+                        lower_rect = sidebar_panel(
+                            ui,
+                            SidebarPanelSpec {
+                                id: "card_l",
+                                title: "Lower",
+                                min_height_pt: Some(200.0),
+                                max_height_pt: Some(200.0),
+                                ..Default::default()
+                            },
+                            &mut c2,
+                            true,
+                            false,
+                            |ui| {
+                                ui.label("Lower body");
+                                sidebar_spring(ui);
+                            },
+                        )
+                        .response
+                        .rect;
+                    },
+                );
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            lower_rect.top() >= upper_rect.bottom() + DesignTokens::SPACE_SM - 0.1,
+            "Card panels must keep >= SPACE_SM gutter: upper={upper_rect:?}, lower={lower_rect:?}"
+        );
+    }
+
+    #[test]
+    fn seamless_dock_tiles_zero_gap_and_splitter_overlay_tracks_drag() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+
+        fn render_frame(ctx: &egui::Context, events: Vec<egui::Event>) -> (f32, bool, Rect, Rect) {
+            let mut upper_rect = Rect::NOTHING;
+            let mut lower_rect = Rect::NOTHING;
+            let mut split_dy = 0.0_f32;
+            let mut split_reset = false;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    sidebar_container_side_styled(
+                        ui,
+                        "test_seamless_dock",
+                        SidebarSide::Right,
+                        SidebarDockStyle::Seamless,
+                        0.0,
+                        0.0,
+                        260.0,
+                        220.0..=400.0,
+                        |ui| {
+                            let mut c1 = false;
+                            let mut c2 = false;
+                            upper_rect = sidebar_panel(
+                                ui,
+                                SidebarPanelSpec {
+                                    id: "seam_u",
+                                    title: "Layers",
+                                    chrome: PanelChrome::Seamless,
+                                    min_height_pt: Some(300.0),
+                                    max_height_pt: Some(300.0),
+                                    ..Default::default()
+                                },
+                                &mut c1,
+                                false,
+                                true,
+                                |ui| {
+                                    ui.label("Layer row");
+                                    sidebar_spring(ui);
+                                },
+                            )
+                            .response
+                            .rect;
+                            lower_rect = sidebar_panel(
+                                ui,
+                                SidebarPanelSpec {
+                                    id: "seam_l",
+                                    title: "History",
+                                    chrome: PanelChrome::Seamless,
+                                    min_height_pt: Some(300.0),
+                                    max_height_pt: Some(300.0),
+                                    ..Default::default()
+                                },
+                                &mut c2,
+                                true,
+                                false,
+                                |ui| {
+                                    ui.label("History row");
+                                    sidebar_spring(ui);
+                                },
+                            )
+                            .response
+                            .rect;
+                            let (dy, reset) = sidebar_seamless_splitter(
+                                ui,
+                                "seam_u__seam_l",
+                                upper_rect.bottom(),
+                                upper_rect.x_range(),
+                            );
+                            split_dy = dy;
+                            split_reset = reset;
+                        },
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            (split_dy, split_reset, upper_rect, lower_rect)
+        }
+
+        let mut upper_rect = Rect::NOTHING;
+        let mut lower_rect = Rect::NOTHING;
+        for _ in 0..2 {
+            (_, _, upper_rect, lower_rect) = render_frame(&ctx, vec![]);
+        }
+        assert!(
+            (upper_rect.bottom() - lower_rect.top()).abs() <= 0.5,
+            "Seamless panels must tile with 0 gap: upper={upper_rect:?}, lower={lower_rect:?}"
+        );
+
+        let seam_y = upper_rect.bottom();
+        let x_range = upper_rect.x_range();
+        let mid = Pos2::new((x_range.min + x_range.max) * 0.5, seam_y);
+        let _ = render_frame(
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(mid),
+                egui::Event::PointerButton {
+                    pos: mid,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let (dy, _, _, _) = render_frame(
+            &ctx,
+            vec![egui::Event::PointerMoved(mid + Vec2::new(0.0, 20.0))],
+        );
+        assert!(
+            dy > 5.0,
+            "Seamless splitter overlay must receive downward pointer drag delta, got dy={dy}"
+        );
+        let _ = render_frame(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: mid + Vec2::new(0.0, 20.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
         );
     }
 }

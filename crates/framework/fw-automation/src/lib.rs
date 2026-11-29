@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use fw_ipc::{IpcRequest, IpcResponse, send_once_timeout};
-use fw_observe::{DebugRequest, DebugResponse, ScreenshotRequest};
+use fw_observe::{
+    DebugRequest, DebugResponse, ResizeUnit, ScreenshotRequest, WindowControlAction,
+    WindowControlRequest, WindowResizeRequest,
+};
 use fw_protocol::{ClientKind, ERR_UNSUPPORTED, Envelope, ProtocolError};
 use fw_storage::{JournalRecord, write_bytes_atomically};
 use serde::de::DeserializeOwned;
@@ -153,6 +156,33 @@ pub enum ScenarioStep<C, Q> {
         #[serde(default = "default_wait_timeout_ms")]
         timeout_ms: u64,
     },
+    ResizeWindow {
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        unit: ResizeUnit,
+        #[serde(default = "default_true_flag")]
+        unmaximize: bool,
+        #[serde(default)]
+        allow_below_min: bool,
+        #[serde(default)]
+        allow_unsupported: bool,
+        #[serde(default = "default_wait_timeout_ms")]
+        timeout_ms: u64,
+    },
+    WindowControl {
+        action: WindowControlAction,
+        #[serde(default)]
+        activation_token: Option<String>,
+        #[serde(default)]
+        allow_unsupported: bool,
+        #[serde(default = "default_wait_timeout_ms")]
+        timeout_ms: u64,
+    },
+}
+
+fn default_true_flag() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -281,6 +311,8 @@ fn step_kind_name<C, Q>(step: &ScenarioStep<C, Q>) -> &'static str {
         ScenarioStep::QueryAssert { .. } => "query_assert",
         ScenarioStep::WaitStatus { .. } => "wait_status",
         ScenarioStep::Screenshot { .. } => "screenshot",
+        ScenarioStep::ResizeWindow { .. } => "resize_window",
+        ScenarioStep::WindowControl { .. } => "window_control",
     }
 }
 
@@ -452,6 +484,88 @@ where
                 )),
             }
         }
+        ScenarioStep::ResizeWindow {
+            width,
+            height,
+            unit,
+            unmaximize,
+            allow_below_min,
+            allow_unsupported,
+            timeout_ms,
+        } => {
+            let req = WindowResizeRequest {
+                request_id: format!("auto-resize-{}-{index}", std::process::id()),
+                width: *width,
+                height: *height,
+                unit: *unit,
+                unmaximize: *unmaximize,
+                allow_below_min: *allow_below_min,
+                timeout_ms: *timeout_ms,
+            };
+            run_window_debug_step::<C, Q, E>(
+                socket_path,
+                connect_timeout,
+                *timeout_ms,
+                *allow_unsupported,
+                DebugRequest::ResizeWindow(req),
+            )
+            .await
+        }
+        ScenarioStep::WindowControl {
+            action,
+            activation_token,
+            allow_unsupported,
+            timeout_ms,
+        } => {
+            let req = WindowControlRequest {
+                request_id: format!("auto-winctl-{}-{index}", std::process::id()),
+                action: *action,
+                activation_token: activation_token.clone(),
+                timeout_ms: *timeout_ms,
+            };
+            run_window_debug_step::<C, Q, E>(
+                socket_path,
+                connect_timeout,
+                *timeout_ms,
+                *allow_unsupported,
+                DebugRequest::WindowControl(req),
+            )
+            .await
+        }
+    }
+}
+
+async fn run_window_debug_step<C, Q, E>(
+    socket_path: &Path,
+    connect_timeout: Duration,
+    timeout_ms: u64,
+    allow_unsupported: bool,
+    request: DebugRequest,
+) -> Result<Value, String>
+where
+    C: Clone + Serialize,
+    Q: Clone + Serialize,
+    E: DeserializeOwned,
+{
+    let resp: IpcResponse<E> = send_once_timeout(
+        socket_path,
+        &IpcRequest::<C, Q>::Debug { request },
+        connect_timeout,
+        Duration::from_millis(timeout_ms.saturating_add(1_000)),
+    )
+    .await?;
+    match resp {
+        IpcResponse::Debug {
+            response: DebugResponse::WindowGeometry(report),
+        } => Ok(serde_json::to_value(report).unwrap_or_default()),
+        IpcResponse::Error { error } if allow_unsupported && error.code == ERR_UNSUPPORTED => {
+            Ok(serde_json::json!({ "unsupported": true, "code": error.code }))
+        }
+        IpcResponse::Error { error } => Err(format!("{}: {}", error.code, error.message)),
+        other => Err(format!(
+            "unexpected IPC response variant: {}",
+            variant_label(&other)
+        )),
     }
 }
 
@@ -557,8 +671,10 @@ mod tests {
         let jsonl = r#"
         {"step":"dispatch","command":"Inc"}
         {"step":"wait_status","min_revision":1,"timeout_ms":500}
+        {"step":"resize_window","width":1200,"height":775,"unit":"px"}
+        {"step":"window_control","action":"wake_up"}
         "#;
         let parsed: ScenarioFile<StepCmd, Value> = parse_scenario(jsonl).unwrap();
-        assert_eq!(parsed.steps.len(), 2);
+        assert_eq!(parsed.steps.len(), 4);
     }
 }

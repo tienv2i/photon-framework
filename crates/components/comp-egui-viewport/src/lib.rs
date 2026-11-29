@@ -9,6 +9,7 @@
 pub mod reader;
 pub mod thumb_pool;
 pub mod tiled;
+pub mod window_control;
 
 use egui::{
     Color32, ColorImage, Context, Event, InputState, MouseWheelUnit, Pos2, Rect, TextureFilter,
@@ -25,6 +26,10 @@ pub use tiled::{
     OVERVIEW_TEXTURE_OPTIONS, PaddedTileUpload, TILE_TEXTURE_OPTIONS, TILE_TEXTURE_OPTIONS_NEAREST,
     TileKey, TiledPaintCtx, TiledRenderReport, TiledViewportPool, VIEWPORT_TILE_CONTENT_PX,
     VIEWPORT_TILE_GUARD_PX, VIEWPORT_TILE_SIZE_PX, tile_texture_options_for_scale,
+};
+pub use window_control::{
+    WindowCommandController, WindowCommandOutcome, WindowCommandSpec, WindowControlKind,
+    WindowGeometrySnapshot, WindowResizeSpec, WindowResizeUnit, snapshot_geometry,
 };
 
 /// Inputs for calculating a DPI-aware initial window size that fits both an image

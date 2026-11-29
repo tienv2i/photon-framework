@@ -12,11 +12,11 @@ photon-framework (0.1.7-dev — 13 crates)
 │   ├── fw-protocol        Envelope<C>, ProtocolCommand, CommandResponse, ProtocolError, ClientKind, UiText
 │   ├── fw-storage         AppBranding, AppIdentity, AppPaths (app_id/profile/instance_id), atomic JSON, recent.json, Journal
 │   ├── fw-runtime         Generic AppCore actor, CoreRuntime, CoreHandle, revision check, bounded idempotency cache
-│   ├── fw-observe         Debug contract/router with deadline, CapabilitySet, ReadinessMilestones, JSONL tracing
-│   ├── fw-ipc             Bounded NDJSON Unix socket (1 MiB max, 0o600, SO_PEERCRED), client/server mux
-│   ├── fw-cli             Stable JSON CLI output helpers & MCP (2024-11-05) stdio bridge
-│   ├── fw-shell           flock LaunchLock & InstanceRegistrationGuard
-│   └── fw-automation      Sandbox journal replay (0-divergence invariant) & JSON/JSONL scenario runner
+│   ├── fw-observe         Debug contract/router with deadline (Screenshot, UiTree, GuiAction, ResizeWindow, WindowControl), CapabilitySet, ReadinessMilestones, JSONL tracing
+│   ├── fw-ipc             Bounded NDJSON Unix socket (1 MiB max, 0o600, SO_PEERCRED), client/server mux, child readiness & graceful shutdown helpers
+│   ├── fw-cli             Stable JSON CLI output helpers, MCP (2024-11-05) stdio bridge & window-control tool schemas
+│   ├── fw-shell           flock LaunchLock, InstanceRegistrationGuard & child process handle / bounded NDJSON stdio pipe (`fw_shell::child`)
+│   └── fw-automation      Sandbox journal replay (0-divergence invariant) & JSON/JSONL scenario runner (incl. ResizeWindow / WindowControl)
 │
 └── L2 Shared Components (crates/components/* — 5 crates, 0% L1 / 0% L3, direct egui helpers)
     ├── comp-image         Non-GUI: 24+ codecs + CBZ/ZIP/PDF, lazy dlopen (libheif.so.1, libturbojpeg.so.0), EXIF 1..=8,
@@ -26,10 +26,11 @@ photon-framework (0.1.7-dev — 13 crates)
     ├── comp-open          Non-GUI, 0 decoder: shared format & container registry (48 MIME + ORA), VirtualEntryRef,
     │                      magic-byte sniffer (incl. ISO-BMFF ftyp), file:// URI & folder expansion
     ├── comp-egui-viewport Direct egui helper: DPI viewport fit/zoom/pan, FPS-invariant compute_scroll_zoom_factor,
-    │                      AutoFit, TiledViewportPool (512×512 glTexSubImage2D), ThumbnailTexturePool, Manga/Manhwa reader math
+    │                      AutoFit, TiledViewportPool (512×512 glTexSubImage2D), ThumbnailTexturePool, Manga/Manhwa reader math,
+    │                      WindowCommandController (Wayland-safe multi-frame resize / wake-up / restore)
     └── comp-egui-kit      Direct egui UI Kit (GNOME/KDE/Windows): anti-double-scale DPI, built-in Noto Sans (0 OS font scan),
                            Studio Dark/Light/System theme, vector + SVG icons, rfd/XDG Portal dialogs, color picker,
-                           multi-edge floating/dock sidebar, segmented_control, dual_list_organizer_with_priority, dialog_footer
+                           multi-edge floating/dock sidebar (tabbed panels + spring), segmented_control, dual_list_organizer_with_priority, dialog_footer
 ```
 
 ## Thiết kế Tối ưu cho Automation & AI Agents
@@ -67,12 +68,17 @@ comp-egui-kit = { git = "https://github.com/tienv2i/photon-framework.git" }
 
 Để phát triển đồng thời local với `photon`, có thể bỏ comment mục `[patch."https://github.com/tienv2i/photon-framework.git"]` trong `.cargo/config.toml` của `photon`.
 
-## Lệnh Kiểm tra & Bảo trì
+## Lệnh Kiểm tra, Wrapper & Khởi tạo App
 
 ```bash
-just check              # Chạy check_deps.py, cargo fmt --check, clippy -D warnings, toàn bộ workspace tests & fw-ipc --features server
-just check-l1           # Kiểm thử thuần 8 crates L1
-just check-l2           # Kiểm thử thuần 5 crates L2
+just list               # Liệt kê các crate L1 và L2
+just build [target]     # Build toàn bộ hoặc theo lớp/crate (all | l1 | l2 | <crate>)
+just test [target]      # Chạy unit/integration test (gồm fw-ipc --features server)
+just dev [target]       # Vòng lặp dev nhanh: cargo check --all-targets + cargo test
+just new-app <slug> --dest <dir>   # Khởi tạo ứng dụng 6-crate Automation-First mới nối vào photon-framework
+just check              # Chạy check_deps.py, cargo fmt --check, clippy -D warnings, toàn bộ tests & fw-ipc --features server
+just check-l1           # Kiểm tra thuần 8 crates L1
+just check-l2           # Kiểm tra thuần 5 crates L2
 just bump-phase         # Tăng phiên bản +1 bậc theo quy tắc 0.<minor>.<patch>-<stage>
 just archive-walkthrough
 ```

@@ -4,22 +4,19 @@
 
 ## 1. Trạng thái & Git hiện tại
 
-- **Mục tiêu hiện tại**: Tạm dừng phát triển tính năng mới để bàn giao sạch nền tảng thuần **L1 + L2** sau khi tách bộ ứng dụng L3 sang [`tienv2i/photon`](https://github.com/tienv2i/photon), bổ sung CI (`.github/workflows/ci.yml`), xác minh `Cargo.lock` và kiểm thử đa nền tảng.
+- **Mục tiêu hiện tại**: Chuẩn hóa nền tảng thuần **L1 + L2 (`photon-framework`)** với bộ command wrapper (`scripts/fw.py`, `just new-app`/`build`/`test`/`dev`), hạ tầng sơ bộ giao tiếp tiến trình con (`fw-shell::child`, `fw-ipc`), điều khiển cửa sổ an toàn Wayland (`fw-observe`, `comp-egui-viewport::window_control`), đồng thời thu gọn `WALKTHROUGH.md` và tài liệu sau khi tách bộ ứng dụng L3 sang [`tienv2i/photon`](https://github.com/tienv2i/photon).
 - **Repository**: `/home/huynhat/Projects/photon-framework` (`origin`: `git@github.com:tienv2i/photon-framework.git` / `https://github.com/tienv2i/photon-framework.git`)
-- **Branch / Phase / Version**: `main` — `0.1.7-dev` (Phase 10: `DialogFooterSpec`, refactor `image-manager`, tách L1+L2 thuần, CI; Phase 10.1: polish UX thực tế; Phase 10.2: sidebar panel nhiều tab & full-height dock).
-- **Working tree**: `main` sạch sau commit Phase 10.2 (`SidebarPanelTab` + `sidebar_panel_tabbed`/`floating_panel_tabbed`, Editor gom `<Tool> Options` + `History` vào right dock full-height); `Cargo.lock` xác minh chứa đủ 13 crate L1+L2 và `0` crate L3.
+- **Branch / Phase / Version**: `main` — `0.1.7-dev` (Phase 10.3: Command wrappers, child-process IPC, window resize/wake-up/restore, docs normalization & walkthrough compaction).
+- **Working tree**: Đã chuẩn hóa và đồng bộ sạch sẽ cùng `tienv2i/photon`.
 
 ## 2. Việc đã hoàn thành
 
-- **L1 (`crates/framework/fw-*`, 8 crates)**: `fw-protocol`, `fw-storage`, `fw-runtime`, `fw-observe`, `fw-ipc`, `fw-cli`, `fw-shell`, `fw-automation` — deterministic replay (`0` divergences), NDJSON Unix IPC (`0o600`, `SO_PEERCRED`), MCP `2024-11-05` `stdio` bridge.
+- **L1 (`crates/framework/fw-*`, 8 crates)**: `fw-protocol`, `fw-storage`, `fw-runtime`, `fw-observe` (kèm `ResizeWindow`, `WindowControl`, `WindowGeometryReport`), `fw-ipc` (NDJSON Unix socket + `wait_for_ready_status` / `graceful_shutdown`), `fw-cli` (MCP `2024-11-05` + window-control tool helpers), `fw-shell` (`LaunchLock`, `InstanceRegistrationGuard`, **`child`**: `ChildSpec`/`ChildHandle`/`StdioChildPipe`), `fw-automation` (`replay` + JSON/JSONL scenario runner gồm `ResizeWindow`/`WindowControl`).
 - **L2 (`crates/components/comp-*`, 5 crates)**:
-  - `comp-egui-kit`: anti-double-scale DPI (GNOME/KDE/Windows), built-in `NotoSans-Regular.ttf` (`0` OS font scan), Studio Dark/Light/System theme, vector + SVG icons, `dialogs::{system, custom, color_picker}` (`DialogFooterSpec` + `Restore Default | OK | Cancel | Apply`), `floating_panel` multi-edge resize, `popup_menu_with_options`, `dual_list_organizer_with_priority`.
-  - **Phase 10.2**: `comp-egui-kit::sidebar` hỗ trợ panel nhiều tab trên title (`SidebarPanelTab`, `sidebar_panel_tabbed`, `floating_panel_tabbed`, `active_tab`/`tab_rects`); Editor L3 dời Tool Options vào right dock dưới dạng tab động `<Tool> Options` + `History`, dock luôn ưu tiên full chiều cao và không khôi phục floating cũ.
-  - `comp-egui-viewport`: `AutoFit`, `TiledViewportPool` (`512×512` `glTexSubImage2D`), `ThumbnailTexturePool`, FPS-invariant `compute_scroll_zoom_factor`, Manga Dual & Manhwa Strip `reader`.
-  - `comp-image`: `24+` codecs + `.cbz`/`.zip`/`.pdf` + `.ora`/`.psd` stack, lazy `dlopen` (`libheif.so.1`, `libturbojpeg.so.0`), 3-tier `DecodeBudget` (`SingleTexture`, `TiledLod`, `StreamedOverview`), EXIF `1..=8`, QOI `.phth` disk cache.
-  - `comp-dir-scan`: `name-first` batched scan (`0` eager `stat()`), `SSD/HDD/FUSE/Network` probe, `browser` module, `fs_ops` (XDG Trash/Copy/Move/Rename).
-  - `comp-open`: `48` MIME + `.cbz`/`.zip`/`.pdf`/`.ora`, `VirtualEntryRef`, magic-byte sniffer, `file://` URI resolver.
-- **Tách repo thuần L1+L2**: Gỡ toàn bộ L3 `crates/apps/*`, `packaging/`, `fixtures/`, `scenarios/` sang `tienv2i/photon`; `scripts/check_deps.py` khóa cứng không cho L3 quay lại repo này.
+  - `comp-egui-kit`: anti-double-scale DPI (GNOME/KDE/Windows), built-in `NotoSans-Regular.ttf` (`0` OS font scan), Studio Dark/Light/System theme, vector + SVG icons, `dialogs::{system, custom, color_picker}` (`DialogFooterSpec`), `floating_panel` multi-edge resize, `popup_menu_with_options`, `dual_list_organizer_with_priority`, `sidebar` (tabbed panels, `PanelChrome` / `SidebarDockStyle` `Card` vs `Seamless`, `sidebar_seamless_splitter`, `sidebar_spring` / `sidebar_spring_reserving`).
+  - `comp-egui-viewport`: `AutoFit`, `TiledViewportPool` (`512×512` `glTexSubImage2D`), `ThumbnailTexturePool`, FPS-invariant `compute_scroll_zoom_factor`, Manga Dual & Manhwa Strip `reader`, và **`window_control::WindowCommandController`** (đa-frame unfullscreen/unmaximize → `InnerSize` → kiểm chứng hội tụ).
+  - `comp-image`, `comp-dir-scan`, `comp-open`: giải mã `24+` codecs + `.cbz`/`.zip`/`.pdf`/`.ora`/`.psd`, quét `name-first` (`0` eager `stat`), `48` MIME + `VirtualEntryRef`.
+- **Command Wrappers & Docs (`scripts/fw.py`, `scripts/archive_walkthrough.py`, `docs/*`)**: Thêm `just list/build/test/dev/new-app`, xoay vòng `WALKTHROUGH.md` sang `docs/archive/walkthrough-archive.md`, thu gọn `TEST-REPORT.md` về đúng phạm vi L1+L2.
 
 ## 3. Quyết định Kiến trúc & Bất biến Cốt lõi
 
@@ -28,7 +25,7 @@
 3. **Ranh giới tuyệt đối**:
    - L1 (`fw-*`): `0%` GUI, `0%` image decoder, `0%` L2/L3; `fw-protocol`/`fw-storage` không kéo `tokio`/`fw-runtime`/`fw-ipc`.
    - L2 (`comp-*`): không phụ thuộc `fw-*` hay L3; không tạo crate `comp-*` mới; không bọc lại `egui`; không tự sinh thread/runtime/socket/font scan khi import.
-   - `comp-egui-kit` tuân thủ 8 UI Design Rules trong `AGENTS.md`.
+   - `comp-egui-kit` tuân thủ 9 UI Design Rules trong `AGENTS.md` & `crates/components/AGENTS.md` §4.
 
 ## 4. Known Debt & Việc tiếp theo theo Ưu tiên
 
@@ -40,7 +37,7 @@
 
 ## 5. Trạng thái Build/Test & Lệnh Kiểm chứng
 
-- **Kiểm chứng gần nhất (`0.1.7-dev`)**: `just check` + `cargo check --locked --workspace --all-targets` **PASS** toàn bộ `13` crates (`8` L1 + `5` L2), `0` workspace/clippy warnings (`comp-egui-kit 30/30`, `comp-egui-viewport 14/14`, `comp-image 9/9`, `comp-dir-scan 5/5`, `comp-open 3/3`, `fw-*` + `fw-ipc --features server`). `.github/workflows/ci.yml` đã cấu hình cho `ubuntu-24.04` và `windows-latest`.
+- **Kiểm chứng gần nhất (`0.1.7-dev`)**: `just check` + `cargo check --locked --workspace --all-targets` **PASS** toàn bộ `13` crates (`8` L1 + `5` L2), `0` workspace/clippy warnings (`comp-egui-kit 35/35`, `comp-egui-viewport 17/17`, `comp-image 9/9`, `comp-dir-scan 5/5`, `comp-open 3/3`, `fw-*` + `fw-ipc --features server 2/2`). `.github/workflows/ci.yml` đã cấu hình cho `ubuntu-24.04` và `windows-latest`.
 - **Lệnh kiểm chứng bắt buộc cho mọi thay đổi**:
   - `just check`
   - Nếu sửa L1/L2 public API: kiểm chứng tích hợp sang `/home/huynhat/Projects/photon` (`just check` + `verify_*.py` tương ứng).

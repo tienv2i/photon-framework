@@ -21,7 +21,17 @@
    - **`comp-dir-scan`**: Duy trì quét `name-first` theo lô có `AtomicBool` huỷ hợp tác, **0 lời gọi `stat()` háo hức**, bảo toàn nguyên `PathBuf` (kể cả non-UTF8 Unix bytes).
    - **`comp-open`**: Một nguồn sự thật duy nhất cho danh sách định dạng/MIME/bộ lọc dialog, magic-byte sniffer (kể cả ISO-BMFF `ftyp`), giải mã `file://` URI và mở rộng thư mục — giữ `0` GUI và `0` image decoder để `viewer-cli` dùng trực tiếp mà vẫn nhẹ.
 
+4. **Spacing & Border Invariants (`comp-egui-kit::sidebar` + `DesignTokens`)**:
+   - **Hai spacing model, L2 sở hữu primitive — app chỉ chọn model**: `Card` (Viewer/Manager: panel độc lập, gutter `>= SPACE_SM`, border/radius riêng, floating có shadow) và `Seamless` (Editor: panel tile sát nhau, `0` gutter, border collapse thành **1 divider dùng chung** do splitter sở hữu, chỉ padding nội bộ). Floating **luôn** `Card`; không trộn 2 model trong cùng một dock.
+   - **Token duy nhất**: gap/padding lấy `DesignTokens::{SPACE_XS, SPACE_SM, SPACE_MD}`, border `1.0pt` từ `palette.border`/`border_strong`, bo góc `RADIUS_*`. Không thêm literal spacing mới, không tạo token trùng (`GAP_*`/`PAD_*`) khi `SPACE_*` đã đủ; ngoại lệ phải có comment.
+   - **Border không phải spacing**: không dùng stroke dày hơn, màu đậm hơn hay `inner_margin` để "tách" hai component độc lập. Radius/shadow chỉ thuộc `Card`; panel `Seamless` docked **không** vẽ border/radius/shadow ngoài, chỉ giữ divider nội bộ header/body.
+   - **Mở rộng API, không fork**: thêm biến thể style (`PanelChrome`, `SidebarDockStyle`) vào `SidebarPanelSpec` / `sidebar_container_side` / `sidebar_splitter` với mặc định `Card` để Viewer/Manager không phải sửa call site; không copy paint code sang L3, không tạo crate mới.
+   - **Splitter**: `Card` = pill trong gutter, không đè border card; `Seamless` = hairline `<= 1pt` + hit area `>= 6pt` (ưu tiên overlay `ui.interact` sau khi vẽ panel; fallback band fill `bg_surface`), double-click reset giữ nguyên.
+   - **Spring**: `sidebar_spring` / `sidebar_spring_reserving` trả `egui::Response`, chỉ hấp thụ khoảng dư **trong body**; không tạo gap giữa panel, không thay panel margin, không đẩy border/control row ra khỏi dock. `reserve` phải tính separator + control row + bottom padding.
+   - **Test rect bắt buộc**: `Card` → `upper.bottom() + SPACE_SM <= lower.top()`; `Seamless` → `(upper.bottom() - lower.top()).abs() <= 0.5`, `divider_count == 1`, `content_inset >= SPACE_SM`; floating → `chrome == Card`.
+
 ## Tiêu chuẩn Kiểm chứng trước khi Hoàn tất
 
 - Kiểm tra `python3 scripts/check_deps.py`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p comp-image -p comp-dir-scan -p comp-open -p comp-egui-viewport -p comp-egui-kit`.
 - Nếu sửa `comp-image` / `comp-egui-kit`: kiểm chứng thực tế trên ảnh thật (gồm `.heic`, `.webp`, `.svg`, EXIF xoay) và kiểm tra ảnh screenshot cả Dark & Light theme.
+- Mục kiểm chứng cần thao tác tay (resize / gỡ maximize trên WM, đổi theme bằng tay, đổi resolution) → **dừng, nhờ người dùng**; không tự dựng workaround (Xvfb, DBus/WM script, vá config người dùng).

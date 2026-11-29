@@ -167,6 +167,75 @@ pub struct DiagnosticsReport {
     pub screenshot_dir: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResizeUnit {
+    #[default]
+    Px,
+    Pt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WindowResizeRequest {
+    pub request_id: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub unit: ResizeUnit,
+    #[serde(default = "default_true")]
+    pub unmaximize: bool,
+    #[serde(default)]
+    pub allow_below_min: bool,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowControlAction {
+    WakeUp,
+    Restore,
+    Unmaximize,
+    Maximize,
+    Minimize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WindowControlRequest {
+    pub request_id: String,
+    pub action: WindowControlAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_token: Option<String>,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WindowGeometryReport {
+    pub request_id: String,
+    pub window_id: String,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub pixels_per_point: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fullscreen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
+    pub elapsed_ms: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DebugRequest {
@@ -176,6 +245,8 @@ pub enum DebugRequest {
         timeout_ms: u64,
     },
     GuiAction(GuiActionRequest),
+    ResizeWindow(WindowResizeRequest),
+    WindowControl(WindowControlRequest),
     Inspect,
 }
 
@@ -189,5 +260,6 @@ pub enum DebugResponse {
         target_id: String,
         handled: bool,
     },
+    WindowGeometry(WindowGeometryReport),
     Inspect(DiagnosticsReport),
 }

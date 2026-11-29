@@ -3,6 +3,9 @@
 use std::future::Future;
 
 use fw_ipc::{IpcResponse, MAX_IPC_MESSAGE_BYTES, read_bounded_line};
+use fw_observe::{
+    DebugRequest, ResizeUnit, WindowControlAction, WindowControlRequest, WindowResizeRequest,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
@@ -38,6 +41,122 @@ pub fn mcp_ipc_result<E: Serialize>(res: Result<IpcResponse<E>, String>) -> Valu
         }
         Err(err) => mcp_text_result(err, true),
     }
+}
+
+pub fn window_resize_tool_def(name: &str) -> McpToolDef {
+    McpToolDef {
+        name: name.to_owned(),
+        description: "Resize the GUI window reliably (unmaximizes on Wayland if needed and waits for convergence)".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "required": ["width", "height"],
+            "properties": {
+                "width": { "type": "integer", "minimum": 200 },
+                "height": { "type": "integer", "minimum": 200 },
+                "unit": { "type": "string", "enum": ["px", "pt"], "default": "px" },
+                "unmaximize": { "type": "boolean", "default": true },
+                "allow_below_min": { "type": "boolean", "default": false },
+                "timeout_ms": { "type": "integer" }
+            }
+        }),
+    }
+}
+
+pub fn window_control_tool_def(name: &str) -> McpToolDef {
+    McpToolDef {
+        name: name.to_owned(),
+        description:
+            "Wake up (focus/raise), restore, unmaximize, maximize, or minimize the GUI window"
+                .to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["wake_up", "restore", "unmaximize", "maximize", "minimize"]
+                },
+                "activation_token": { "type": "string" },
+                "timeout_ms": { "type": "integer" }
+            }
+        }),
+    }
+}
+
+pub fn parse_window_resize_args(
+    request_id: String,
+    args: &Value,
+    default_timeout_ms: u64,
+) -> Result<DebugRequest, String> {
+    let width = args
+        .get("width")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| "missing or invalid 'width'".to_owned())?;
+    let height = args
+        .get("height")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| "missing or invalid 'height'".to_owned())?;
+    let unit = match args.get("unit").and_then(Value::as_str).unwrap_or("px") {
+        "px" => ResizeUnit::Px,
+        "pt" => ResizeUnit::Pt,
+        other => return Err(format!("invalid 'unit': {other} (expected 'px' or 'pt')")),
+    };
+    let unmaximize = args
+        .get("unmaximize")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let allow_below_min = args
+        .get("allow_below_min")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let timeout_ms = args
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(default_timeout_ms);
+    Ok(DebugRequest::ResizeWindow(WindowResizeRequest {
+        request_id,
+        width,
+        height,
+        unit,
+        unmaximize,
+        allow_below_min,
+        timeout_ms,
+    }))
+}
+
+pub fn parse_window_control_args(
+    request_id: String,
+    args: &Value,
+    default_timeout_ms: u64,
+) -> Result<DebugRequest, String> {
+    let action_str = args
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing 'action'".to_owned())?;
+    let action = match action_str {
+        "wake_up" => WindowControlAction::WakeUp,
+        "restore" => WindowControlAction::Restore,
+        "unmaximize" => WindowControlAction::Unmaximize,
+        "maximize" => WindowControlAction::Maximize,
+        "minimize" => WindowControlAction::Minimize,
+        other => return Err(format!("invalid window action: {other}")),
+    };
+    let activation_token = args
+        .get("activation_token")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let timeout_ms = args
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(default_timeout_ms);
+    Ok(DebugRequest::WindowControl(WindowControlRequest {
+        request_id,
+        action,
+        activation_token,
+        timeout_ms,
+    }))
 }
 
 /// Process a single JSON-RPC 2.0 line, returning `None` for notifications.
