@@ -297,6 +297,18 @@ pub struct SidebarPanelOutcome {
     pub header_drag_stopped: bool,
     pub header_drag_delta: Vec2,
     pub natural_height_pt: f32,
+    /// Index of the tab that is active after this frame (always `0` for untabbed panels).
+    pub active_tab: usize,
+    /// Bounds of each rendered tab in the header, in the same order as `spec.tabs`.
+    pub tab_rects: Vec<Rect>,
+}
+
+/// Tab descriptor rendered in a panel's title strip. A panel whose `spec.tabs` is non-empty
+/// shows these tabs in place of the static `title` and passes the selected index to the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidebarPanelTab<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
 }
 
 /// Descriptor for a single panel inside [`sidebar_container`] or [`floating_panel`].
@@ -305,6 +317,8 @@ pub struct SidebarPanelSpec<'a> {
     pub id: &'a str,
     pub title: &'a str,
     pub icon: Option<Icon>,
+    /// Tabs rendered in the header title area; empty means a single static `title`.
+    pub tabs: &'a [SidebarPanelTab<'a>],
     pub has_options: bool,
     pub options_text: Option<&'a str>,
     pub options_active: bool,
@@ -537,9 +551,37 @@ pub fn sidebar_panel(
     can_move_down: bool,
     add_body: impl FnOnce(&mut Ui),
 ) -> SidebarPanelOutcome {
+    let mut single_tab = 0usize;
+    let mut outcome = render_panel_card(
+        ui,
+        spec,
+        &mut single_tab,
+        collapsed,
+        can_move_up,
+        can_move_down,
+        false,
+        |ui, _| add_body(ui),
+    );
+    outcome.active_tab = 0;
+    outcome
+}
+
+/// Tabbed variant of [`sidebar_panel`]: the header renders `spec.tabs` and the body closure
+/// receives the selected tab index (persisted in `active_tab`).
+#[allow(clippy::too_many_arguments)]
+pub fn sidebar_panel_tabbed(
+    ui: &mut Ui,
+    spec: SidebarPanelSpec<'_>,
+    active_tab: &mut usize,
+    collapsed: &mut bool,
+    can_move_up: bool,
+    can_move_down: bool,
+    add_body: impl FnOnce(&mut Ui, usize),
+) -> SidebarPanelOutcome {
     render_panel_card(
         ui,
         spec,
+        active_tab,
         collapsed,
         can_move_up,
         can_move_down,
@@ -764,11 +806,37 @@ fn handle_floating_resize_zones(
 /// Returns the same [`SidebarPanelOutcome`] as [`sidebar_panel`].
 pub fn floating_panel(
     ctx: &egui::Context,
-    mut spec: SidebarPanelSpec<'_>,
+    spec: SidebarPanelSpec<'_>,
     placement: FloatingPanelPlacement,
     saved_rect: Option<&mut [f32; 4]>,
     collapsed: &mut bool,
     add_body: impl FnOnce(&mut Ui),
+) -> SidebarPanelOutcome {
+    let mut single_tab = 0usize;
+    let mut outcome = floating_panel_tabbed(
+        ctx,
+        spec,
+        &mut single_tab,
+        placement,
+        saved_rect,
+        collapsed,
+        |ui, _| add_body(ui),
+    );
+    outcome.active_tab = 0;
+    outcome
+}
+
+/// Tabbed variant of [`floating_panel`]: the header renders `spec.tabs` and the body closure
+/// receives the selected tab index (persisted in `active_tab`).
+#[allow(clippy::too_many_arguments)]
+pub fn floating_panel_tabbed(
+    ctx: &egui::Context,
+    mut spec: SidebarPanelSpec<'_>,
+    active_tab: &mut usize,
+    placement: FloatingPanelPlacement,
+    saved_rect: Option<&mut [f32; 4]>,
+    collapsed: &mut bool,
+    add_body: impl FnOnce(&mut Ui, usize),
 ) -> SidebarPanelOutcome {
     spec.floating = true;
     let constrain = placement.constrain_rect;
@@ -851,7 +919,9 @@ pub fn floating_panel(
         .show(ctx, |ui| {
             ui.set_width(w);
             ui.set_max_width(w);
-            let out = render_panel_card(ui, spec, collapsed, false, false, true, add_body);
+            let out = render_panel_card(
+                ui, spec, active_tab, collapsed, false, false, true, add_body,
+            );
             if !*collapsed {
                 resize_action = handle_floating_resize_zones(
                     ui,
@@ -953,11 +1023,12 @@ pub fn floating_panel(
 fn render_panel_card(
     ui: &mut Ui,
     spec: SidebarPanelSpec<'_>,
+    active_tab: &mut usize,
     collapsed: &mut bool,
     can_move_up: bool,
     can_move_down: bool,
     with_shadow: bool,
-    add_body: impl FnOnce(&mut Ui),
+    add_body: impl FnOnce(&mut Ui, usize),
 ) -> SidebarPanelOutcome {
     let pal = active_palette(ui.ctx());
     let mut close_clicked = false;
@@ -974,6 +1045,13 @@ fn render_panel_card(
     let mut header_drag_delta = Vec2::ZERO;
     let mut natural_body_h = 0.0_f32;
     let mut header_h = MIN_SIDEBAR_PANEL_HEIGHT;
+    let mut tab_rects: Vec<Rect> = Vec::new();
+    if !spec.tabs.is_empty() {
+        *active_tab = (*active_tab).min(spec.tabs.len() - 1);
+    } else {
+        *active_tab = 0;
+    }
+    let active_tab_idx = *active_tab;
 
     let mut card_frame = Frame::NONE
         .fill(pal.bg_surface)
@@ -1117,22 +1195,91 @@ fn render_panel_card(
                         {
                             *collapsed = !*collapsed;
                         }
-                        let drag_lbl = ui.add(
-                            egui::Label::new(
-                                RichText::new(spec.title).strong().color(pal.text_primary),
-                            )
-                            .truncate()
-                            .sense(Sense::click_and_drag()),
-                        );
+                        let lbl_text = if spec.tabs.is_empty() || *collapsed {
+                            if spec.tabs.is_empty() {
+                                spec.title
+                            } else {
+                                spec.tabs[active_tab_idx].label
+                            }
+                        } else {
+                            ""
+                        };
+                        let mut drag_union: Option<egui::Response> = None;
+                        if spec.tabs.is_empty() || *collapsed {
+                            let drag_lbl = ui.add(
+                                egui::Label::new(
+                                    RichText::new(lbl_text).strong().color(pal.text_primary),
+                                )
+                                .truncate()
+                                .sense(Sense::click_and_drag()),
+                            );
+                            drag_union = Some(drag_lbl);
+                        } else {
+                            for (i, tab) in spec.tabs.iter().enumerate() {
+                                let is_active = i == active_tab_idx;
+                                let font = egui::FontId::proportional(DesignTokens::TEXT_CONTROL);
+                                let galley = ui.painter().layout_no_wrap(
+                                    tab.label.to_owned(),
+                                    font,
+                                    pal.text_primary,
+                                );
+                                let pad_x = 6.0;
+                                let size = Vec2::new(galley.size().x + pad_x * 2.0, 20.0);
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(size, Sense::click_and_drag());
+                                tab_rects.push(rect);
+                                if resp.hovered() && !is_active {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        CornerRadius::same(4),
+                                        pal.bg_hover,
+                                    );
+                                }
+                                let fg = if is_active || resp.hovered() {
+                                    pal.text_primary
+                                } else {
+                                    pal.text_secondary
+                                };
+                                ui.painter().galley(
+                                    egui::pos2(
+                                        rect.center().x - galley.size().x / 2.0,
+                                        rect.center().y - galley.size().y / 2.0,
+                                    ),
+                                    galley,
+                                    fg,
+                                );
+                                if is_active {
+                                    ui.painter().rect_filled(
+                                        Rect::from_min_max(
+                                            egui::pos2(rect.left() + 4.0, rect.bottom() - 2.0),
+                                            egui::pos2(rect.right() - 4.0, rect.bottom()),
+                                        ),
+                                        CornerRadius::same(1),
+                                        pal.accent,
+                                    );
+                                }
+                                if resp.clicked() {
+                                    *active_tab = i;
+                                }
+                                drag_union = Some(match drag_union {
+                                    Some(prev) => prev.union(resp),
+                                    None => resp,
+                                });
+                            }
+                        }
                         let trail_w = ui.available_width().max(0.0);
                         let drag_resp = if trail_w > 1.0 {
                             let (_, trail_resp) = ui.allocate_exact_size(
                                 Vec2::new(trail_w, 20.0),
                                 Sense::click_and_drag(),
                             );
-                            drag_lbl.union(trail_resp)
+                            match drag_union {
+                                Some(prev) => prev.union(trail_resp),
+                                None => trail_resp,
+                            }
                         } else {
-                            drag_lbl
+                            drag_union
+                                .unwrap_or_else(|| ui.allocate_response(Vec2::ZERO, Sense::hover()))
                         };
                         if drag_resp.double_clicked() {
                             *collapsed = !*collapsed;
@@ -1176,7 +1323,7 @@ fn render_panel_card(
                     Stroke::new(1.0, pal.border),
                 );
                 let mut scroll = ScrollArea::vertical()
-                    .id_salt(("photon_panel_body", spec.id))
+                    .id_salt(("photon_panel_body", spec.id, *active_tab))
                     .auto_shrink([false, min_body_h.is_none()]);
                 if let Some(min_bh) = min_body_h {
                     scroll = scroll.min_scrolled_height(min_bh);
@@ -1189,7 +1336,7 @@ fn render_panel_card(
                         Frame::NONE
                             .inner_margin(Margin::symmetric(8, 8))
                             .show(ui, |ui| {
-                                add_body(ui);
+                                add_body(ui, *active_tab);
                             });
                     natural_body_h = body_resp.response.rect.height();
                 });
@@ -1230,6 +1377,8 @@ fn render_panel_card(
         header_drag_stopped,
         header_drag_delta,
         natural_height_pt,
+        active_tab: *active_tab,
+        tab_rects,
     }
 }
 
@@ -1318,6 +1467,52 @@ mod tests {
             });
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn tabbed_panel_renders_tabs_and_clamps_active_index() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let mut collapsed = false;
+        let mut active_tab = 7usize;
+        let mut seen = Vec::new();
+        let mut tab_rects = 0usize;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let tabs = [
+                SidebarPanelTab {
+                    id: "tool",
+                    label: "Move Options",
+                },
+                SidebarPanelTab {
+                    id: "history",
+                    label: "History",
+                },
+            ];
+            let r = sidebar_panel_tabbed(
+                ui,
+                SidebarPanelSpec {
+                    id: "utility",
+                    title: "History",
+                    icon: Some(Icon::History),
+                    tabs: &tabs,
+                    ..Default::default()
+                },
+                &mut active_tab,
+                &mut collapsed,
+                false,
+                false,
+                |ui, tab| {
+                    seen.push(tab);
+                    ui.label(format!("tab {tab}"));
+                },
+            );
+            tab_rects = r.tab_rects.len();
+            assert_eq!(r.active_tab, 1);
+        });
+        out.textures_delta.clear();
+        assert_eq!(active_tab, 1);
+        assert_eq!(seen, vec![1]);
+        assert_eq!(tab_rects, 2);
     }
 
     #[test]

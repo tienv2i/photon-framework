@@ -6,14 +6,15 @@
 
 - **Mục tiêu hiện tại**: Tạm dừng phát triển tính năng mới để bàn giao sạch nền tảng thuần **L1 + L2** sau khi tách bộ ứng dụng L3 sang [`tienv2i/photon`](https://github.com/tienv2i/photon), bổ sung CI (`.github/workflows/ci.yml`), xác minh `Cargo.lock` và kiểm thử đa nền tảng.
 - **Repository**: `/home/huynhat/Projects/photon-framework` (`origin`: `git@github.com:tienv2i/photon-framework.git` / `https://github.com/tienv2i/photon-framework.git`)
-- **Branch / Phase / Version**: `main` — `0.1.7-dev` (hoàn tất Phase 10: `DialogFooterSpec`, refactor `image-manager`, tách L1+L2 thuần, `Application-Driven Parallel Development`, CI & recursive verification).
-- **Working tree**: `main` sạch sau commit Phase 10.1 (polish UX từ kiểm chứng GUI thực tế: `comp-egui-kit` body width/sidebar fill/`< Remove`, Viewer `Escape` + Manhwa re-decode + chia đều 2 panel dọc); `Cargo.lock` xác minh chứa đủ 13 crate L1+L2 và `0` crate L3.
+- **Branch / Phase / Version**: `main` — `0.1.7-dev` (Phase 10: `DialogFooterSpec`, refactor `image-manager`, tách L1+L2 thuần, CI; Phase 10.1: polish UX thực tế; Phase 10.2: sidebar panel nhiều tab & full-height dock).
+- **Working tree**: `main` sạch sau commit Phase 10.2 (`SidebarPanelTab` + `sidebar_panel_tabbed`/`floating_panel_tabbed`, Editor gom `<Tool> Options` + `History` vào right dock full-height); `Cargo.lock` xác minh chứa đủ 13 crate L1+L2 và `0` crate L3.
 
 ## 2. Việc đã hoàn thành
 
 - **L1 (`crates/framework/fw-*`, 8 crates)**: `fw-protocol`, `fw-storage`, `fw-runtime`, `fw-observe`, `fw-ipc`, `fw-cli`, `fw-shell`, `fw-automation` — deterministic replay (`0` divergences), NDJSON Unix IPC (`0o600`, `SO_PEERCRED`), MCP `2024-11-05` `stdio` bridge.
 - **L2 (`crates/components/comp-*`, 5 crates)**:
   - `comp-egui-kit`: anti-double-scale DPI (GNOME/KDE/Windows), built-in `NotoSans-Regular.ttf` (`0` OS font scan), Studio Dark/Light/System theme, vector + SVG icons, `dialogs::{system, custom, color_picker}` (`DialogFooterSpec` + `Restore Default | OK | Cancel | Apply`), `floating_panel` multi-edge resize, `popup_menu_with_options`, `dual_list_organizer_with_priority`.
+  - **Phase 10.2**: `comp-egui-kit::sidebar` hỗ trợ panel nhiều tab trên title (`SidebarPanelTab`, `sidebar_panel_tabbed`, `floating_panel_tabbed`, `active_tab`/`tab_rects`); Editor L3 dời Tool Options vào right dock dưới dạng tab động `<Tool> Options` + `History`, dock luôn ưu tiên full chiều cao và không khôi phục floating cũ.
   - `comp-egui-viewport`: `AutoFit`, `TiledViewportPool` (`512×512` `glTexSubImage2D`), `ThumbnailTexturePool`, FPS-invariant `compute_scroll_zoom_factor`, Manga Dual & Manhwa Strip `reader`.
   - `comp-image`: `24+` codecs + `.cbz`/`.zip`/`.pdf` + `.ora`/`.psd` stack, lazy `dlopen` (`libheif.so.1`, `libturbojpeg.so.0`), 3-tier `DecodeBudget` (`SingleTexture`, `TiledLod`, `StreamedOverview`), EXIF `1..=8`, QOI `.phth` disk cache.
   - `comp-dir-scan`: `name-first` batched scan (`0` eager `stat()`), `SSD/HDD/FUSE/Network` probe, `browser` module, `fs_ops` (XDG Trash/Copy/Move/Rename).
