@@ -338,11 +338,34 @@ def main() -> int:
             time.sleep(0.3)
             rc_t, tree_dlg = ctl(sb_gui, "gui", ["debug", "ui-tree"])
             assert rc_t == 0, tree_dlg
-            dlg_ids = {n["id"] for n in tree_dlg.get("nodes", [])}
-            assert "settings-dialog" in dlg_ids, f"settings-dialog missing after clicking ws-open-settings: {sorted(dlg_ids)}"
+            dlg_by_id = {n["id"]: n for n in tree_dlg.get("nodes", [])}
+            assert "settings-dialog" in dlg_by_id, f"settings-dialog missing after clicking ws-open-settings: {sorted(dlg_by_id)}"
+            for bid in (
+                "settings-btn-restore-default",
+                "settings-btn-ok",
+                "settings-btn-cancel",
+                "settings-btn-apply",
+            ):
+                assert bid in dlg_by_id, f"missing Browser Settings footer button {bid}: {sorted(dlg_by_id)}"
+            assert (
+                dlg_by_id["settings-btn-restore-default"]["bounds"]["x"]
+                < dlg_by_id["settings-btn-ok"]["bounds"]["x"]
+                < dlg_by_id["settings-btn-cancel"]["bounds"]["x"]
+                < dlg_by_id["settings-btn-apply"]["bounds"]["x"]
+            ), f"unexpected Browser Settings footer order: {dlg_by_id}"
+            assert dlg_by_id["settings-btn-apply"]["enabled"] is False
             settings_shot = ARTIFACTS_DIR / "verified_phase7_browser_settings.png"
             rc, _ = ctl(sb_gui, "gui", ["debug", "screenshot", "--output", str(settings_shot)])
             assert rc == 0 and settings_shot.is_file()
+            rc_c, _ = ctl(
+                sb_gui,
+                "gui",
+                ["debug", "action", "--target-id", "settings-btn-cancel", "--action", "click"],
+            )
+            assert rc_c == 0
+            time.sleep(0.18)
+            _, tree_closed = ctl(sb_gui, "gui", ["debug", "ui-tree"])
+            assert "settings-dialog" not in {n["id"] for n in tree_closed.get("nodes", [])}
 
             # Pin Favorites_Album to Quick Access and verify it survives GUI exit & clean restart
             fav_target = str((lib_dir / "Favorites_Album").resolve())

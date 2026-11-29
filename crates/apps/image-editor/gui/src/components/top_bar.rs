@@ -319,6 +319,7 @@ pub fn render_top_bar(
                     prefs,
                     active_menu,
                     &mut intents,
+                    semantics,
                 )
             {
                 prefs_changed = true;
@@ -403,6 +404,7 @@ fn compute_visible_quick_actions(cfg: &EditorQuickActionConfig, avail_w: f32) ->
     visible
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_appearance_popover(
     ctx: &Context,
     pos: Pos2,
@@ -411,6 +413,7 @@ fn render_appearance_popover(
     prefs: &mut EditorUiPrefs,
     active_menu: &mut Option<EditorMenuKind>,
     intents: &mut Vec<EditorUiIntent>,
+    semantics: &mut SemanticCollector,
 ) -> bool {
     let mut prefs_changed = false;
     let mut is_open = true;
@@ -537,6 +540,12 @@ fn render_appearance_popover(
             trailing_check: true,
         },
     );
+
+    if is_open {
+        for (id, rect) in &out.item_rects {
+            push_semantic(semantics, id.clone(), "menuitem", id.clone(), *rect, false);
+        }
+    }
 
     if let Some(id) = out.clicked_id.as_deref() {
         match id {

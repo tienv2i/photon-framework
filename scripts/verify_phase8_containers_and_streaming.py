@@ -263,7 +263,13 @@ def main() -> None:
         assert ctl(sb, "p8", ["open", str(qoi_path)])[0] == 0
         st_qoi = wait_ready(sb, "p8", min_gen=4, deadline_s=15.0)
         assert st_qoi["image_info"]["width"] == 12000 and st_qoi["image_info"]["height"] == 12000
-        _, vdiag = ctl(sb, "p8", ["query", "viewport-diagnostics"])
+        vdiag = {}
+        end_vd = time.monotonic() + 5.0
+        while time.monotonic() < end_vd:
+            _, vdiag = ctl(sb, "p8", ["query", "viewport-diagnostics"])
+            if vdiag.get("render_tier") == "streamed_overview":
+                break
+            time.sleep(0.05)
         assert vdiag.get("render_tier") == "streamed_overview", f"expected streamed_overview, got {vdiag}"
         _, status_qoi = ctl(sb, "p8", ["status"])
         rss_mib = float(status_qoi.get("resources", {}).get("rss_bytes", 0)) / (1024 * 1024)

@@ -4,14 +4,15 @@
 
 use egui::ecolor::Hsva;
 use egui::{
-    Align, Color32, ColorImage, Context, CornerRadius, Frame, Id, Layout, Margin, Order, Pos2,
-    Rect, Sense, Stroke, StrokeKind, TextEdit, TextureHandle, TextureOptions, Vec2, Window,
+    Color32, ColorImage, Context, CornerRadius, Frame, Id, Margin, Order, Pos2, Rect, Sense,
+    Stroke, StrokeKind, TextEdit, TextureHandle, TextureOptions, Vec2, Window,
 };
 
 use super::PendingDialog;
+use super::custom::{DialogAction, DialogFooterSpec, dialog_footer};
 use crate::icons::Icon;
 use crate::theme::{DesignTokens, active_palette};
-use crate::widgets::{ButtonVariant, button, sized_button};
+use crate::widgets::{ButtonVariant, sized_button};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ColorPickerOutcome {
@@ -173,7 +174,8 @@ pub fn color_picker_dialog(
     let mut cancel_clicked = false;
     let mut win_open = *open;
 
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !picker_picking {
+    if !picker_picking && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
         cancel_clicked = true;
     }
 
@@ -451,20 +453,13 @@ pub fn color_picker_dialog(
                 );
             }
 
-            ui.add_space(10.0);
             let inner_w = ui.available_width().max(180.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(inner_w, DesignTokens::CONTROL_HEIGHT),
-                Layout::right_to_left(Align::Center),
-                |ui| {
-                    if button(ui, "Apply", None, ButtonVariant::Primary, true).clicked() {
-                        apply_clicked = true;
-                    }
-                    if button(ui, "Cancel", None, ButtonVariant::Secondary, true).clicked() {
-                        cancel_clicked = true;
-                    }
-                },
-            );
+            let foot = dialog_footer(ui, inner_w, &DialogFooterSpec::ok_cancel("OK", "Cancel"));
+            match foot.clicked {
+                Some(DialogAction::Ok) => apply_clicked = true,
+                Some(DialogAction::Cancel) => cancel_clicked = true,
+                _ => {}
+            }
         });
 
     if !win_open {

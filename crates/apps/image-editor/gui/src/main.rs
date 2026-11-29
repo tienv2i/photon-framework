@@ -14,10 +14,11 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use comp_egui_kit::{
-    ActiveFontInfo, ButtonVariant, DesignTokens, DpiController, FileFilterSpec, FontChoice,
-    FontManager, FontSourcePolicy, PendingDialog, ScaleState, ThemeController, apply_anti_aliasing,
-    button, color_picker_dialog, modal_dialog, paint_drop_overlay, paint_modal_lock_scrim,
-    poll_file_drop, set_use_svg_icons, setting_dimensions_row, setting_row,
+    ActiveFontInfo, ButtonVariant, DesignTokens, DialogAction, DialogFooterButton,
+    DialogFooterSpec, DpiController, FileFilterSpec, FontChoice, FontManager, FontSourcePolicy,
+    PendingDialog, ScaleState, ThemeController, apply_anti_aliasing, color_picker_dialog,
+    modal_dialog_with_footer, paint_drop_overlay, paint_modal_lock_scrim, poll_file_drop,
+    set_use_svg_icons, setting_dimensions_row, setting_row,
 };
 use comp_egui_viewport::{
     SemanticCollector, ViewportSemanticNode, compute_scroll_zoom_factor,
@@ -1083,72 +1084,85 @@ impl eframe::App for EditorEguiApp {
 
         if self.new_doc_modal_open {
             let mut open = true;
-            let mut create_clicked = false;
-            modal_dialog(&ctx, "New Document", 360.0, &mut open, |ui| {
-                setting_row(ui, "Title", |ui, w| {
-                    ui.add_sized(
-                        Vec2::new(w, DesignTokens::CONTROL_HEIGHT),
-                        TextEdit::singleline(&mut self.new_doc_title).hint_text("Untitled"),
+            let footer = DialogFooterSpec::custom(
+                vec![DialogFooterButton::new(
+                    DialogAction::RestoreDefault,
+                    "Restore Default",
+                    ButtonVariant::Secondary,
+                )],
+                vec![
+                    DialogFooterButton::new(DialogAction::Ok, "Create", ButtonVariant::Primary),
+                    DialogFooterButton::new(
+                        DialogAction::Cancel,
+                        "Cancel",
+                        ButtonVariant::Secondary,
+                    ),
+                ],
+            );
+            let out =
+                modal_dialog_with_footer(&ctx, "New Document", 360.0, &mut open, &footer, |ui| {
+                    setting_row(ui, "Title", |ui, w| {
+                        ui.add_sized(
+                            Vec2::new(w, DesignTokens::CONTROL_HEIGHT),
+                            TextEdit::singleline(&mut self.new_doc_title).hint_text("Untitled"),
+                        );
+                    });
+                    setting_dimensions_row(
+                        ui,
+                        "Dimensions",
+                        &mut self.new_doc_width,
+                        16..=16_384,
+                        &mut self.new_doc_height,
+                        16..=16_384,
+                        "px",
                     );
                 });
-                setting_dimensions_row(
-                    ui,
-                    "Dimensions",
-                    &mut self.new_doc_width,
-                    16..=16_384,
-                    &mut self.new_doc_height,
-                    16..=16_384,
-                    "px",
-                );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if button(ui, "Create", None, ButtonVariant::Primary, true).clicked() {
-                        create_clicked = true;
-                    }
-                    if button(ui, "Cancel", None, ButtonVariant::Secondary, true).clicked() {
-                        self.new_doc_modal_open = false;
-                    }
-                });
-            });
-            if create_clicked {
-                let title = if self.new_doc_title.trim().is_empty() {
-                    None
-                } else {
-                    Some(self.new_doc_title.trim().to_owned())
-                };
-                all_intents.push(EditorUiIntent::Command(EditorCommand::NewDocument {
-                    title,
-                    width: self.new_doc_width,
-                    height: self.new_doc_height,
-                }));
-                self.fit_requested = true;
-                self.new_doc_modal_open = false;
-            } else if !open {
-                self.new_doc_modal_open = false;
+            match out.as_ref().and_then(|o| o.action) {
+                Some(DialogAction::RestoreDefault) => {
+                    self.new_doc_title.clear();
+                    self.new_doc_width = self.config.workspace.default_doc_width;
+                    self.new_doc_height = self.config.workspace.default_doc_height;
+                }
+                Some(DialogAction::Ok) => {
+                    let title = if self.new_doc_title.trim().is_empty() {
+                        None
+                    } else {
+                        Some(self.new_doc_title.trim().to_owned())
+                    };
+                    all_intents.push(EditorUiIntent::Command(EditorCommand::NewDocument {
+                        title,
+                        width: self.new_doc_width,
+                        height: self.new_doc_height,
+                    }));
+                    self.fit_requested = true;
+                    self.new_doc_modal_open = false;
+                }
+                Some(DialogAction::Cancel) => {
+                    self.new_doc_modal_open = false;
+                }
+                _ if !open => {
+                    self.new_doc_modal_open = false;
+                }
+                _ => {}
             }
         }
 
         if self.rename_layer_modal_open {
             let mut open = true;
-            let mut confirm = false;
-            modal_dialog(&ctx, "Rename Layer", 320.0, &mut open, |ui| {
-                let ed = ui.add(
-                    TextEdit::singleline(&mut self.rename_layer_input).desired_width(f32::INFINITY),
-                );
-                if ed.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    confirm = true;
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if button(ui, "Rename", None, ButtonVariant::Primary, true).clicked() {
-                        confirm = true;
-                    }
-                    if button(ui, "Cancel", None, ButtonVariant::Secondary, true).clicked() {
-                        self.rename_layer_modal_open = false;
+            let mut enter_confirm = false;
+            let footer = DialogFooterSpec::ok_cancel("Rename", "Cancel");
+            let out =
+                modal_dialog_with_footer(&ctx, "Rename Layer", 320.0, &mut open, &footer, |ui| {
+                    let ed = ui.add(
+                        TextEdit::singleline(&mut self.rename_layer_input)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if ed.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        enter_confirm = true;
                     }
                 });
-            });
-            if confirm
+            let act = out.as_ref().and_then(|o| o.action);
+            if (enter_confirm || act == Some(DialogAction::Ok))
                 && let Some(layer_id) = self.rename_layer_id
                 && !self.rename_layer_input.trim().is_empty()
             {
@@ -1157,7 +1171,7 @@ impl eframe::App for EditorEguiApp {
                     name: self.rename_layer_input.trim().to_owned(),
                 }));
                 self.rename_layer_modal_open = false;
-            } else if !open {
+            } else if act == Some(DialogAction::Cancel) || !open {
                 self.rename_layer_modal_open = false;
             }
         }
@@ -1196,35 +1210,41 @@ impl eframe::App for EditorEguiApp {
 
         if let Some(modal) = self.flatten_confirm_modal.take() {
             let mut open = true;
-            let mut action: Option<u8> = None; // 1 = flatten+export, 2 = save as .ora, 0 = cancel
             let title = if modal.is_export {
                 "Flatten Layers for Export?"
             } else {
                 "Format Cannot Preserve Layers / Masks"
             };
-            modal_dialog(&ctx, title, 430.0, &mut open, |ui| {
+            let confirm_label = if modal.is_export {
+                "Flatten & Export"
+            } else {
+                "Flatten & Export Copy"
+            };
+            let footer = DialogFooterSpec::custom(
+                Vec::new(),
+                vec![
+                    DialogFooterButton::new(
+                        DialogAction::Ok,
+                        confirm_label,
+                        ButtonVariant::Primary,
+                    ),
+                    DialogFooterButton::new(
+                        DialogAction::Extra(1),
+                        "Save as .ora…",
+                        ButtonVariant::Secondary,
+                    ),
+                    DialogFooterButton::new(
+                        DialogAction::Cancel,
+                        "Cancel",
+                        ButtonVariant::Secondary,
+                    ),
+                ],
+            );
+            let out = modal_dialog_with_footer(&ctx, title, 450.0, &mut open, &footer, |ui| {
                 ui.label(&modal.message);
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    let confirm_label = if modal.is_export {
-                        "Flatten & Export"
-                    } else {
-                        "Flatten & Export Copy"
-                    };
-                    if button(ui, confirm_label, None, ButtonVariant::Primary, true).clicked() {
-                        action = Some(1);
-                    }
-                    if button(ui, "Save as .ora…", None, ButtonVariant::Secondary, true).clicked()
-                    {
-                        action = Some(2);
-                    }
-                    if button(ui, "Cancel", None, ButtonVariant::Secondary, true).clicked() {
-                        action = Some(0);
-                    }
-                });
             });
-            match action {
-                Some(1) => {
+            match out.as_ref().and_then(|o| o.action) {
+                Some(DialogAction::Ok) => {
                     self.pending_io_path = Some((modal.path.clone(), true, modal.quality));
                     self.status_is_error = false;
                     self.status_notice = Some("Exporting flattened image…".to_owned());
@@ -1234,7 +1254,7 @@ impl eframe::App for EditorEguiApp {
                         quality: modal.quality,
                     }));
                 }
-                Some(2) => {
+                Some(DialogAction::Extra(1)) => {
                     all_intents.push(EditorUiIntent::SaveAsDialog);
                 }
                 Some(_) => {}

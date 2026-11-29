@@ -27,9 +27,10 @@ use browser_protocol::{
 use clap::{Parser, ValueEnum};
 use comp_dir_scan::browser::{ThumbSize, list_subdirectories, step_thumb_size};
 use comp_egui_kit::{
-    ActiveFontInfo, ButtonVariant, ClipboardService, DesignTokens, DpiController, FontChoice,
-    FontManager, FontSourcePolicy, Icon, PendingDialog, PopupMenuEntry, PopupMenuItem, ScaleState,
-    ThemeController, active_palette, button, confirm_dialog, copy_file_to_dir, modal_dialog,
+    ActiveFontInfo, ButtonVariant, ClipboardService, DesignTokens, DialogAction,
+    DialogFooterButton, DialogFooterSpec, DpiController, FontChoice, FontManager, FontSourcePolicy,
+    Icon, PendingDialog, PopupMenuEntry, PopupMenuItem, ScaleState, ThemeController,
+    active_palette, confirm_dialog, copy_file_to_dir, modal_dialog_with_footer,
     open_externally_system, paint_drop_overlay, paint_modal_lock_scrim, poll_file_drop, popup_menu,
     reveal_in_file_manager,
 };
@@ -58,7 +59,7 @@ use window_focus::{PendingActivationTokenSlot, WindowFocusHelper};
 use components::{
     BrowserMenuKind, BrowserUiIntent,
     nav_and_filter_bar::render_nav_and_filter_bar,
-    settings_dialog::render_browser_settings_dialog,
+    settings_dialog::{apply_picked_startup_folder_to_draft, render_browser_settings_dialog},
     sidebars::{render_left_sidebar, render_right_sidebar},
     status_bar::render_status_bar,
     top_bar::render_top_bar,
@@ -394,9 +395,14 @@ impl BrowserEguiApp {
             }
         }
         if let Some(Some(folder)) = self.custom_startup_folder_dialog.poll() {
-            self.config.browser.custom_startup_folder = Some(folder.to_string_lossy().into_owned());
-            self.config.browser.startup_folder_mode = StartupFolderMode::CustomFolder;
-            self.apply_config_if_dirty(ctx);
+            let folder_str = folder.to_string_lossy().into_owned();
+            if self.prefs.show_settings_dialog {
+                apply_picked_startup_folder_to_draft(ctx, folder_str);
+            } else {
+                self.config.browser.custom_startup_folder = Some(folder_str);
+                self.config.browser.startup_folder_mode = StartupFolderMode::CustomFolder;
+                self.apply_config_if_dirty(ctx);
+            }
         }
 
         // Poll OS file/folder drops cleanly via comp-egui-kit::drop_target
@@ -1728,84 +1734,95 @@ impl eframe::App for BrowserEguiApp {
 
             if self.rename_modal_open {
                 let mut open = self.rename_modal_open;
-                let mut confirm = false;
-                let mut cancel = false;
-                modal_dialog(&ctx, "Rename Entry", 340.0, &mut open, |ui| {
-                    ui.label("New file or folder name:");
-                    ui.add_space(4.0);
-                    let r =
-                        ui.add(TextEdit::singleline(&mut self.rename_input).desired_width(300.0));
-                    if self.rename_focus_next {
-                        r.request_focus();
-                        self.rename_focus_next = false;
-                    }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        confirm = true;
-                    }
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if button(
-                            ui,
-                            "Rename",
-                            Some(Icon::Check),
-                            ButtonVariant::Primary,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            confirm = true;
+                let mut enter_confirm = false;
+                let footer = DialogFooterSpec::custom(
+                    Vec::new(),
+                    vec![
+                        DialogFooterButton::new(DialogAction::Ok, "Rename", ButtonVariant::Primary)
+                            .with_icon(Some(Icon::Check)),
+                        DialogFooterButton::new(
+                            DialogAction::Cancel,
+                            "Cancel",
+                            ButtonVariant::Secondary,
+                        ),
+                    ],
+                );
+                let out = modal_dialog_with_footer(
+                    &ctx,
+                    "Rename Entry",
+                    340.0,
+                    &mut open,
+                    &footer,
+                    |ui| {
+                        ui.label("New file or folder name:");
+                        ui.add_space(4.0);
+                        let r = ui
+                            .add(TextEdit::singleline(&mut self.rename_input).desired_width(300.0));
+                        if self.rename_focus_next {
+                            r.request_focus();
+                            self.rename_focus_next = false;
                         }
-                        if button(ui, "Cancel", None, ButtonVariant::Ghost, true).clicked() {
-                            cancel = true;
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            enter_confirm = true;
                         }
-                    });
-                });
-                if confirm && !self.rename_input.trim().is_empty() {
+                    },
+                );
+                let act = out.as_ref().and_then(|o| o.action);
+                if (enter_confirm || act == Some(DialogAction::Ok))
+                    && !self.rename_input.trim().is_empty()
+                {
                     intents.push(BrowserUiIntent::Domain(BrowserCommand::RenamePath {
                         path: self.rename_target_path.clone(),
                         new_name: self.rename_input.trim().to_owned(),
                     }));
                     self.rename_modal_open = false;
-                } else if cancel || !open {
+                } else if act == Some(DialogAction::Cancel) || !open {
                     self.rename_modal_open = false;
                 }
             }
 
             if self.new_folder_modal_open {
                 let mut open = self.new_folder_modal_open;
-                let mut create = false;
-                let mut cancel = false;
-                modal_dialog(&ctx, "Create New Folder", 340.0, &mut open, |ui| {
-                    ui.label("Folder name:");
-                    ui.add_space(4.0);
-                    let r = ui
-                        .add(TextEdit::singleline(&mut self.new_folder_input).desired_width(300.0));
-                    if self.new_folder_focus_next {
-                        r.request_focus();
-                        self.new_folder_focus_next = false;
-                    }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        create = true;
-                    }
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if button(
-                            ui,
+                let mut enter_create = false;
+                let footer = DialogFooterSpec::custom(
+                    Vec::new(),
+                    vec![
+                        DialogFooterButton::new(
+                            DialogAction::Ok,
                             "Create Folder",
-                            Some(Icon::FolderPlus),
                             ButtonVariant::Primary,
-                            true,
                         )
-                        .clicked()
-                        {
-                            create = true;
+                        .with_icon(Some(Icon::FolderPlus)),
+                        DialogFooterButton::new(
+                            DialogAction::Cancel,
+                            "Cancel",
+                            ButtonVariant::Secondary,
+                        ),
+                    ],
+                );
+                let out = modal_dialog_with_footer(
+                    &ctx,
+                    "Create New Folder",
+                    340.0,
+                    &mut open,
+                    &footer,
+                    |ui| {
+                        ui.label("Folder name:");
+                        ui.add_space(4.0);
+                        let r = ui.add(
+                            TextEdit::singleline(&mut self.new_folder_input).desired_width(300.0),
+                        );
+                        if self.new_folder_focus_next {
+                            r.request_focus();
+                            self.new_folder_focus_next = false;
                         }
-                        if button(ui, "Cancel", None, ButtonVariant::Ghost, true).clicked() {
-                            cancel = true;
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            enter_create = true;
                         }
-                    });
-                });
-                if create
+                    },
+                );
+                let act = out.as_ref().and_then(|o| o.action);
+                if (enter_create || act == Some(DialogAction::Ok))
                     && !self.new_folder_input.trim().is_empty()
                     && let Some(parent) = &state.current_folder
                 {
@@ -1814,7 +1831,7 @@ impl eframe::App for BrowserEguiApp {
                         name: self.new_folder_input.trim().to_owned(),
                     }));
                     self.new_folder_modal_open = false;
-                } else if cancel || !open {
+                } else if act == Some(DialogAction::Cancel) || !open {
                     self.new_folder_modal_open = false;
                 }
             }
@@ -1852,26 +1869,36 @@ impl eframe::App for BrowserEguiApp {
 
             if self.shortcuts_modal_open {
                 let mut open = self.shortcuts_modal_open;
-                modal_dialog(&ctx, "Keyboard Shortcuts", 380.0, &mut open, |ui| {
-                    for (k, desc) in [
-                        ("Ctrl+O", "Open Folder"),
-                        ("Ctrl+L", "Edit Path Bar"),
-                        ("Ctrl+F", "Filter Bar (Substring / Regex)"),
-                        ("Ctrl+G", "Locate Selected Item"),
-                        ("Ctrl+H", "Toggle Hidden Files"),
-                        ("F5", "Refresh Directory"),
-                        ("F2", "Rename Selected Item"),
-                        ("Ctrl+Shift+N", "Create New Folder"),
-                        ("Del / Shift+Del", "Move to Trash / Delete Forever"),
-                        ("Ctrl+C / Ctrl+V", "Copy / Paste Files"),
-                        ("Enter", "Open Folder / View Image in Viewer"),
-                        ("Backspace / Alt+Up", "Parent Folder"),
-                        ("F11", "Toggle Fullscreen"),
-                        ("Ctrl+,", "Open Settings"),
-                    ] {
-                        comp_egui_kit::key_value_row(ui, k, desc);
-                    }
-                });
+                let out = modal_dialog_with_footer(
+                    &ctx,
+                    "Keyboard Shortcuts",
+                    380.0,
+                    &mut open,
+                    &DialogFooterSpec::close_only("Close"),
+                    |ui| {
+                        for (k, desc) in [
+                            ("Ctrl+O", "Open Folder"),
+                            ("Ctrl+L", "Edit Path Bar"),
+                            ("Ctrl+F", "Filter Bar (Substring / Regex)"),
+                            ("Ctrl+G", "Locate Selected Item"),
+                            ("Ctrl+H", "Toggle Hidden Files"),
+                            ("F5", "Refresh Directory"),
+                            ("F2", "Rename Selected Item"),
+                            ("Ctrl+Shift+N", "Create New Folder"),
+                            ("Del / Shift+Del", "Move to Trash / Delete Forever"),
+                            ("Ctrl+C / Ctrl+V", "Copy / Paste Files"),
+                            ("Enter", "Open Folder / View Image in Viewer"),
+                            ("Backspace / Alt+Up", "Parent Folder"),
+                            ("F11", "Toggle Fullscreen"),
+                            ("Ctrl+,", "Open Settings"),
+                        ] {
+                            comp_egui_kit::key_value_row(ui, k, desc);
+                        }
+                    },
+                );
+                if out.as_ref().and_then(|o| o.action).is_some() {
+                    open = false;
+                }
                 self.shortcuts_modal_open = open;
             }
         }

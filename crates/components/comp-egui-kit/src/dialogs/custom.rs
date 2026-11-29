@@ -11,6 +11,189 @@ use crate::icons::{Icon, paint_icon};
 use crate::theme::{DesignTokens, active_palette};
 use crate::widgets::{ButtonVariant, SegmentOption, button, segmented_control_sized};
 
+/// Semantic button action inside [`dialog_footer`], [`modal_dialog_with_footer`], and [`settings_dialog`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DialogAction {
+    RestoreDefault,
+    Ok,
+    Cancel,
+    Apply,
+    Extra(u8),
+}
+
+/// Single footer button descriptor for [`DialogFooterSpec`].
+#[derive(Debug, Clone, Copy)]
+pub struct DialogFooterButton<'a> {
+    pub action: DialogAction,
+    pub label: &'a str,
+    pub icon: Option<Icon>,
+    pub variant: ButtonVariant,
+    pub enabled: bool,
+}
+
+impl<'a> DialogFooterButton<'a> {
+    pub const fn new(action: DialogAction, label: &'a str, variant: ButtonVariant) -> Self {
+        Self {
+            action,
+            label,
+            icon: None,
+            variant,
+            enabled: true,
+        }
+    }
+
+    pub const fn with_icon(mut self, icon: Option<Icon>) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+/// Flexible two-sided dialog footer configuration (`[left...] ------- [right...]`).
+///
+/// Use [`DialogFooterSpec::restore_ok_cancel_apply`] (also [`Default::default`]) for Settings and
+/// similar configuration dialogs, or customize per dialog kind via [`DialogFooterSpec::ok_cancel`],
+/// [`DialogFooterSpec::close_only`], or [`DialogFooterSpec::custom`].
+#[derive(Debug, Clone)]
+pub struct DialogFooterSpec<'a> {
+    /// Left-aligned button(s), e.g. `Restore Default`.
+    pub left_buttons: Vec<DialogFooterButton<'a>>,
+    /// Right-aligned buttons listed in visual left-to-right order, e.g. `[OK, Cancel, Apply]`.
+    pub right_buttons: Vec<DialogFooterButton<'a>>,
+}
+
+impl<'a> DialogFooterSpec<'a> {
+    /// Standard configuration dialog footer: `Restore Default` on the left, `OK | Cancel | Apply` on the right.
+    pub fn restore_ok_cancel_apply(apply_enabled: bool) -> Self {
+        Self {
+            left_buttons: vec![DialogFooterButton::new(
+                DialogAction::RestoreDefault,
+                "Restore Default",
+                ButtonVariant::Secondary,
+            )],
+            right_buttons: vec![
+                DialogFooterButton::new(DialogAction::Ok, "OK", ButtonVariant::Primary),
+                DialogFooterButton::new(DialogAction::Cancel, "Cancel", ButtonVariant::Secondary),
+                DialogFooterButton::new(DialogAction::Apply, "Apply", ButtonVariant::Secondary)
+                    .with_enabled(apply_enabled),
+            ],
+        }
+    }
+
+    /// Standard two-button confirmation / action dialog footer: `[ok_label] | [cancel_label]` on the right.
+    pub fn ok_cancel(ok_label: &'a str, cancel_label: &'a str) -> Self {
+        Self {
+            left_buttons: Vec::new(),
+            right_buttons: vec![
+                DialogFooterButton::new(DialogAction::Ok, ok_label, ButtonVariant::Primary),
+                DialogFooterButton::new(
+                    DialogAction::Cancel,
+                    cancel_label,
+                    ButtonVariant::Secondary,
+                ),
+            ],
+        }
+    }
+
+    /// Single-button informational modal footer on the right.
+    pub fn close_only(label: &'a str) -> Self {
+        Self {
+            left_buttons: Vec::new(),
+            right_buttons: vec![DialogFooterButton::new(
+                DialogAction::Ok,
+                label,
+                ButtonVariant::Primary,
+            )],
+        }
+    }
+
+    /// Fully custom left/right button lists for specialized dialogs.
+    pub fn custom(
+        left_buttons: Vec<DialogFooterButton<'a>>,
+        right_buttons: Vec<DialogFooterButton<'a>>,
+    ) -> Self {
+        Self {
+            left_buttons,
+            right_buttons,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.left_buttons.is_empty() && self.right_buttons.is_empty()
+    }
+}
+
+impl Default for DialogFooterSpec<'_> {
+    fn default() -> Self {
+        Self::restore_ok_cancel_apply(true)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DialogFooterOutcome {
+    pub clicked: Option<DialogAction>,
+    pub button_rects: Vec<(DialogAction, Rect)>,
+}
+
+/// Render a horizontal divider and flexible two-sided dialog button bar (`left ------- right`).
+/// Right-side buttons are rendered in `spec.right_buttons` left-to-right visual order.
+pub fn dialog_footer(
+    ui: &mut Ui,
+    inner_w: f32,
+    spec: &DialogFooterSpec<'_>,
+) -> DialogFooterOutcome {
+    let mut out = DialogFooterOutcome::default();
+    if spec.is_empty() {
+        return out;
+    }
+
+    let pal = active_palette(ui.ctx());
+    let w = inner_w.max(200.0);
+    ui.add_space(10.0);
+    let (bot_sep_r, _) = ui.allocate_exact_size(Vec2::new(w, 1.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(bot_sep_r.left(), bot_sep_r.center().y),
+            Pos2::new(bot_sep_r.right(), bot_sep_r.center().y),
+        ],
+        Stroke::new(1.0, pal.border),
+    );
+    ui.add_space(8.0);
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(w, DesignTokens::CONTROL_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for btn in &spec.left_buttons {
+                let r = button(ui, btn.label, btn.icon, btn.variant, btn.enabled);
+                out.button_rects.push((btn.action, r.rect));
+                if btn.enabled && r.clicked() {
+                    out.clicked = Some(btn.action);
+                }
+            }
+            if !spec.right_buttons.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    // Iterate reversed in right_to_left so `right_buttons` displays left-to-right.
+                    for btn in spec.right_buttons.iter().rev() {
+                        let r = button(ui, btn.label, btn.icon, btn.variant, btn.enabled);
+                        out.button_rects.push((btn.action, r.rect));
+                        if btn.enabled && r.clicked() {
+                            out.clicked = Some(btn.action);
+                        }
+                    }
+                });
+            }
+        },
+    );
+    out
+}
+
 #[derive(Clone, Debug, Default)]
 struct DialogLayoutState {
     prev_rect: Option<Rect>,
@@ -326,19 +509,96 @@ pub fn modal_dialog<R>(
     )
 }
 
+/// Outcome returned by [`modal_dialog_with_footer`] when the dialog is open.
+#[derive(Debug, Clone)]
+pub struct ModalFooterOutcome<R> {
+    pub body: R,
+    pub action: Option<DialogAction>,
+    pub button_rects: Vec<(DialogAction, Rect)>,
+}
+
+/// Render a movable, resizable blocking in-app modal dialog with dimmed backdrop scrim,
+/// scrollable body, and a configurable [`DialogFooterSpec`] button bar anchored at the bottom.
+pub fn modal_dialog_with_footer<R>(
+    ctx: &Context,
+    title: &str,
+    default_width: f32,
+    open: &mut bool,
+    footer: &DialogFooterSpec<'_>,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<ModalFooterOutcome<R>> {
+    if !*open {
+        return None;
+    }
+
+    paint_modal_backdrop(ctx, title);
+    let rect = ctx.content_rect();
+    let pal = active_palette(ctx);
+    let frame = Frame::NONE
+        .fill(pal.bg_surface)
+        .inner_margin(Margin::same(16))
+        .corner_radius(CornerRadius::same(DesignTokens::RADIUS_MD))
+        .stroke(Stroke::new(1.0, pal.border_strong));
+
+    let win_id = Id::unique(("photon_custom_modal_win", title));
+    let footer_reserved_h = if footer.is_empty() {
+        0.0
+    } else {
+        10.0 + 1.0 + 8.0 + DesignTokens::CONTROL_HEIGHT + 4.0
+    };
+    let max_body_h = (rect.height() - 96.0 - footer_reserved_h).max(48.0);
+    show_managed_dialog_window(
+        ctx,
+        ManagedDialogSpec {
+            win_id,
+            title,
+            default_width,
+            fixed_height: None,
+            min_size: Vec2::new(260.0, 110.0),
+            active_tab_key: None,
+            center_on_open: true,
+            frame,
+        },
+        open,
+        |ui| {
+            let inner_w = ui.available_width().max(200.0);
+            let cap = (ui.available_height() - footer_reserved_h)
+                .max(48.0)
+                .min(max_body_h);
+            let body = ScrollArea::vertical()
+                .id_salt(("photon_modal_body_scroll", title))
+                .auto_shrink([true, true])
+                .min_scrolled_height(cap.min(36.0))
+                .max_height(cap)
+                .show(ui, |ui| add_contents(ui))
+                .inner;
+            let foot = dialog_footer(ui, inner_w, footer);
+            ModalFooterOutcome {
+                body,
+                action: foot.clicked,
+                button_rects: foot.button_rects,
+            }
+        },
+    )
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SettingsDialogResponse {
     pub is_open: bool,
-    pub reset_clicked: bool,
-    pub close_clicked: bool,
+    pub action: Option<DialogAction>,
+    pub restore_default_clicked: bool,
+    pub ok_clicked: bool,
+    pub cancel_clicked: bool,
+    pub apply_clicked: bool,
     pub tab_rects: Vec<Rect>,
+    pub footer_button_rects: Vec<(DialogAction, Rect)>,
 }
 
-/// Reusable movable & resizable tabbed modal Settings dialog shell:
-/// - Drag title bar to reposition, drag edges/corners to resize
-/// - Automatically shrinks/adapts dialog bounds to each tab's intrinsic content
-/// - Tab transitions shrink upward when height is in surplus, expand both ways vertically when
-///   height is needed, and expand/shrink symmetrically horizontally around the horizontal center.
+/// Reusable movable & resizable tabbed modal Settings / configuration dialog shell:
+/// - Drag title bar to reposition, resize strictly from bottom-right grip
+/// - Tab switching preserves dialog bounds without expand/shrink animations
+/// - Configurable two-sided footer (`Restore Default ------- OK | Cancel | Apply` by default)
+///   handling staged `Apply` (keep open), `OK` (commit & close), `Cancel`/`Esc`/`X` (discard & close).
 #[allow(clippy::too_many_arguments)]
 pub fn settings_dialog(
     ctx: &Context,
@@ -347,8 +607,7 @@ pub fn settings_dialog(
     tabs: &[(&str, &str)],
     active_tab: &mut usize,
     open: &mut bool,
-    reset_label: Option<&str>,
-    close_label: &str,
+    footer: &DialogFooterSpec<'_>,
     add_tab_body: impl FnOnce(&mut Ui, usize),
 ) -> SettingsDialogResponse {
     let win_id = Id::unique(("photon_custom_modal_win", title));
@@ -360,12 +619,17 @@ pub fn settings_dialog(
         return SettingsDialogResponse::default();
     }
 
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         *open = false;
         ctx.data_mut(|d| {
             d.insert_temp(state_id, DialogLayoutState::default());
         });
-        return SettingsDialogResponse::default();
+        return SettingsDialogResponse {
+            is_open: false,
+            action: Some(DialogAction::Cancel),
+            cancel_clicked: true,
+            ..SettingsDialogResponse::default()
+        };
     }
 
     paint_modal_backdrop(ctx, title);
@@ -378,8 +642,7 @@ pub fn settings_dialog(
         .corner_radius(CornerRadius::same(DesignTokens::RADIUS_MD))
         .stroke(Stroke::new(1.0, pal.border_strong));
 
-    let mut reset_clicked = false;
-    let mut close_clicked = false;
+    let mut footer_outcome = DialogFooterOutcome::default();
     let mut tab_rects = Vec::with_capacity(tabs.len());
     let cur_tab = if tabs.is_empty() {
         0
@@ -388,7 +651,11 @@ pub fn settings_dialog(
     };
     let mut next_tab = cur_tab;
     let fixed_dlg_h = (rect.height() - 64.0).clamp(180.0, 520.0);
-    let footer_reserved_h = 10.0 + 1.0 + 8.0 + DesignTokens::CONTROL_HEIGHT + 4.0;
+    let footer_reserved_h = if footer.is_empty() {
+        0.0
+    } else {
+        10.0 + 1.0 + 8.0 + DesignTokens::CONTROL_HEIGHT + 4.0
+    };
 
     show_managed_dialog_window(
         ctx,
@@ -446,32 +713,7 @@ pub fn settings_dialog(
                     add_tab_body(ui, cur_tab);
                 });
 
-            ui.add_space(10.0);
-            let (bot_sep_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 1.0), Sense::hover());
-            ui.painter().line_segment(
-                [
-                    Pos2::new(bot_sep_r.left(), bot_sep_r.center().y),
-                    Pos2::new(bot_sep_r.right(), bot_sep_r.center().y),
-                ],
-                Stroke::new(1.0, pal.border),
-            );
-            ui.add_space(8.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(inner_w, DesignTokens::CONTROL_HEIGHT),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    if let Some(rl) = reset_label
-                        && button(ui, rl, None, ButtonVariant::Secondary, true).clicked()
-                    {
-                        reset_clicked = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if button(ui, close_label, None, ButtonVariant::Primary, true).clicked() {
-                            close_clicked = true;
-                        }
-                    });
-                },
-            );
+            footer_outcome = dialog_footer(ui, inner_w, footer);
         },
     );
 
@@ -479,15 +721,52 @@ pub fn settings_dialog(
     if next_tab != cur_tab {
         ctx.request_repaint();
     }
-    if close_clicked {
-        *open = false;
+
+    let mut action = footer_outcome.clicked;
+    let mut restore_default_clicked = false;
+    let mut ok_clicked = false;
+    let mut cancel_clicked = false;
+    let mut apply_clicked = false;
+
+    if !*open {
+        // Closed via Window title-bar `X` button -> treat as Cancel.
+        cancel_clicked = true;
+        action.get_or_insert(DialogAction::Cancel);
+    } else if let Some(act) = footer_outcome.clicked {
+        match act {
+            DialogAction::RestoreDefault => {
+                restore_default_clicked = true;
+            }
+            DialogAction::Apply => {
+                apply_clicked = true;
+            }
+            DialogAction::Ok => {
+                ok_clicked = true;
+                *open = false;
+            }
+            DialogAction::Cancel => {
+                cancel_clicked = true;
+                *open = false;
+            }
+            DialogAction::Extra(_) => {}
+        }
+    }
+
+    if !*open {
+        ctx.data_mut(|d| {
+            d.insert_temp(state_id, DialogLayoutState::default());
+        });
     }
 
     SettingsDialogResponse {
         is_open: *open,
-        reset_clicked,
-        close_clicked,
+        action,
+        restore_default_clicked,
+        ok_clicked,
+        cancel_clicked,
+        apply_clicked,
         tab_rects,
+        footer_button_rects: footer_outcome.button_rects,
     }
 }
 
@@ -501,19 +780,16 @@ pub fn confirm_dialog(
     cancel_label: &str,
     open: &mut bool,
 ) -> Option<bool> {
-    let mut choice = None;
-    modal_dialog(ctx, title, 360.0, open, |ui| {
+    let footer = DialogFooterSpec::ok_cancel(confirm_label, cancel_label);
+    let out = modal_dialog_with_footer(ctx, title, 360.0, open, &footer, |ui| {
         ui.label(message);
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if button(ui, cancel_label, None, ButtonVariant::Secondary, true).clicked() {
-                choice = Some(false);
-            }
-            if button(ui, confirm_label, None, ButtonVariant::Primary, true).clicked() {
-                choice = Some(true);
-            }
-        });
-    });
+    })?;
+    let choice = match out.action {
+        Some(DialogAction::Ok) => Some(true),
+        Some(DialogAction::Cancel) => Some(false),
+        _ if !*open => Some(false),
+        _ => None,
+    };
     if choice.is_some() {
         *open = false;
     }
@@ -1069,8 +1345,7 @@ mod tests {
                 &[("appearance", "Appearance"), ("window", "Window")],
                 &mut tab,
                 &mut open_settings,
-                Some("Reset"),
-                "Close",
+                &DialogFooterSpec::restore_ok_cancel_apply(true),
                 |ui, active| {
                     ui.label(format!("Tab {active}"));
                 },
@@ -1391,8 +1666,7 @@ mod tests {
                         &[("a", "Tab A"), ("b", "Tab B")],
                         &mut tab,
                         &mut open,
-                        Some("Reset"),
-                        "Close",
+                        &DialogFooterSpec::restore_ok_cancel_apply(true),
                         |ui, _| {
                             ui.set_min_size(Vec2::new(300.0, 200.0));
                         },
@@ -1447,8 +1721,7 @@ mod tests {
                     &[("a", "Short"), ("b", "Longer Content")],
                     &mut tab,
                     &mut open,
-                    Some("Reset"),
-                    "Close",
+                    &DialogFooterSpec::restore_ok_cancel_apply(true),
                     |ui, t| {
                         ui.set_min_size(Vec2::new(300.0, if t == 0 { 120.0 } else { 420.0 }));
                     },
@@ -1470,8 +1743,7 @@ mod tests {
                 &[("a", "Short"), ("b", "Longer Content")],
                 &mut tab,
                 &mut open,
-                Some("Reset"),
-                "Close",
+                &DialogFooterSpec::restore_ok_cancel_apply(true),
                 |ui, t| {
                     ui.set_min_size(Vec2::new(300.0, if t == 0 { 120.0 } else { 420.0 }));
                 },
@@ -1508,8 +1780,7 @@ mod tests {
                         &[("a", "General"), ("b", "Cache")],
                         &mut tab,
                         &mut open,
-                        Some("Reset"),
-                        "Close",
+                        &DialogFooterSpec::restore_ok_cancel_apply(true),
                         |ui, _| {
                             ui.set_min_size(Vec2::new(340.0, 500.0));
                         },
@@ -1528,5 +1799,141 @@ mod tests {
             last_rect.top() >= 4.0 && last_rect.bottom() <= tiny_vp.height() - 4.0,
             "tiny viewport must keep titlebar & footer inside viewport bounds, got {last_rect:?}"
         );
+    }
+
+    #[test]
+    fn settings_dialog_footer_order_and_apply_ok_cancel_semantics() {
+        let ctx = Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 540.0));
+        let mut open = true;
+        let mut tab = 0usize;
+        let footer = DialogFooterSpec::restore_ok_cancel_apply(true);
+        let mut resp = SettingsDialogResponse::default();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(vp),
+                    ..Default::default()
+                },
+                |ui| {
+                    resp = settings_dialog(
+                        ui.ctx(),
+                        "FooterOrderSettings",
+                        500.0,
+                        &[("a", "General")],
+                        &mut tab,
+                        &mut open,
+                        &footer,
+                        |ui, _| {
+                            ui.label("Option");
+                        },
+                    );
+                },
+            );
+            out.textures_delta.clear();
+        }
+        let find_rect = |act: DialogAction| {
+            resp.footer_button_rects
+                .iter()
+                .find(|(a, _)| *a == act)
+                .map(|(_, r)| *r)
+                .expect("footer button rect missing")
+        };
+        let r_restore = find_rect(DialogAction::RestoreDefault);
+        let r_ok = find_rect(DialogAction::Ok);
+        let r_cancel = find_rect(DialogAction::Cancel);
+        let r_apply = find_rect(DialogAction::Apply);
+        assert!(r_restore.right() < r_ok.left());
+        assert!(r_ok.right() < r_cancel.left());
+        assert!(r_cancel.right() < r_apply.left());
+
+        let click_at =
+            |pos: Pos2, tab_idx: &mut usize, open_flag: &mut bool| -> SettingsDialogResponse {
+                let mut out_resp = SettingsDialogResponse::default();
+                let mut out1 = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(vp),
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        out_resp = settings_dialog(
+                            ui.ctx(),
+                            "FooterOrderSettings",
+                            500.0,
+                            &[("a", "General")],
+                            tab_idx,
+                            open_flag,
+                            &footer,
+                            |ui, _| {
+                                ui.label("Option");
+                            },
+                        );
+                    },
+                );
+                out1.textures_delta.clear();
+                out_resp
+            };
+
+        let restore_click = click_at(r_restore.center(), &mut tab, &mut open);
+        assert!(restore_click.restore_default_clicked);
+        assert!(open);
+
+        let apply_click = click_at(r_apply.center(), &mut tab, &mut open);
+        assert!(apply_click.apply_clicked);
+        assert!(open, "Apply must keep Settings dialog open");
+
+        let ok_click = click_at(r_ok.center(), &mut tab, &mut open);
+        assert!(ok_click.ok_clicked);
+        assert!(!open, "OK must close Settings dialog");
+
+        open = true;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(vp),
+                    ..Default::default()
+                },
+                |ui| {
+                    resp = settings_dialog(
+                        ui.ctx(),
+                        "FooterOrderSettings",
+                        500.0,
+                        &[("a", "General")],
+                        &mut tab,
+                        &mut open,
+                        &footer,
+                        |ui, _| {
+                            ui.label("Option");
+                        },
+                    );
+                },
+            );
+            out.textures_delta.clear();
+        }
+        let r_cancel2 = resp
+            .footer_button_rects
+            .iter()
+            .find(|(a, _)| *a == DialogAction::Cancel)
+            .map(|(_, r)| *r)
+            .unwrap();
+        let cancel_click = click_at(r_cancel2.center(), &mut tab, &mut open);
+        assert!(cancel_click.cancel_clicked);
+        assert!(!open, "Cancel must close Settings dialog");
     }
 }

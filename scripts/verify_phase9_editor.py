@@ -507,6 +507,34 @@ def run_gui_e2e_and_screenshots(tmp: Path, png_4k: Path, patch_png: Path) -> dic
         rc, sh1 = ctl(sb, "gui", ["debug", "screenshot", "--output", str(shot_ws)])
         assert rc == 0 and shot_ws.is_file(), sh1
 
+        # Verify Editor Settings modal uses Restore Default ------- OK | Cancel | Apply
+        assert ctl(sb, "gui", ["debug", "ui-action", "--target", "btn-appearance-settings", "--action", "click"])[0] == 0
+        time.sleep(0.18)
+        assert ctl(sb, "gui", ["debug", "ui-action", "--target", "open-settings", "--action", "click"])[0] == 0
+        time.sleep(0.25)
+        rc_ed_s, tree_ed_s = ctl(sb, "gui", ["debug", "ui-tree"])
+        assert rc_ed_s == 0, tree_ed_s
+        ed_by_id = {n["id"]: n for n in tree_ed_s.get("nodes", [])}
+        assert "settings-dialog" in ed_by_id, f"missing Editor settings-dialog: {sorted(ed_by_id)}"
+        for bid in (
+            "settings-btn-restore-default",
+            "settings-btn-ok",
+            "settings-btn-cancel",
+            "settings-btn-apply",
+        ):
+            assert bid in ed_by_id, f"missing Editor Settings button {bid}: {sorted(ed_by_id)}"
+        assert (
+            ed_by_id["settings-btn-restore-default"]["bounds"]["x"]
+            < ed_by_id["settings-btn-ok"]["bounds"]["x"]
+            < ed_by_id["settings-btn-cancel"]["bounds"]["x"]
+            < ed_by_id["settings-btn-apply"]["bounds"]["x"]
+        )
+        assert ed_by_id["settings-btn-apply"]["enabled"] is False
+        assert ctl(sb, "gui", ["debug", "ui-action", "--target", "settings-btn-cancel", "--action", "click"])[0] == 0
+        time.sleep(0.18)
+        _, tree_ed_closed = ctl(sb, "gui", ["debug", "ui-tree"])
+        assert "settings-dialog" not in {n["id"] for n in tree_ed_closed.get("nodes", [])}
+
         # Wait stable idle, verify idle_gpu_uploads == 0
         time.sleep(0.35)
         diag_idle1 = get_diag(sb, "gui")

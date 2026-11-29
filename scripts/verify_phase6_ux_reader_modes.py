@@ -283,10 +283,30 @@ def main() -> None:
         time.sleep(0.28)
         rc, tree_dlg = ctl(sb, "p6", ["debug", "ui-tree"])
         assert rc == 0
-        dlg_ids = {n["id"] for n in tree_dlg["nodes"]}
-        assert "settings-dialog" in dlg_ids
+        dlg_by_id = {n["id"]: n for n in tree_dlg["nodes"]}
+        assert "settings-dialog" in dlg_by_id
+        for bid in (
+            "settings-btn-restore-default",
+            "settings-btn-ok",
+            "settings-btn-cancel",
+            "settings-btn-apply",
+        ):
+            assert bid in dlg_by_id, f"missing Settings footer button {bid} in {sorted(dlg_by_id)}"
+        assert (
+            dlg_by_id["settings-btn-restore-default"]["bounds"]["x"]
+            < dlg_by_id["settings-btn-ok"]["bounds"]["x"]
+            < dlg_by_id["settings-btn-cancel"]["bounds"]["x"]
+            < dlg_by_id["settings-btn-apply"]["bounds"]["x"]
+        ), f"unexpected Settings footer order: {dlg_by_id}"
+        assert dlg_by_id["settings-btn-apply"]["enabled"] is False, "Apply must start disabled when clean"
         shot_dlg = ARTIFACTS_DIR / "verified_phase6_settings_dialog.png"
         assert ctl(sb, "p6", ["debug", "screenshot", "--output", str(shot_dlg)])[0] == 0
+
+        # Cancel closes Settings cleanly
+        assert ctl(sb, "p6", ["debug", "action", "--target-id", "settings-btn-cancel", "--action", "click"])[0] == 0
+        time.sleep(0.18)
+        _, tree_after_cancel = ctl(sb, "p6", ["debug", "ui-tree"])
+        assert "settings-dialog" not in {n["id"] for n in tree_after_cancel["nodes"]}
 
         assert ctl(sb, "p6", ["quit"])[0] == 0
         proc.wait(timeout=5)
