@@ -60,8 +60,8 @@ pub fn compute_startup_window_fit(input: StartupWindowFitInput) -> StartupWindow
     let img_w_pt = (input.image_size_px[0].max(1) as f32) / ppp;
     let img_h_pt = (input.image_size_px[1].max(1) as f32) / ppp;
 
-    let min_win_w = input.min_window_pt[0].max(480.0);
-    let min_win_h = input.min_window_pt[1].max(360.0);
+    let min_win_w = input.min_window_pt[0].max(240.0);
+    let min_win_h = input.min_window_pt[1].max(180.0);
     let chrome_w = input.chrome_size_pt[0].max(0.0);
     let chrome_h = input.chrome_size_pt[1].max(0.0);
 
@@ -695,6 +695,28 @@ mod tests {
         });
         assert_eq!(tiny.target_window_pt, [660.0, 440.0]);
         assert!((tiny.image_fit_scale - 1.0).abs() < 1e-5);
+
+        // Portrait and small images honor caller-configured min window bounds (e.g. 380x300 / 460x360)
+        // instead of forcing a hidden 480px floor that leaves wide horizontal side gutters.
+        let portrait = compute_startup_window_fit(StartupWindowFitInput {
+            image_size_px: [800, 1600],
+            monitor_size_pt: [1920.0, 1080.0],
+            pixels_per_point: 1.0,
+            chrome_size_pt: [0.0, 64.0],
+            max_screen_fraction: 0.85,
+            min_window_pt: [380.0, 300.0],
+        });
+        assert_eq!(portrait.target_window_pt, [427.0, 918.0]);
+
+        let small = compute_startup_window_fit(StartupWindowFitInput {
+            image_size_px: [460, 320],
+            monitor_size_pt: [1920.0, 1080.0],
+            pixels_per_point: 1.0,
+            chrome_size_pt: [0.0, 64.0],
+            max_screen_fraction: 0.85,
+            min_window_pt: [460.0, 360.0],
+        });
+        assert_eq!(small.target_window_pt, [460.0, 384.0]);
     }
 
     #[test]
