@@ -191,6 +191,17 @@ impl PaletteTokens {
             Theme::Light => Self::LIGHT,
         }
     }
+
+    /// Root framebuffer clear color (`bg_app`) for non-viewport apps whose outer wrappers and
+    /// card gutters stay transparent over the application backdrop.
+    pub fn app_clear_color(visuals: &egui::Visuals) -> [f32; 4] {
+        let p = if visuals.dark_mode {
+            Self::DARK
+        } else {
+            Self::LIGHT
+        };
+        p.bg_app.to_normalized_gamma_f32()
+    }
 }
 
 pub fn active_palette(ctx: &Context) -> PaletteTokens {

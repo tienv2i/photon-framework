@@ -332,9 +332,11 @@ pub enum PanelChrome {
 /// Visual layout model for an outer sidebar dock container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarDockStyle {
-    /// Outer `bg_app` gutter margin around independent panel cards.
+    /// Outer `bg_app` gutter margin around independent panel cards (for viewport overlays like Viewer).
     #[default]
     Card,
+    /// Transparent outer wrapper over an app backdrop (`bg_app`) with `SPACE_SM` card gutters (Manager).
+    CardTransparent,
     /// Edge-to-edge `bg_surface` dock with zero outer margin and an inner hairline canvas divider.
     Seamless,
 }
@@ -529,6 +531,11 @@ pub fn sidebar_container_side_styled(
     let pal = active_palette(ui.ctx());
     let (fill, side_margin, show_sep) = match style {
         SidebarDockStyle::Card => (pal.bg_app, DesignTokens::SPACE_SM as i8, false),
+        SidebarDockStyle::CardTransparent => (
+            egui::Color32::TRANSPARENT,
+            DesignTokens::SPACE_SM as i8,
+            false,
+        ),
         SidebarDockStyle::Seamless => (pal.bg_surface, 0, true),
     };
     let frame = Frame::NONE
@@ -551,7 +558,7 @@ pub fn sidebar_container_side_styled(
         .frame(frame)
         .show_separator_line(show_sep)
         .show(ui, |ui| match style {
-            SidebarDockStyle::Card => {
+            SidebarDockStyle::Card | SidebarDockStyle::CardTransparent => {
                 ScrollArea::vertical()
                     .id_salt(("photon_sidebar_scroll", id_salt))
                     .show(ui, |ui| {
@@ -586,14 +593,14 @@ pub fn sidebar_splitter_styled(ui: &mut Ui, id_salt: &str, style: SidebarDockSty
     let w = ui.available_width().max(40.0);
     let _id = ui.make_persistent_id(("sidebar_splitter", id_salt));
     let band_h = match style {
-        SidebarDockStyle::Card => DesignTokens::SPACE_SM,
+        SidebarDockStyle::Card | SidebarDockStyle::CardTransparent => DesignTokens::SPACE_SM,
         SidebarDockStyle::Seamless => 6.0,
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, band_h), Sense::click_and_drag());
     let active = resp.hovered() || resp.dragged();
     if ui.is_rect_visible(rect) {
         match style {
-            SidebarDockStyle::Card => {
+            SidebarDockStyle::Card | SidebarDockStyle::CardTransparent => {
                 let line_c = if resp.dragged() {
                     pal.accent
                 } else if active {
@@ -2604,6 +2611,78 @@ mod tests {
         assert!(
             collapsed_rect.bottom() <= dock_rect.bottom() + 0.5,
             "expanded spring panel + collapsed sibling must fit within dock without overflow: dock={dock_rect:?}, expanded={expanded_rect:?}, collapsed={collapsed_rect:?}"
+        );
+    }
+
+    #[test]
+    fn card_transparent_dock_preserves_space_sm_gutter_between_panels() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let mut upper_rect = Rect::NOTHING;
+        let mut lower_rect = Rect::NOTHING;
+        let mut c1 = false;
+        let mut c2 = false;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                ..Default::default()
+            },
+            |ui| {
+                sidebar_container_side_styled(
+                    ui,
+                    "test_card_transparent_dock",
+                    SidebarSide::Left,
+                    SidebarDockStyle::CardTransparent,
+                    0.0,
+                    0.0,
+                    240.0,
+                    180.0..=400.0,
+                    |ui| {
+                        upper_rect = sidebar_panel(
+                            ui,
+                            SidebarPanelSpec {
+                                id: "ct_u",
+                                title: "Quick Access",
+                                ..Default::default()
+                            },
+                            &mut c1,
+                            false,
+                            true,
+                            |ui| {
+                                ui.label("Item");
+                            },
+                        )
+                        .response
+                        .rect;
+                        let _ = sidebar_splitter_styled(
+                            ui,
+                            "ct_u__ct_l",
+                            SidebarDockStyle::CardTransparent,
+                        );
+                        lower_rect = sidebar_panel(
+                            ui,
+                            SidebarPanelSpec {
+                                id: "ct_l",
+                                title: "Explorer",
+                                ..Default::default()
+                            },
+                            &mut c2,
+                            true,
+                            false,
+                            |ui| {
+                                ui.label("Folder");
+                            },
+                        )
+                        .response
+                        .rect;
+                    },
+                );
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            lower_rect.top() >= upper_rect.bottom() + DesignTokens::SPACE_SM - 0.1,
+            "CardTransparent must keep >= SPACE_SM gutter: upper={upper_rect:?}, lower={lower_rect:?}"
         );
     }
 }

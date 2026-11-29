@@ -37,7 +37,7 @@
 
 ## 5. Trạng thái Build/Test & Lệnh Kiểm chứng
 
-- **Kiểm chứng gần nhất (`0.1.7-dev`)**: `just check` + `cargo check --locked --workspace --all-targets` **PASS** toàn bộ `13` crates (`8` L1 + `5` L2), `0` workspace/clippy warnings (`comp-egui-kit 37/37`, `comp-egui-viewport 17/17`, `comp-image 9/9`, `comp-dir-scan 5/5`, `comp-open 3/3`, `fw-*` + `fw-ipc --features server 2/2`). `.github/workflows/ci.yml` đã cấu hình cho `ubuntu-24.04` và `windows-latest`.
+- **Kiểm chứng gần nhất (`0.1.7-dev`)**: `just check` + `cargo check --locked --workspace --all-targets` **PASS** toàn bộ `13` crates (`8` L1 + `5` L2), `0` workspace/clippy warnings (`comp-egui-kit 38/38`, `comp-egui-viewport 17/17`, `comp-image 9/9`, `comp-dir-scan 5/5`, `comp-open 3/3`, `fw-*` + `fw-ipc --features server 2/2`). `.github/workflows/ci.yml` đã cấu hình cho `ubuntu-24.04` và `windows-latest`.
 - **Lệnh kiểm chứng bắt buộc cho mọi thay đổi**:
   - `just check`
   - Nếu sửa L1/L2 public API: kiểm chứng tích hợp sang `/home/huynhat/Projects/photon` (`just check` + `verify_*.py` tương ứng).

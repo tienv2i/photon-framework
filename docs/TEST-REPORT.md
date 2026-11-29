@@ -17,7 +17,7 @@
 | `python3 scripts/check_deps.py` | 8 L1 + 5 L2 crates (`0` L3) | **PASS** — L1 `0` GUI/`image`/L2; `fw-protocol`/`fw-storage` `0` `tokio`/`fw-runtime`/`fw-ipc`; L2 `0` L1/L3 |
 | `cargo fmt --all -- --check` | Toàn workspace | **PASS** |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Toàn workspace (`13` crates) | **PASS** (`0` warnings) |
-| `cargo test --workspace` | L1 + L2 unit & integration tests | **PASS** (gồm `comp-egui-kit 37/37`, `comp-egui-viewport 17/17`, `comp-image 9/9`, `comp-dir-scan 5/5`, `comp-open 3/3`, `fw-shell 3/3`, `fw-storage 3/3`, `fw-protocol 2/2`, `fw-automation 2/2`, `fw-runtime 1/1`, `fw-cli 1/1`) |
+| `cargo test --workspace` | L1 + L2 unit & integration tests | **PASS** (gồm `comp-egui-kit 38/38`, `comp-egui-viewport 17/17`, `comp-image 9/9`, `comp-dir-scan 5/5`, `comp-open 3/3`, `fw-shell 3/3`, `fw-storage 3/3`, `fw-protocol 2/2`, `fw-automation 2/2`, `fw-runtime 1/1`, `fw-cli 1/1`) |
 | `cargo test -p fw-ipc --features server` | IPC server + child readiness/shutdown | **PASS** (`2/2` tests: roundtrip/malformed/readiness/quit + multi-app isolation) |
 
 ---
