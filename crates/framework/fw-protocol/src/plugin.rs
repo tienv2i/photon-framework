@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Plugin API version accepted by this framework contract.
@@ -65,7 +66,7 @@ pub const HOOK_IMAGE_ACTION: &str = "viewer.image_action";
 pub const HOOK_IMAGE_REGION_ACTION: &str = "viewer.image_region_action.v1";
 
 /// Plugin hook identifier.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginHook {
     #[default]
@@ -89,7 +90,7 @@ impl std::fmt::Display for PluginHook {
 }
 
 /// Region operation requested by the host.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RegionOperation {
     #[default]
@@ -119,7 +120,7 @@ impl std::fmt::Display for RegionOperation {
 // ---------------------------------------------------------------------------
 
 /// Plugin availability after capability negotiation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PluginAvailability {
     Available,
@@ -133,7 +134,7 @@ impl PluginAvailability {
 }
 
 /// Model execution model declared by a plugin.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginModelRuntime {
     #[default]
@@ -143,7 +144,7 @@ pub enum PluginModelRuntime {
 }
 
 /// Lazy lifecycle policy declared by a plugin.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginRuntime {
     #[serde(default = "default_true")]
     pub lazy_init: bool,
@@ -172,7 +173,7 @@ const fn default_true() -> bool {
 }
 
 /// Declarative parameter kind rendered by the host UI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginParamKind {
     Bool,
@@ -186,7 +187,7 @@ pub enum PluginParamKind {
 }
 
 /// One declarative plugin parameter.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginParamSpec {
     pub key: String,
     pub label: String,
@@ -199,7 +200,7 @@ pub struct PluginParamSpec {
 }
 
 /// `plugin.json` manifest.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginManifest {
     pub id: String,
     pub name: String,
@@ -236,7 +237,7 @@ fn default_api_version() -> String {
 // ---------------------------------------------------------------------------
 
 /// Where a snapshot came from, for diagnostics and result correlation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RegionSnapshotSource {
     pub document_id: String,
     #[serde(default)]
@@ -246,7 +247,7 @@ pub struct RegionSnapshotSource {
 }
 
 /// Normalized raster crop handed to a plugin.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RegionSnapshotDescriptor {
     pub path: PathBuf,
     pub format: String,
@@ -259,7 +260,7 @@ pub struct RegionSnapshotDescriptor {
 }
 
 /// Normalized source coordinates (`0.0..=1.0` of the page).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SourceRect {
     pub x: f32,
     pub y: f32,
@@ -268,7 +269,7 @@ pub struct SourceRect {
 }
 
 /// Canvas/display coordinates in points.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CanvasRect {
     pub x: f32,
     pub y: f32,
@@ -277,7 +278,7 @@ pub struct CanvasRect {
 }
 
 /// Per-page geometry for dual/vertical layouts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RegionPageGeometry {
     pub page_index: usize,
     pub source: SourceRect,
@@ -285,7 +286,7 @@ pub struct RegionPageGeometry {
 }
 
 /// Region geometry passed alongside a snapshot.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RegionGeometry {
     pub source: SourceRect,
     pub display: CanvasRect,
@@ -301,7 +302,7 @@ pub struct RegionGeometry {
 // ---------------------------------------------------------------------------
 
 /// One OCR text block in normalized source coordinates.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OcrBlock {
     pub rect: SourceRect,
     pub text: String,
@@ -316,7 +317,7 @@ const fn default_confidence() -> f32 {
 }
 
 /// One translated segment associated with an OCR block index.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TranslationSegment {
     pub block_index: usize,
     pub source_text: String,
@@ -328,7 +329,7 @@ pub struct TranslationSegment {
 }
 
 /// Complete region job result.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RegionJobResult {
     pub operation: RegionOperation,
     #[serde(default)]
@@ -342,7 +343,7 @@ pub struct RegionJobResult {
 }
 
 /// Progress event emitted by a running plugin.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct JobProgress {
     #[serde(default)]
     pub percent: f32,
@@ -361,7 +362,7 @@ const fn default_schema_version() -> u32 {
 }
 
 /// Host → plugin request.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PluginRequest {
     Run {
@@ -393,7 +394,7 @@ impl PluginRequest {
 }
 
 /// Plugin → host event.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PluginEvent {
     Progress {
