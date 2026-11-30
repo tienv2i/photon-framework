@@ -9,6 +9,7 @@ use fw_storage::{AppIdentity, AppPaths, now_ms, write_json_atomically};
 use serde::{Deserialize, Serialize};
 
 pub mod child;
+pub mod plugin;
 pub use child::{ChildHandle, ChildSpec, MAX_STDIO_FRAME_BYTES, StdioChildPipe};
 
 pub const INSTANCE_SCHEMA_VERSION: u32 = 1;

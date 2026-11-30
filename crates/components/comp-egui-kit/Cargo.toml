@@ -21,6 +21,7 @@ fontique = { workspace = true, optional = true }
 resvg = { workspace = true }
 rfd = { workspace = true, optional = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 usvg = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

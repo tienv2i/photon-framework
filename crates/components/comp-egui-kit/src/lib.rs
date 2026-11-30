@@ -14,6 +14,7 @@ pub mod dpi;
 pub mod drop_target;
 pub mod fonts;
 pub mod icons;
+pub mod plugin_ui;
 pub mod sidebar;
 pub mod theme;
 pub mod widgets;
@@ -40,6 +41,12 @@ pub use fonts::{
     NOTO_SANS_REGULAR_BYTES, builtin_noto_font_definitions, install_builtin_noto,
 };
 pub use icons::{Icon, paint_icon, set_use_svg_icons, use_svg_icons};
+pub use plugin_ui::{
+    PluginAvailabilityBadge, PluginCatalogEntry, PluginCatalogRowOutcome, PluginJobProgress,
+    PluginJobProgressOutcome, PluginParamField, PluginParamKind, PluginResultCardOutcome,
+    PluginResultLine, param_control, param_widget_id, plugin_catalog_row, plugin_job_progress_row,
+    plugin_result_card,
+};
 pub use sidebar::{
     FloatingPanelPlacement, PanelChrome, SidebarDockState, SidebarDockStyle, SidebarPanelOutcome,
     SidebarPanelSpec, SidebarPanelTab, SidebarSide, floating_panel, floating_panel_tabbed,
