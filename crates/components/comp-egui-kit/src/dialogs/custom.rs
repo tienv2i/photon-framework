@@ -237,6 +237,26 @@ pub fn compute_dialog_transition_rect(
     Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
 }
 
+/// Clamp a dialog rect so it always sits fully inside `viewport.shrink(margin)`.
+///
+/// Unlike [`compute_dialog_transition_rect`] this never re-centres and never enforces a minimum
+/// that is larger than the available space — it only shrinks/shifts, which is what a shrinking
+/// window needs.
+fn clamp_dialog_rect(rect: Rect, viewport: Rect, margin_pt: f32) -> Rect {
+    let m = margin_pt.max(0.0);
+    let max_w = (viewport.width() - 2.0 * m).max(1.0);
+    let max_h = (viewport.height() - 2.0 * m).max(1.0);
+    let w = rect.width().min(max_w);
+    let h = rect.height().min(max_h);
+    let min_x = viewport.left() + m;
+    let max_x = (viewport.right() - m - w).max(min_x);
+    let min_y = viewport.top() + m;
+    let max_y = (viewport.bottom() - m - h).max(min_y);
+    let x = rect.left().clamp(min_x, max_x);
+    let y = rect.top().clamp(min_y, max_y);
+    Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
+}
+
 fn paint_modal_backdrop(ctx: &Context, title: &str) {
     let rect = ctx.content_rect();
     // Place the backdrop strictly on `Order::Middle` (and on top of other Middle layers such as
@@ -284,13 +304,15 @@ fn show_managed_dialog_window<R>(
     } = spec;
     let viewport = ctx.content_rect();
     let margin_pt = 8.0;
+    // The dialog frame must never be forced wider/taller than the space between its margins, or
+    // it would paint outside `viewport.shrink(margin_pt)` while the window keeps shrinking.
+    let inner_min = Vec2::new(
+        (viewport.width() - margin_pt * 2.0).max(1.0),
+        (viewport.height() - margin_pt * 2.0).max(1.0),
+    );
     let eff_min_size = Vec2::new(
-        min_size
-            .x
-            .min((viewport.width() - margin_pt * 2.0).max(160.0)),
-        min_size
-            .y
-            .min((viewport.height() - margin_pt * 2.0).max(110.0)),
+        min_size.x.clamp(60.0, 320.0).min(inner_min.x),
+        min_size.y.clamp(40.0, 180.0).min(inner_min.y),
     );
     let max_vp_size = Vec2::new(
         (viewport.width() - margin_pt * 2.0 - frame.inner_margin.sum().x).max(eff_min_size.x),
@@ -300,6 +322,9 @@ fn show_managed_dialog_window<R>(
     let mut dstate: DialogLayoutState = ctx
         .data_mut(|d| d.get_temp::<DialogLayoutState>(state_id))
         .unwrap_or_default();
+    // What the dialog looked like *before* this frame's content ran, so a tab switch can be
+    // re-anchored against the real previous rect instead of scrolling the window.
+    let previous_rect = dstate.prev_rect;
 
     let tab_key = active_tab_key.unwrap_or(0);
     let opening = dstate.prev_rect.is_none();
@@ -314,7 +339,25 @@ fn show_managed_dialog_window<R>(
             )
         });
     } else if active_tab_key.is_some() && dstate.last_tab != Some(tab_key) {
-        // Switching tabs preserves position and outer frame without expand/shrink animations.
+        // Switching tabs must not translate the dialog. `top` and `left` are the anchors the user
+        // perceives when a body grows or shrinks, so pin them and let only the far edges move:
+        // a taller tab extends downward, a shorter tab lifts `bottom`, a wider tab extends right.
+        // Anchor the top-left corner: the dialog may visibly grow or shrink to the right and
+        // downward, but its origin must never jump when the body changes height.
+        if let Some(pos) = dstate.pos.or_else(|| previous_rect.map(|r| r.min)) {
+            dstate.pos = Some(Pos2::new(
+                pos.x.clamp(
+                    viewport.left() + margin_pt,
+                    (viewport.right() - margin_pt - eff_min_size.x)
+                        .max(viewport.left() + margin_pt),
+                ),
+                pos.y.clamp(
+                    viewport.top() + margin_pt,
+                    (viewport.bottom() - margin_pt - eff_min_size.y)
+                        .max(viewport.top() + margin_pt),
+                ),
+            ));
+        }
         dstate.last_tab = Some(tab_key);
     }
 
@@ -445,7 +488,18 @@ fn show_managed_dialog_window<R>(
             dstate.size = Some(Vec2::new(new_w, new_h));
             dstate.manual_resized = true;
         }
-        dstate.prev_rect = Some(actual_rect);
+        // Keep the real frame inside the safe box even when the window shrank after the layout
+        // state was pinned: a dialog that keeps a stale `pos`/`size` would otherwise drift off the
+        // title bar's frame while only the outer window continues to shrink.
+        let safe = clamp_dialog_rect(actual_rect, viewport, margin_pt);
+        if (safe.min - actual_rect.min).length_sq() > 0.01
+            || (safe.size() - actual_rect.size()).length_sq() > 0.01
+        {
+            dstate.pos = Some(safe.min);
+            dstate.size = Some(safe.size());
+            ctx.request_repaint();
+        }
+        dstate.prev_rect = Some(safe);
         ir.inner
     } else {
         None
@@ -486,7 +540,10 @@ pub fn modal_dialog<R>(
     // Auto-sized windows measure their content with an effectively unbounded available width, so
     // any width-filling child would stretch the dialog across the whole viewport. Pin the content
     // width to the requested `default_width` so the auto-size pass only shrinks vertically.
-    let body_w = (default_width - frame.inner_margin.sum().x).max(200.0);
+    // `default_width` is a *wish*: on a small window it must not force the dialog wider than
+    // the viewport, or the frame would paint outside its own margins while the window shrinks.
+    let avail_w = (rect.width() - 16.0 - frame.inner_margin.sum().x).max(120.0);
+    let body_w = (default_width - frame.inner_margin.sum().x).clamp(120.0, avail_w);
     show_managed_dialog_window(
         ctx,
         ManagedDialogSpec {
@@ -554,7 +611,10 @@ pub fn modal_dialog_with_footer<R>(
     let max_body_h = (rect.height() - 96.0 - footer_reserved_h).max(48.0);
     // See `modal_dialog`: pin the content width so the auto-size pass cannot expand the dialog to
     // the full viewport width when the body contains width-filling widgets (grid rows, footers).
-    let body_w = (default_width - frame.inner_margin.sum().x).max(200.0);
+    // `default_width` is a *wish*: on a small window it must not force the dialog wider than
+    // the viewport, or the frame would paint outside its own margins while the window shrinks.
+    let avail_w = (rect.width() - 16.0 - frame.inner_margin.sum().x).max(120.0);
+    let body_w = (default_width - frame.inner_margin.sum().x).clamp(120.0, avail_w);
     show_managed_dialog_window(
         ctx,
         ManagedDialogSpec {
@@ -1325,6 +1385,32 @@ pub fn menubar_row(ui: &mut Ui, items: &[MenubarItemSpec<'_>]) -> MenubarOutcome
 mod tests {
     use super::*;
     use crate::fonts::install_builtin_noto;
+
+    #[test]
+    fn clamp_dialog_rect_keeps_the_frame_inside_a_shrinking_viewport() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+        // A dialog that was laid out for a larger window must shrink and stay inside the margins.
+        let huge = Rect::from_min_size(Pos2::new(-40.0, -60.0), Vec2::new(900.0, 700.0));
+        let clamped = clamp_dialog_rect(huge, viewport, 8.0);
+        assert_eq!(clamped.min, Pos2::new(8.0, 8.0));
+        assert_eq!(clamped.size(), Vec2::new(384.0, 284.0));
+        assert!(viewport.shrink(8.0).contains_rect(clamped));
+
+        // A dialog that is already fine is returned untouched.
+        let fine = Rect::from_min_size(Pos2::new(50.0, 40.0), Vec2::new(200.0, 150.0));
+        assert_eq!(clamp_dialog_rect(fine, viewport, 8.0), fine);
+
+        // Degenerate viewports must not produce negative sizes or NaN.
+        let tiny = Rect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 8.0));
+        let clamped = clamp_dialog_rect(fine, tiny, 8.0);
+        assert!(clamped.width() > 0.0 && clamped.height() > 0.0);
+        assert!(clamped.width() <= 10.0 && clamped.height() <= 8.0);
+
+        // Bottom-right overflow is pulled back inside, not just shrunk in place.
+        let shifted = Rect::from_min_size(Pos2::new(390.0, 290.0), Vec2::new(120.0, 90.0));
+        let clamped = clamp_dialog_rect(shifted, viewport, 8.0);
+        assert!(viewport.shrink(8.0).contains_rect(clamped));
+    }
 
     #[test]
     fn custom_modal_and_popover_render_cleanly_without_window() {

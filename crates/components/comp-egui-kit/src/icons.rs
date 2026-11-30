@@ -98,6 +98,8 @@ pub enum Icon {
     Guides,
     SwapColors,
     Edit,
+    Print,
+    Resize,
 }
 
 impl Icon {
@@ -358,6 +360,12 @@ impl Icon {
             }
             Self::Edit => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>"##
+            }
+            Self::Print => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V3h12v6"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8" rx="1"/></svg>"##
+            }
+            Self::Resize => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 3 3 21"/><path d="M21 3h-6"/><path d="M21 3v6"/><path d="M3 21h6"/><path d="M3 21v-6"/></svg>"##
             }
         }
     }
@@ -1916,6 +1924,35 @@ pub fn paint_icon_painter(painter: &Painter, rect: Rect, icon: Icon, color: Colo
                 Stroke::new((stroke.width * 1.4).max(1.8), color),
             );
         }
+        Icon::Print => {
+            let body = Rect::from_min_max(
+                Pos2::new(r.left() + side * 0.10, c.y - side * 0.14),
+                Pos2::new(r.right() - side * 0.10, c.y + side * 0.12),
+            );
+            painter.rect_stroke(body, 2.0, stroke, egui::StrokeKind::Middle);
+            let top = Rect::from_min_max(
+                Pos2::new(c.x - side * 0.22, r.top() + side * 0.10),
+                Pos2::new(c.x + side * 0.22, body.top()),
+            );
+            painter.line_segment([top.left_bottom(), top.left_top()], stroke);
+            painter.line_segment([top.left_top(), top.right_top()], stroke);
+            painter.line_segment([top.right_top(), top.right_bottom()], stroke);
+            let sheet = Rect::from_min_max(
+                Pos2::new(c.x - side * 0.22, body.bottom()),
+                Pos2::new(c.x + side * 0.22, r.bottom() - side * 0.10),
+            );
+            painter.rect_stroke(sheet, 1.5, stroke, egui::StrokeKind::Middle);
+        }
+        Icon::Resize => {
+            let lo = Pos2::new(r.left() + side * 0.18, r.bottom() - side * 0.18);
+            let hi = Pos2::new(r.right() - side * 0.18, r.top() + side * 0.18);
+            painter.line_segment([lo, hi], stroke);
+            let aw = side * 0.10;
+            painter.line_segment([hi, Pos2::new(hi.x - aw, hi.y + aw * 0.2)], stroke);
+            painter.line_segment([hi, Pos2::new(hi.x - aw * 0.2, hi.y + aw)], stroke);
+            painter.line_segment([lo, Pos2::new(lo.x + aw, lo.y - aw * 0.2)], stroke);
+            painter.line_segment([lo, Pos2::new(lo.x + aw * 0.2, lo.y - aw)], stroke);
+        }
     }
 }
 
@@ -2016,6 +2053,8 @@ mod tests {
             Icon::Guides,
             Icon::SwapColors,
             Icon::Edit,
+            Icon::Print,
+            Icon::Resize,
         ];
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui: &mut Ui| {
             for &ic in &all {

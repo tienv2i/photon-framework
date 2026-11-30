@@ -16,6 +16,8 @@ pub mod fonts;
 pub mod icons;
 pub mod plugin_ui;
 pub mod sidebar;
+pub mod size_binding;
+pub mod size_presets;
 pub mod theme;
 pub mod widgets;
 
@@ -53,6 +55,15 @@ pub use sidebar::{
     sidebar_container, sidebar_container_side, sidebar_container_side_styled, sidebar_panel,
     sidebar_panel_tabbed, sidebar_seamless_splitter, sidebar_splitter, sidebar_splitter_styled,
     sidebar_spring, sidebar_spring_reserving,
+};
+pub use size_binding::{
+    SizeBinding, SizeField, SizeLocks, SizeUnit, format_ratio, parse_ratio, size_summary,
+    width_height_ratio,
+};
+pub use size_presets::{
+    LORA_768, LORA_1024, PIXEL_PRESETS, PRESET_ANCHORS, PRESET_GRID, RATIO_PRESETS, SizePreset,
+    anchor_factor, anchor_for, fit_ratio_to_grid, lora_presets_for, lora_tier, lora_tier_for,
+    pixel_presets_for, snap_down_to_grid, snap_to_grid,
 };
 pub use theme::{
     AntiAliasingMode, DesignTokens, PaletteTokens, ThemeController, ThemeMode, active_palette,

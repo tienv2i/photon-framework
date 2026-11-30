@@ -409,6 +409,26 @@ impl SemanticCollector {
         self.nodes.push(node);
     }
 
+    /// Record a boolean control (checkbox / toggle) without needing a `Response`.
+    pub fn record_checked(
+        &mut self,
+        id: impl Into<String>,
+        role: impl Into<String>,
+        label: impl Into<String>,
+        checked: bool,
+    ) {
+        self.nodes.push(ViewportSemanticNode {
+            id: id.into(),
+            role: role.into(),
+            label: label.into(),
+            rect: None,
+            enabled: true,
+            selected: checked,
+            visible: true,
+            value: Some(checked.to_string()),
+        });
+    }
+
     pub fn record_response(
         &mut self,
         id: impl Into<String>,

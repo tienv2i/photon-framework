@@ -10,6 +10,7 @@
 
 pub mod color_adjust;
 pub mod container;
+pub mod edit;
 pub mod extended;
 pub mod lazy_ffi;
 pub mod orientation;
@@ -30,6 +31,11 @@ use thiserror::Error;
 
 pub use color_adjust::{ColorAdjustLut, ColorAdjustParams};
 pub use container::enumerate_container_entries;
+pub use edit::{
+    EditResample, EditTransform, EditedRgba8, MAX_PDF_EDGE_PX, MAX_RESIZE_EDGE_PX,
+    MIN_EDIT_EDGE_PX, MIN_RESIZE_EDGE_PX, PdfPage, PdfPageLayout, apply_edits,
+    crop_rgba8_normalized, encode_rgba8_pdf, resize_rgba8, resize_rgba8_buffer,
+};
 pub use extended::{PsdLayerData, PsdStackData, decode_psd_stack, decode_psd_stack_bytes};
 pub use orientation::{
     apply_exif_orientation, apply_exif_orientation_rgba, oriented_dimensions,
