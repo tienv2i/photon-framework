@@ -60,12 +60,13 @@ pub use theme::{
 };
 pub use widgets::{
     BannerKind, BreadcrumbOutcome, ButtonVariant, ColorDropdownOutcome, ColorPresetOption,
-    DetailsTableColumn, FilterBarOutcome, ListRowSpec, OrganizerItem, ScrubberSpec, SegmentOption,
-    SegmentedControlOutcome, ThumbnailCardSpec, breadcrumbs_bar, button, details_table_header,
-    details_table_row, dual_list_organizer, dual_list_organizer_with_priority, edge_nav_button,
-    filter_search_bar, icon_button, key_value_row, labeled_scrubber, list_row,
-    paint_alpha_checkerboard, paint_modal_lock_scrim, preset_color_dropdown, section_heading,
-    segmented_control, segmented_control_sized, setting_companion_app_row, setting_dimensions_row,
-    setting_row, setting_toggle_row, sized_button, status_banner, thumbnail_card, toggle_switch,
-    toolbar_icon_button, toolbar_separator, toolbar_separator_sized, truncated_label,
+    DetailsTableColumn, FilterBarOutcome, ListRowSpec, OrganizerHeight, OrganizerItem,
+    ScrubberSpec, SegmentOption, SegmentedControlOutcome, ThumbnailCardSpec, breadcrumbs_bar,
+    button, details_table_header, details_table_row, dual_list_organizer,
+    dual_list_organizer_with_priority, edge_nav_button, filter_search_bar, icon_button,
+    key_value_row, labeled_scrubber, list_row, paint_alpha_checkerboard, paint_modal_lock_scrim,
+    preset_color_dropdown, section_heading, segmented_control, segmented_control_sized,
+    setting_companion_app_row, setting_dimensions_row, setting_row, setting_toggle_row,
+    sized_button, status_banner, thumbnail_card, toggle_switch, toolbar_icon_button,
+    toolbar_separator, toolbar_separator_sized, truncated_label,
 };

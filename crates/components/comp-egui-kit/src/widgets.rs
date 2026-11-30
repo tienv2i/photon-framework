@@ -1096,6 +1096,21 @@ pub struct OrganizerItem<'a> {
     pub repeatable: bool,
 }
 
+/// Vertical sizing of the dual-list organizer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OrganizerHeight {
+    /// Use the caller's height in points.
+    Fixed(f32),
+    /// Fill the remaining height of the parent UI, with a minimum for the list controls.
+    Fill,
+}
+
+impl From<f32> for OrganizerHeight {
+    fn from(height_pt: f32) -> Self {
+        Self::Fixed(height_pt)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct DualListSelection {
     left_idx: Option<usize>,
@@ -1114,7 +1129,7 @@ pub fn dual_list_organizer(
     active_title: &str,
     all_items: &[OrganizerItem<'_>],
     active_indices: &mut Vec<usize>,
-    height_pt: f32,
+    height: impl Into<OrganizerHeight>,
 ) -> bool {
     dual_list_organizer_with_priority(
         ui,
@@ -1124,7 +1139,7 @@ pub fn dual_list_organizer(
         all_items,
         active_indices,
         None,
-        height_pt,
+        height,
     )
 }
 
@@ -1140,7 +1155,7 @@ pub fn dual_list_organizer_with_priority(
     all_items: &[OrganizerItem<'_>],
     active_indices: &mut Vec<usize>,
     mut pinned_indices: Option<&mut Vec<usize>>,
-    height_pt: f32,
+    height: impl Into<OrganizerHeight>,
 ) -> bool {
     let pal = active_palette(ui.ctx());
     let st_id = ui.make_persistent_id(("photon_dual_list", id_salt));
@@ -1207,8 +1222,21 @@ pub fn dual_list_organizer_with_priority(
     let move_w = 28.0_f32;
     let gaps = 18.0_f32;
     let list_w = ((total_w - mid_w - move_w - gaps) * 0.5).floor().max(88.0);
-    let list_h = (height_pt - 34.0).max(120.0);
-    let box_total_h = list_h + 22.0;
+    let height = height.into();
+    let fixed_list_height = match height {
+        OrganizerHeight::Fixed(points) => Some((points - 34.0).max(120.0)),
+        OrganizerHeight::Fill => None,
+    };
+    let box_total_h = fixed_list_height.map_or_else(
+        || ui.available_height().max(100.0),
+        |list_height| list_height + 22.0,
+    );
+    let controls_top = ((box_total_h - 22.0) * 0.34).max(20.0);
+    let list_frame = egui::Frame::NONE
+        .fill(pal.bg_app)
+        .corner_radius(CornerRadius::same(DesignTokens::RADIUS_SM))
+        .stroke(Stroke::new(1.0, pal.border))
+        .inner_margin(egui::Margin::same(4));
     let mut changed = false;
     let mut pending_add: Option<usize> = None;
     let mut pending_remove: Option<usize> = None;
@@ -1221,35 +1249,37 @@ pub fn dual_list_organizer_with_priority(
             |ui| {
                 ui.set_min_size(Vec2::new(w, box_total_h));
                 ui.set_max_size(Vec2::new(w, box_total_h));
-                ui.label(
-                    RichText::new(title)
-                        .size(DesignTokens::TEXT_CAPTION)
-                        .color(pal.text_secondary),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .size(DesignTokens::TEXT_CAPTION)
+                            .color(pal.text_secondary),
+                    )
+                    .truncate(),
                 );
                 ui.add_space(3.0);
                 let inner_w = (w - 10.0).max(60.0);
-                egui::Frame::NONE
-                    .fill(pal.bg_app)
-                    .corner_radius(CornerRadius::same(DesignTokens::RADIUS_SM))
-                    .stroke(Stroke::new(1.0, pal.border))
-                    .inner_margin(egui::Margin::same(4))
-                    .show(ui, |ui| {
-                        ui.set_min_size(Vec2::new(inner_w, list_h));
-                        ui.set_max_size(Vec2::new(inner_w, list_h));
-                        egui::ScrollArea::vertical()
-                            .id_salt(("photon_dual_scroll", id_salt, title))
-                            .auto_shrink([false, false])
-                            .max_height(list_h)
-                            .show(ui, |ui| {
-                                let content_w = (inner_w - 8.0).max(52.0);
-                                ui.set_min_width(content_w);
-                                ui.set_max_width(content_w);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 2.0;
-                                    add_rows(ui);
-                                });
+                let list_h = fixed_list_height.unwrap_or_else(|| {
+                    (ui.available_height() - list_frame.total_margin().sum().y).max(24.0)
+                });
+                list_frame.show(ui, |ui| {
+                    ui.set_min_size(Vec2::new(inner_w, list_h));
+                    ui.set_max_size(Vec2::new(inner_w, list_h));
+                    egui::ScrollArea::vertical()
+                        .id_salt(("photon_dual_scroll", id_salt, title))
+                        .auto_shrink([false, false])
+                        .min_scrolled_height(list_h.min(64.0))
+                        .max_height(list_h)
+                        .show(ui, |ui| {
+                            let content_w = (inner_w - 8.0).max(52.0);
+                            ui.set_min_width(content_w);
+                            ui.set_max_width(content_w);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                add_rows(ui);
                             });
-                    });
+                        });
+                });
             },
         );
     };
@@ -1306,7 +1336,7 @@ pub fn dual_list_organizer_with_priority(
                 |ui| {
                     ui.set_min_size(Vec2::new(mid_w, box_total_h));
                     ui.set_max_size(Vec2::new(mid_w, box_total_h));
-                    ui.add_space((list_h * 0.34).max(20.0));
+                    ui.add_space(controls_top);
                     let can_add = sel.left_idx.is_some_and(|i| {
                         i < all_items.len()
                             && (all_items[i].repeatable || !active_indices.contains(&i))
@@ -1453,7 +1483,7 @@ pub fn dual_list_organizer_with_priority(
                 |ui| {
                     ui.set_min_size(Vec2::new(move_w, box_total_h));
                     ui.set_max_size(Vec2::new(move_w, box_total_h));
-                    ui.add_space((list_h * 0.34).max(20.0));
+                    ui.add_space(controls_top);
                     let can_up = sel
                         .right_pos
                         .is_some_and(|p| p > 0 && p < active_indices.len());
@@ -2724,6 +2754,70 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(active, vec![3, 0, 1]);
         assert_eq!(pinned, vec![3]);
+    }
+
+    #[test]
+    fn organizer_fill_tracks_the_scroll_viewport_height() {
+        let ctx = egui::Context::default();
+        crate::fonts::install_builtin_noto(&ctx);
+        let item = OrganizerItem {
+            id: "item",
+            label: "Quick action",
+            icon: None,
+            repeatable: false,
+        };
+
+        for height in [210.0, 340.0, 175.0] {
+            let mut expected_bottom = 0.0;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 480.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .max_height(height)
+                        .show(ui, |ui| {
+                            ui.label("Quick Actions");
+                            expected_bottom = ui.available_rect_before_wrap().bottom();
+                            dual_list_organizer(
+                                ui,
+                                "test_fill",
+                                "Available",
+                                "Active",
+                                &[item],
+                                &mut vec![0],
+                                OrganizerHeight::Fill,
+                            );
+                            assert!(
+                                (ui.min_rect().bottom() - expected_bottom).abs() <= 1.0,
+                                "height {height}: actual {} vs {expected_bottom}",
+                                ui.min_rect().bottom()
+                            );
+                        });
+                },
+            );
+            out.textures_delta.clear();
+            let bg = active_palette(&ctx).bg_app;
+            let list_bottoms: Vec<f32> = out
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == bg && rect.rect.height() > 40.0 => {
+                        Some(rect.rect.bottom())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(list_bottoms.len(), 2);
+            for bottom in list_bottoms {
+                assert!(
+                    (bottom - expected_bottom).abs() <= 2.0,
+                    "{bottom} vs {expected_bottom}"
+                );
+            }
+        }
     }
 
     #[test]
