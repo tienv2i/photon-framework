@@ -1,6 +1,8 @@
 //! Domain-agnostic command envelope, response, error, and UI text protocol
 //! shared across framework runtimes, IPC servers, CLI/MCP adapters, and apps.
 
+pub mod plugin;
+
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
